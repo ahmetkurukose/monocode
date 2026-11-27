@@ -41,7 +41,7 @@ SOCode native uygulamasına (Rust + GPUI, `crates/monocode-gpui`, ortak servisle
 | K6 | Agent katmanı | Agent araçları **Orca'nın komut setine göre sıfırdan** tasarlanır, süreç içi **CDP** üzerine kurulur (enjekte JS değil). Ayrıca dış araçlar için sekme başına **Chrome uyumlu CDP uç noktası** (dev-browser `--connect`, agent-browser, Playwright, chrome-devtools-mcp). agent-browser uygulamaya paketlenmez. |
 | K7 | CEF dağıtımı | **Revize (Faz 0, 2026-11-20):** CEF framework'ü **uygulama paketinin içinde** gelir (`Contents/Frameworks`). İlk karar "ayrıca indirilir" idi; Chromium'un macOS sandbox'ı helper süreçlerine yalnızca çalışan uygulamanın bundle'ından okuma izni verdiği için indirilen framework sandbox açıkken yüklenemedi (`main_bundle_path` ile ayrı runtime bundle'ı da denendi, işe yaramadı). Sandbox'ı kapatmak yerine gömme seçildi. |
 | K8 | İndirme zamanı | **Geçersiz** (K7): indirme yok. CEF ilk sayfa gösterildiğinde başlatılır (lazy). |
-| K9 | Framework kaynağı | **Revize:** framework, `cef-dll-sys`'in build sırasında indirdiği CEF SDK'dan (Spotify minimal dağıtımı) alınır; bundle betiği kopyalar ve bizim kimliğimizle imzalar. |
+| K9 | Framework kaynağı | **Revize:** framework, `cef-dll-sys`'in build sırasında indirdiği CEF SDK'dan (Spotify minimal dağıtımı) alınır; bundle betiği kopyalar ve bizim kimliğimizle imzalar. **Revize (2026-11-27):** paketlenen framework, aynı CEF sürümünün H.264/AAC/HEVC açık derlemesidir (`scripts/fetch-cef-codecs.sh`, kaynak `qinuoyun/bottreas-cef`, SHA-256 sabitli); sabitlenmemiş sürümde Spotify framework'üne düşülür. Uygulama yine Spotify SDK'sına karşı derlenir (header ve API hash'leri aynı). |
 | K10 | Sürüm bağlılığı | Uygulama **tek, tam bir CEF sürümüne kilitli** (API hash; `cef = "=156.7.0"`). CEF yükseltmesi = crate yükseltmesi + yeni uygulama sürümü. |
 | K11 | WebKit | **Tamamen kaldırılır**, yedek olarak tutulmaz. |
 | K12 | Platform | **macOS, Windows, Linux** desteklenecek. Uygulama sırası: **önce macOS**, diğerleri sonra. Mimari baştan üç platforma uygun kurulur. |
@@ -304,6 +304,12 @@ SOCode.app (GPUI, Rust)               ← CEF browser process burada (UI thread 
   kimliği değiştiğinde yeniden kopyalanır ve imzalanır (dev döngüsünde ~2,5 s → ~7 s ilk).
 - Sürüm: uygulama tek CEF sürümüne kilitli (K10); yükseltme `cef`/`cef-dll-sys` crate
   sürümüyle birlikte yapılır.
+- Codec'ler (K9 revizyonu): Spotify derlemelerinde H.264/AAC yoktur (X/Twitter videoları
+  oynamaz). Bundle betiği `scripts/fetch-cef-codecs.sh` ile aynı sürümün
+  `proprietary_codecs=true ffmpeg_branding=Chrome` derlemesini indirir, SHA-256'sını
+  betikteki pin'e karşı doğrular ve `$CEF_PATH/<sürüm>/cef_macos_<mimari>_codecs/` altına
+  koyar; yalnızca framework değişir. CEF yükseltilince yeni sürümün pin'i eklenmelidir;
+  yoksa uyarıyla codec'siz framework paketlenir. `MONOCODE_CEF_CODECS=0` codec'sizi zorlar.
 - Boyut: uygulama paketi ~250–300 MB büyür (DMG'de sıkışık ~100–130 MB).
 - İlk tasarımdaki indirme yöneticisi (`monocode-cef::install`) K7 revizyonuyla kaldırıldı;
   kodu git geçmişinde (`bfa3c1ac`).

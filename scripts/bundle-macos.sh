@@ -135,6 +135,15 @@ if [ -z "$native_cef" ]; then
     *) echo "Unknown architecture of $native_binary" >&2; exit 1 ;;
   esac
   native_cef="${CEF_PATH:-crates/monocode-gpui/target/cef-sdk}/$native_cef_version/cef_macos_$native_cef_arch/Chromium Embedded Framework.framework"
+  # The same CEF version built with H.264/AAC, when one is pinned
+  # (scripts/fetch-cef-codecs.sh); MONOCODE_CEF_CODECS=0 keeps the CDN build.
+  if [ "${MONOCODE_CEF_CODECS:-1}" != 0 ]; then
+    if native_cef_codecs="$(bash scripts/fetch-cef-codecs.sh "$native_cef_version" "$native_cef_arch")"; then
+      native_cef="$native_cef_codecs"
+    else
+      echo 'warning: bundling the CDN Chromium framework, which cannot play H.264/AAC video.' >&2
+    fi
+  fi
 fi
 if [ ! -f "$native_cef/Chromium Embedded Framework" ]; then
   echo "Missing the Chromium framework: $native_cef" >&2
