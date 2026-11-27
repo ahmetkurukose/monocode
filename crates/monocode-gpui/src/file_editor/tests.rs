@@ -147,3 +147,63 @@ fn saving_a_clean_file_still_applies_the_format_on_save_preference(cx: &mut Test
     );
     std::fs::remove_file(path).unwrap();
 }
+
+#[gpui::test]
+fn web_pages_open_in_the_browser_saved_first(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("my page.html");
+    std::fs::write(&path, "<p>old</p>\n").unwrap();
+    cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+    let (editor, cx) = cx.add_window_view(|_, cx| {
+        let git = cx.new(|cx| ProjectGit::new(dir.path().to_string_lossy().into_owned(), cx));
+        FileEditor::new(path.to_string_lossy().into_owned(), git, cx)
+    });
+    cx.run_until_parked();
+    let url = url::Url::from_file_path(&path).unwrap().to_string();
+    let queued = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| crate::shell::browser_links::queued(cx))
+    };
+    let click = |cx: &mut gpui::VisualTestContext| {
+        let bounds = cx
+            .debug_bounds("file-open-in-browser")
+            .expect("an HTML file has Open in Browser");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    click(cx);
+    assert_eq!(queued(cx), vec![url.clone()]);
+    cx.update(|_, cx| {
+        cx.default_global::<crate::shell::browser_links::LinkQueue>()
+            .0
+            .clear()
+    });
+
+    // Unsaved changes are saved before the page opens.
+    editor.update(cx, |e, cx| {
+        e.input
+            .update(cx, |i, cx| i.replace_bytes(0..0, "<h1>new</h1>", 0, cx));
+    });
+    cx.run_until_parked();
+    assert!(editor.read_with(cx, |e, _| e.dirty));
+    click(cx);
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("<h1>new</h1>")
+    );
+    assert_eq!(queued(cx), vec![url]);
+
+    // Other files have no such button.
+    let other = path.with_file_name("main.rs");
+    std::fs::write(&other, "fn main() {}\n").unwrap();
+    let (_, cx) = cx.add_window_view(|_, cx| {
+        let git = cx.new(|cx| ProjectGit::new(dir.path().to_string_lossy().into_owned(), cx));
+        FileEditor::new(other.to_string_lossy().into_owned(), git, cx)
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("file-open-in-browser").is_none());
+}

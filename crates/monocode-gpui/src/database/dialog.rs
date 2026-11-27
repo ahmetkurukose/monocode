@@ -818,8 +818,11 @@ impl gpui::Render for SourceDialog {
                         ),
                 ),
         );
+        // Out of the view's row: as a flex item it took the full width and
+        // squeezed the console behind it to a sliver.
         div()
-            .size_full()
+            .absolute()
+            .inset_0()
             .track_focus(&self.focus)
             .key_context("DataSourceDialog")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {

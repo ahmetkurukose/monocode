@@ -941,6 +941,45 @@ impl FileEditor {
         })
         .detach();
     }
+    /// A file a browser shows as a page: HTML, or an SVG.
+    fn opens_in_browser(&self) -> bool {
+        PathBuf::from(&self.path)
+            .extension()
+            .and_then(|s| s.to_str())
+            .is_some_and(|ext| {
+                ["html", "htm", "xhtml", "xht", "shtml", "svg"]
+                    .iter()
+                    .any(|known| ext.eq_ignore_ascii_case(known))
+            })
+    }
+    /// Opens the file in Monocode's browser, saving it first when it has
+    /// unsaved changes so the page shows them.
+    fn open_in_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let path = self.path.clone();
+        if !self.dirty && !self.saving {
+            crate::shell::browser_links::open_file_page(&path, window, cx);
+            return;
+        }
+        self.save(cx);
+        let handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            // A save takes a moment; one that hangs still opens the page.
+            for _ in 0..100 {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+                match this.update(cx, |this, _| this.saving) {
+                    Ok(true) => continue,
+                    Ok(false) => break,
+                    Err(_) => return,
+                }
+            }
+            let _ = cx.update_window(handle, |_, window, cx| {
+                crate::shell::browser_links::open_file_page(&path, window, cx)
+            });
+        })
+        .detach();
+    }
     fn is_svg(&self) -> bool {
         PathBuf::from(&self.path)
             .extension()
@@ -1132,6 +1171,9 @@ impl gpui::Render for FileEditor {
                 .when(!self.preview, |d| d.child(self.word_wrap_control(cx)))
                 .when(self.is_markdown() || self.is_svg(), |d| {
                     d.child(self.view_mode_control(cx))
+                })
+                .when(self.opens_in_browser(), |d| {
+                    d.child(self.open_in_browser_control(cx))
                 })
                 .into_any_element()
         });

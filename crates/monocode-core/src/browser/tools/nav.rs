@@ -12,13 +12,17 @@ use crate::browser::{CdpError, ToolOutput, sites::CertBlock};
 /// Polling step of every wait.
 const STEP_MS: u64 = 100;
 
-/// Schemes an agent may open. Everything else is refused, `file:`,
-/// `chrome:` and `devtools:` in particular (K40), and `javascript:`, which
-/// would run code without the approval `browser_eval` asks for (K25).
+/// Schemes an agent may open. Everything else is refused, `chrome:` and
+/// `devtools:` in particular (K40), and `javascript:`, which would run code
+/// without the approval `browser_eval` asks for (K25). `file:` opens only
+/// inside the project ([`local_file`]).
 const ALLOWED: &[&str] = &["http", "https", "about", "data", "blob"];
 
 /// The URL to open for what the agent typed, or `browser_url_refused`.
-pub fn normalize(raw: &str) -> Result<String, ToolOutput> {
+/// `project` is the scope's folder: `file:` URLs and paths (absolute, `~/`,
+/// or relative to the project) open when they name something inside it or
+/// its worktrees' folder.
+pub fn normalize(raw: &str, project: &str) -> Result<String, ToolOutput> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err(invalid("url is empty"));
@@ -33,6 +37,18 @@ pub fn normalize(raw: &str) -> Result<String, ToolOutput> {
                 && !rest.chars().next().is_some_and(|c| c.is_ascii_digit())
                 && scheme != "localhost"
         });
+    if has_scheme
+        && raw
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    {
+        return file_url(raw, project);
+    }
+    if !has_scheme {
+        if let Some(url) = local_path(raw, project)? {
+            return Ok(url);
+        }
+    }
     let url = if has_scheme {
         raw.to_owned()
     } else {
@@ -50,10 +66,145 @@ pub fn normalize(raw: &str) -> Result<String, ToolOutput> {
     if !ALLOWED.contains(&scheme) || (scheme == "about" && parsed.path() != "blank") {
         return Err(ToolOutput::error(
             "browser_url_refused",
-            format!("{scheme}: URLs are not opened by agents; use http(s)"),
+            format!(
+                "{scheme}: URLs are not opened by agents; use http(s), or a file: URL or path inside the project folder"
+            ),
         ));
     }
     Ok(parsed.into())
+}
+
+/// The folders whose files an agent may open: the project and the folder
+/// its worktrees go in by default (`<project>-worktrees`), symlinks
+/// resolved. Empty when the project folder cannot be read.
+fn file_roots(project: &str) -> Vec<std::path::PathBuf> {
+    let Ok(root) = std::fs::canonicalize(project) else {
+        return Vec::new();
+    };
+    let worktrees = crate::worktree_management::default_root(&root);
+    let mut roots = vec![root];
+    if let Ok(worktrees) = std::fs::canonicalize(worktrees) {
+        roots.push(worktrees);
+    }
+    roots
+}
+
+fn file_refused(raw: &str, project: &str) -> ToolOutput {
+    ToolOutput::error(
+        "browser_url_refused",
+        format!(
+            "{raw} is outside the project folder {project}; file: URLs open only inside it (and its worktrees)"
+        ),
+    )
+}
+
+/// The `file:` URL of `path` (absolute) with `tail` (`?query#fragment`)
+/// kept: its symlinks resolved, refused outside the project's folders.
+fn local_file(
+    path: &std::path::Path,
+    tail: &str,
+    raw: &str,
+    project: &str,
+) -> Result<String, ToolOutput> {
+    let real = std::fs::canonicalize(path)
+        .map_err(|_| invalid(format!("there is no file or folder {raw}")))?;
+    if !file_roots(project)
+        .iter()
+        .any(|root| real.starts_with(root))
+    {
+        return Err(file_refused(raw, project));
+    }
+    let mut url = url::Url::from_file_path(&real)
+        .map_err(|()| invalid(format!("{raw} is not a file path")))?;
+    // A folder's listing; its relative links need the slash.
+    if real.is_dir() && !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    let (query, fragment) = match tail.split_once('#') {
+        Some((query, fragment)) => (query, Some(fragment)),
+        None => (tail, None),
+    };
+    if let Some(query) = query.strip_prefix('?') {
+        url.set_query(Some(query));
+    }
+    url.set_fragment(fragment);
+    Ok(url.into())
+}
+
+/// A `file:` URL the agent gave.
+fn file_url(raw: &str, project: &str) -> Result<String, ToolOutput> {
+    let parsed = url::Url::parse(raw).map_err(|e| invalid(format!("{raw} is not a URL: {e}")))?;
+    // `file://server/share` is another machine's.
+    if parsed
+        .host_str()
+        .is_some_and(|h| !h.is_empty() && h != "localhost")
+    {
+        return Err(file_refused(raw, project));
+    }
+    let path = parsed
+        .to_file_path()
+        .map_err(|()| invalid(format!("{raw} is not a file path")))?;
+    let mut tail = String::new();
+    if let Some(query) = parsed.query() {
+        tail.push('?');
+        tail.push_str(query);
+    }
+    if let Some(fragment) = parsed.fragment() {
+        tail.push('#');
+        tail.push_str(fragment);
+    }
+    local_file(&path, &tail, raw, project)
+}
+
+/// What the agent typed as a path: absolute, from `~/`, or relative to
+/// the project, and there. A query or fragment after it (`?x=1#a`) stays
+/// on the URL. `None` when it is not a path that exists, so it is a host.
+fn local_path(raw: &str, project: &str) -> Result<Option<String>, ToolOutput> {
+    let resolve = |text: &str| -> Option<std::path::PathBuf> {
+        let path = if let Some(rest) = text.strip_prefix("~/") {
+            std::path::PathBuf::from(std::env::var_os("HOME")?).join(rest)
+        } else if text.starts_with('/') {
+            std::path::PathBuf::from(text)
+        } else {
+            std::path::Path::new(project).join(text)
+        };
+        std::fs::symlink_metadata(&path).is_ok().then_some(path)
+    };
+    let explicit = raw.starts_with('/')
+        || raw.starts_with("~/")
+        || raw.starts_with("./")
+        || raw.starts_with("../");
+    // The whole text first: a file's name may hold `?` or `#`.
+    let mut found = resolve(raw).map(|path| (path, ""));
+    if found.is_none() {
+        if let Some(at) = raw.find(['?', '#']) {
+            found = resolve(&raw[..at]).map(|path| (path, &raw[at..]));
+        }
+    }
+    match found {
+        Some((path, tail)) => local_file(&path, tail, raw, project).map(Some),
+        None if explicit => Err(invalid(format!("there is no file or folder {raw}"))),
+        None => Ok(None),
+    }
+}
+
+/// How long a command waits for a page just shown to know it.
+const VISIBLE_MS: u64 = 1_000;
+
+/// Waits (up to [`VISIBLE_MS`]) until the page says it is visible.
+pub async fn until_visible(ctx: &Ctx) -> Result<(), ToolOutput> {
+    let mut waited = 0;
+    loop {
+        match probe(ctx, "document.visibilityState").await? {
+            Ok(Value::String(state)) if state == "visible" => return Ok(()),
+            // Mid-navigation, or a page that cannot answer: no use waiting.
+            Err(_) => return Ok(()),
+            Ok(_) if waited >= VISIBLE_MS => return Ok(()),
+            Ok(_) => {}
+        }
+        ctx.host.sleep(std::time::Duration::from_millis(50)).await;
+        waited += 50;
+    }
 }
 
 /// `browser_wait`'s time.
@@ -257,7 +408,7 @@ pub async fn goto(ctx: &Ctx, args: &Value) -> Reply {
     let Some(raw) = args.get("url").and_then(Value::as_str) else {
         return Err(invalid("url is required"));
     };
-    let url = normalize(raw)?;
+    let url = normalize(raw, &ctx.scope.project)?;
     let mark = super::effects::permission_mark(&*ctx.page);
     // `Page.navigate` answers once the server does: a host whose name never
     // resolves keeps it waiting for as long as DNS does.
@@ -472,9 +623,20 @@ async fn waited_out(ctx: &Ctx, budget: u64, what: &str) -> ToolOutput {
 mod tests {
     use super::*;
 
-    fn refused(url: &str) -> bool {
-        normalize(url)
+    /// No project: every file is outside it.
+    const NOWHERE: &str = "/nonexistent-monocode-project";
+
+    fn refused_in(url: &str, project: &str) -> bool {
+        super::normalize(url, project)
             .is_err_and(|e| super::super::fake::text(&e).starts_with("browser_url_refused"))
+    }
+
+    fn refused(url: &str) -> bool {
+        refused_in(url, NOWHERE)
+    }
+
+    fn normalize(raw: &str) -> Result<String, ToolOutput> {
+        super::normalize(raw, NOWHERE)
     }
 
     #[test]
@@ -507,6 +669,72 @@ mod tests {
             assert!(refused(url), "{url} should be refused");
         }
         assert!(normalize("  ").is_err());
+    }
+
+    #[test]
+    fn files_open_only_inside_the_project_and_its_worktrees() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        let project = base.join("app");
+        std::fs::create_dir_all(project.join("dist")).unwrap();
+        std::fs::write(project.join("dist/index.html"), "<p>hi</p>").unwrap();
+        std::fs::write(project.join("a b#1.html"), "").unwrap();
+        let tree = base.join("app-worktrees/feature");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("index.html"), "").unwrap();
+        std::fs::write(base.join("secret.html"), "").unwrap();
+        std::os::unix::fs::symlink(base.join("secret.html"), project.join("link.html")).unwrap();
+        let root = project.to_str().unwrap();
+        let file = |path: &std::path::Path| url::Url::from_file_path(path).unwrap().to_string();
+        let index = file(&project.join("dist/index.html"));
+
+        // A file: URL, an absolute path, a relative one, with query and fragment.
+        let given = format!("{index}?deneme=1#top");
+        assert_eq!(super::normalize(&given, root).unwrap(), given);
+        assert_eq!(
+            super::normalize(project.join("dist/index.html").to_str().unwrap(), root).unwrap(),
+            index
+        );
+        assert_eq!(super::normalize("dist/index.html", root).unwrap(), index);
+        assert_eq!(
+            super::normalize("./dist/index.html?x=1", root).unwrap(),
+            format!("{index}?x=1")
+        );
+        // A name with `#` and a space is the file's, not a fragment.
+        assert_eq!(
+            super::normalize("a b#1.html", root).unwrap(),
+            file(&project.join("a b#1.html"))
+        );
+        // A folder lists its files.
+        assert_eq!(
+            super::normalize("dist", root).unwrap(),
+            format!("{}/", file(&project.join("dist")))
+        );
+        // The project's worktrees.
+        assert_eq!(
+            super::normalize(tree.join("index.html").to_str().unwrap(), root).unwrap(),
+            file(&tree.join("index.html"))
+        );
+        // Outside: up the tree, through a link, another machine, elsewhere.
+        for url in [
+            file(&base.join("secret.html")),
+            "../secret.html".to_owned(),
+            "link.html".to_owned(),
+            "file://server/share/index.html".to_owned(),
+            "file:///etc/hosts".to_owned(),
+            "/etc/hosts".to_owned(),
+            format!("view-source:{index}"),
+        ] {
+            assert!(refused_in(&url, root), "{url} should be refused");
+        }
+        // A path that is not there is an error, not a host.
+        let missing = super::normalize("./missing.html", root).unwrap_err();
+        assert!(super::super::fake::text(&missing).contains("there is no file"));
+        // A bare host stays a host.
+        assert_eq!(
+            super::normalize("example.com", root).unwrap(),
+            "https://example.com/"
+        );
     }
 
     #[test]

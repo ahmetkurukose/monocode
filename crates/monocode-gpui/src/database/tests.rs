@@ -1198,6 +1198,34 @@ fn a_new_source_in_a_project_belongs_to_it_and_the_dialog_switches_projects(
     assert_eq!(assigned(visual), [a]);
 }
 
+#[gpui::test]
+fn the_new_source_dialog_floats_and_saves_the_password_by_default(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    let edge = |visual: &mut gpui::VisualTestContext| {
+        visual.refresh().unwrap();
+        visual.run_until_parked();
+        visual.debug_bounds("database-main").expect("main")
+    };
+    let before = edge(visual);
+    window
+        .update(visual, |view, window, cx| {
+            view.open_dialog(None, window, cx)
+        })
+        .unwrap();
+    visual.run_until_parked();
+    // The dialog floats over the view; it does not squeeze what is behind it.
+    assert_eq!(edge(visual), before);
+    let saves = window
+        .update(visual, |view, _, cx| {
+            let (dialog, _) = view.dialog.as_ref().unwrap();
+            dialog.read(cx).source.save_password
+        })
+        .unwrap();
+    assert!(saves, "a new source keeps its password across restarts");
+}
+
 fn mongo_source(name: &str, read_only: bool) -> DataSource {
     let mut source = DataSource::new_of(DbKind::MongoDb, name);
     source.database = "shop".into();

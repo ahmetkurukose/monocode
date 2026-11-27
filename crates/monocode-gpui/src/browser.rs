@@ -313,6 +313,9 @@ pub(crate) fn address(typed: &str) -> Option<String> {
     {
         return Some(typed.to_owned());
     }
+    if let Some(url) = local_file(typed) {
+        return Some(url);
+    }
     let host = lower.split(['/', '?', '#']).next().unwrap_or_default();
     let name = host.rsplit_once(':').map_or(host, |(name, port)| {
         if port.chars().all(|c| c.is_ascii_digit()) {
@@ -346,10 +349,37 @@ pub(crate) fn address(typed: &str) -> Option<String> {
     Some(format!("https://www.google.com/search?q={query}"))
 }
 
-/// A page's tab title: its own, else its host, else "Browser".
+/// The `file:` URL of a file or folder on this machine the user typed as a
+/// path (absolute or from `~/`); `None` when it is not one that exists.
+pub(crate) fn local_file(typed: &str) -> Option<String> {
+    let path = if let Some(rest) = typed.strip_prefix("~/") {
+        PathBuf::from(std::env::var_os("HOME")?).join(rest)
+    } else if typed.starts_with('/') {
+        PathBuf::from(typed)
+    } else {
+        return None;
+    };
+    let path = std::fs::canonicalize(path).ok()?;
+    let mut url = url::Url::from_file_path(&path).ok()?;
+    // A folder's listing; its relative links need the slash.
+    if path.is_dir() && !url.path().ends_with('/') {
+        url.set_path(&format!("{}/", url.path()));
+    }
+    Some(url.into())
+}
+
+/// A page's tab title: its own, else its host (a file's name for a local
+/// file), else "Browser".
 pub(crate) fn page_title(url: &str, title: &str) -> String {
     if !title.trim().is_empty() {
         return title.to_owned();
+    }
+    if let Some(name) = (url::Url::parse(url).ok())
+        .filter(|url| url.scheme() == "file")
+        .and_then(|url| url.to_file_path().ok())
+        .and_then(|path| Some(path.file_name()?.to_string_lossy().into_owned()))
+    {
+        return name;
     }
     let host = url
         .split("://")
@@ -616,6 +646,10 @@ pub(crate) struct BrowserPage {
     presence_timer: Option<gpui::Task<()>>,
     /// An agent waits for the page's next download (K50).
     download_wait: Option<download_into::DownloadWait>,
+    /// The lease of an agent keeping the page visible out of sight
+    /// ([`Self::keep_visible`]), and the timer that ends it when unused.
+    kept_visible: Option<Box<dyn Any>>,
+    kept_visible_watch: Option<gpui::Task<()>>,
     grab: grab::GrabMode,
     /// Site permissions and certificate errors (K62, K63).
     sites: sites::PageSites,
@@ -733,6 +767,8 @@ impl BrowserPage {
             _prompt_subscriptions: Vec::new(),
             presence_timer: None,
             download_wait: None,
+            kept_visible: None,
+            kept_visible_watch: None,
             grab: Default::default(),
             sites: Default::default(),
             life: Default::default(),
@@ -1073,6 +1109,11 @@ impl BrowserPage {
     /// ⌘P: Chromium prints the page, with the system's print panel.
     pub(crate) fn print(&self) {
         self.host.with_view(|view| view.print());
+    }
+
+    /// Loads the page again, as its reload button does.
+    pub(crate) fn reload_page(&mut self) {
+        self.reload(false);
     }
 
     fn reload(&mut self, ignore_cache: bool) {
@@ -2339,8 +2380,53 @@ const USER_ACTIVE: Duration = Duration::from_secs(2);
 
 /// After the last [`BrowserPage::keep_drawn`] lease goes, a page out of
 /// sight keeps drawing this long, so that tool calls in a row do not hide
-/// and show it each time.
-const KEEP_DRAWN_GRACE: Duration = Duration::from_secs(5);
+/// and show it each time, and a page an agent just used keeps running
+/// (counting, polling) while the agent thinks about its next command. As
+/// long as the agent counts as active (`control::AGENT_ACTIVE`).
+const KEEP_DRAWN_GRACE: Duration = Duration::from_secs(20);
+
+/// While a page is leased, this often it checks it is still where it keeps
+/// drawing: a page its tab shows moves out of the window when the window
+/// stops being on screen, where Chromium would count it hidden.
+const KEEP_DRAWN_RECHECK: Duration = Duration::from_secs(1);
+
+/// How long after being told it shows a page may still think it hidden.
+const JUST_SHOWN: Duration = Duration::from_secs(2);
+
+/// A page an agent keeps visible ([`BrowserPage::keep_visible`]) stops
+/// being kept after this long without the agent using it.
+const KEPT_VISIBLE_IDLE: Duration = Duration::from_secs(30 * 60);
+/// How often a kept page checks that.
+const KEPT_VISIBLE_CHECK: Duration = Duration::from_secs(60);
+
+/// Whether a page kept visible since `since`, last used by its agent at
+/// `used`, has been left unused for [`KEPT_VISIBLE_IDLE`] at `now`.
+fn kept_visible_idle(since: Instant, used: Option<Instant>, now: Instant) -> bool {
+    let last = used.map_or(since, |used| used.max(since));
+    now.saturating_duration_since(last) >= KEPT_VISIBLE_IDLE
+}
+
+/// Re-places a leased page each [`KEEP_DRAWN_RECHECK`] until its last
+/// lease goes; one watcher per page.
+fn watch_kept(shared: Rc<Shared>, background: BackgroundExecutor, foreground: &ForegroundExecutor) {
+    if shared.watching.replace(true) {
+        return;
+    }
+    foreground
+        .spawn(async move {
+            loop {
+                background.timer(KEEP_DRAWN_RECHECK).await;
+                if shared.leases.get() == 0 {
+                    break;
+                }
+                if let Some(host) = shared.host() {
+                    host.keep(true);
+                }
+            }
+            shared.watching.set(false);
+        })
+        .detach();
+}
 
 /// Whether input at `last` is recent at `now` (K34).
 fn recent_input(last: Option<Instant>, now: Instant) -> bool {
@@ -2526,12 +2612,67 @@ impl BrowserPage {
         shared.leases.set(shared.leases.get() + 1);
         if shared.leases.get() == 1 {
             self.host.keep(true);
+            watch_kept(
+                shared.clone(),
+                cx.background_executor().clone(),
+                cx.foreground_executor(),
+            );
         }
         Box::new(KeepDrawn {
             shared,
             background: cx.background_executor().clone(),
             foreground: cx.foreground_executor().clone(),
         })
+    }
+
+    /// An agent keeps the page visible to itself out of sight
+    /// (`browser_tab_keep_visible`): it holds a [`Self::keep_drawn`] lease
+    /// until turned off, until the page goes, or until its agent leaves it
+    /// unused for [`KEPT_VISIBLE_IDLE`].
+    pub(crate) fn keep_visible(&mut self, keep: bool, cx: &mut Context<Self>) {
+        if !keep {
+            self.kept_visible = None;
+            self.kept_visible_watch = None;
+            cx.notify();
+            return;
+        }
+        if self.kept_visible.is_some() {
+            return;
+        }
+        self.kept_visible = Some(self.keep_drawn(cx));
+        let since = Instant::now();
+        self.kept_visible_watch = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(KEPT_VISIBLE_CHECK).await;
+                let idle = this.update(cx, |page, cx| {
+                    let idle = kept_visible_idle(since, page.agent_last_used(), Instant::now());
+                    if idle {
+                        log::info!(
+                            "browser: page {} is no longer kept visible: unused",
+                            page.url
+                        );
+                        page.kept_visible = None;
+                        cx.notify();
+                    }
+                    idle
+                });
+                if idle.unwrap_or(true) {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+
+    /// The page was told it shows again less than [`JUST_SHOWN`] ago: it
+    /// may still think it is hidden.
+    pub(crate) fn just_shown(&self) -> bool {
+        (self.host.shared.shown_at.get()).is_some_and(|at| at.elapsed() < JUST_SHOWN)
+    }
+
+    /// Whether an agent keeps the page visible ([`Self::keep_visible`]).
+    pub(crate) fn kept_visible(&self) -> bool {
+        self.kept_visible.is_some()
     }
 
     /// The user gave the page input in the last 2 seconds (K34).
@@ -3315,6 +3456,10 @@ struct AgentLink {
 struct Shared {
     /// Live [`BrowserPage::keep_drawn`] leases.
     leases: Cell<usize>,
+    /// A [`watch_kept`] runs for the leases.
+    watching: Cell<bool>,
+    /// When the page was last told it shows again ([`BrowserPage::just_shown`]).
+    shown_at: Cell<Option<Instant>>,
     /// The page's host now.
     host: RefCell<Option<Weak<dyn Swept>>>,
     /// The user's last mouse or key input in the page (K34).
@@ -3589,15 +3734,24 @@ impl<V: NativeView> Swept for Host<V> {
     }
 
     fn keep(&self, kept: bool) {
-        let prev = self.shown.get();
-        let Some(next) = kept_placement(prev, kept, self.window_seen()) else {
-            return;
-        };
         if self.view.borrow().is_none() {
             return;
         }
-        self.shown.set(next);
-        self.apply(prev, next);
+        let prev = self.shown.get();
+        let seen = self.window_seen();
+        if let Some(next) = kept_placement(prev, kept, seen) {
+            self.shown.set(next);
+            self.apply(prev, next);
+        }
+        // In a window that is not on screen Chromium counts every page of
+        // it occluded, so hidden to itself, the ones drawn out of the window
+        // too, and says so only when the window's state changes. A kept
+        // page is told again that it shows ([`watch_kept`] asks each
+        // second), and its timers and animation frames go on.
+        if kept && !seen && self.shown.get() == Placement::Away {
+            self.with_view(|view| view.set_visible(true));
+            self.shared.shown_at.set(Some(Instant::now()));
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -3792,6 +3946,7 @@ impl<V: NativeView> Host<V> {
                     #[cfg(target_os = "macos")]
                     hosted.clip.setHidden(false);
                     hosted.view.set_visible(true);
+                    self.shared.shown_at.set(Some(Instant::now()));
                 }
                 // Paint put the clip in place this frame; a covered one moves
                 // out of the window instead of hiding, which would stop
@@ -4546,6 +4701,23 @@ mod tests {
         assert_eq!(a("hello"), "https://www.google.com/search?q=hello");
         assert_eq!(a("a&b"), "https://www.google.com/search?q=a%26b");
         assert_eq!(address("   "), None);
+        // A path on this machine opens as a file: URL; one not there is a search.
+        let dir = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::write(base.join("my page.html"), "").unwrap();
+        let typed = format!("{}/my page.html", base.display());
+        let url = url::Url::from_file_path(base.join("my page.html")).unwrap();
+        assert_eq!(address(&typed).as_deref(), Some(url.as_str()));
+        assert_eq!(
+            address(base.to_str().unwrap()),
+            Some(format!("{}/", url::Url::from_file_path(&base).unwrap()))
+        );
+        assert!(
+            address("/no/such/monocode/file.html")
+                .unwrap()
+                .starts_with("https://www.google.com/search?q=")
+        );
+        assert_eq!(page_title(url.as_str(), ""), "my page.html");
     }
 
     #[test]
@@ -4748,6 +4920,41 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(leases.leases.get(), 1);
         drop(again);
+    }
+
+    #[test]
+    fn a_kept_page_ends_after_its_agent_leaves_it_unused() {
+        let since = Instant::now();
+        let half = since + KEPT_VISIBLE_IDLE / 2;
+        let full = since + KEPT_VISIBLE_IDLE;
+        assert!(!kept_visible_idle(since, None, half));
+        assert!(kept_visible_idle(since, None, full));
+        // Each use counts from then; one from before it was kept does not.
+        assert!(!kept_visible_idle(since, Some(half), full));
+        let later = half + KEPT_VISIBLE_IDLE;
+        assert!(kept_visible_idle(since, Some(half), later));
+        let before = since - Duration::from_secs(1);
+        assert!(kept_visible_idle(since, Some(before), full));
+    }
+
+    #[gpui::test]
+    fn an_agent_keeps_a_page_visible_until_it_lets_go(cx: &mut gpui::TestAppContext) {
+        let page =
+            cx.new(|cx| BrowserPage::new(String::new(), String::new(), 100, "/tmp".into(), cx));
+        let shared = page.read_with(cx, |page, _| page.host.shared.clone());
+        page.update(cx, |page, cx| page.keep_visible(true, cx));
+        page.update(cx, |page, cx| page.keep_visible(true, cx));
+        assert_eq!(shared.leases.get(), 1);
+        assert!(page.read_with(cx, |page, _| page.kept_visible()));
+        // Command leases come and go on top of it.
+        let command = cx.update(|cx| page.read(cx).keep_drawn(cx));
+        drop(command);
+        cx.executor().advance_clock(KEEP_DRAWN_GRACE * 2);
+        cx.run_until_parked();
+        assert_eq!(shared.leases.get(), 1);
+        page.update(cx, |page, cx| page.keep_visible(false, cx));
+        assert_eq!(shared.leases.get(), 0);
+        assert!(!page.read_with(cx, |page, _| page.kept_visible()));
     }
 
     #[test]

@@ -46,6 +46,8 @@ pub(super) struct Wire {
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<()>>,
     writer: Option<thread::JoinHandle<()>>,
+    /// [`TOOLS_GENERATION`] when the process started.
+    tools_generation: u64,
     // Held until the child is gone, which may be after `Wire` is dropped.
     _registration: Option<process::Registration>,
     _account: Option<crate::accounts::Tracked>,
@@ -143,6 +145,7 @@ impl Wire {
             reader: Some(reader),
             stderr_reader: Some(stderr_reader),
             writer: Some(writer),
+            tools_generation: TOOLS_GENERATION.load(Ordering::SeqCst),
             _registration: Some(registration),
             _account: Some(account),
         })
@@ -216,6 +219,25 @@ impl Parked {
     }
 }
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
+/// Bumped when MCP credentials change: a process that loaded its MCP servers
+/// before then is not reused, so the next turn connects with the new ones.
+static TOOLS_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Stop every idle process of `kind` and keep busy ones from being reused.
+pub(super) fn retire_kind(kind: Kind) {
+    TOOLS_GENERATION.fetch_add(1, Ordering::SeqCst);
+    let retired = {
+        let mut pool = idle_pool().lock().unwrap();
+        let (retired, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *pool)
+            .into_iter()
+            .partition(|parked| parked.protocol.request.kind == kind);
+        *pool = kept;
+        retired
+    };
+    if !retired.is_empty() {
+        thread::spawn(move || drop(retired));
+    }
+}
 fn selected_sessions() -> &'static Mutex<std::collections::HashSet<i64>> {
     static SELECTED: OnceLock<Mutex<std::collections::HashSet<i64>>> = OnceLock::new();
     SELECTED.get_or_init(Default::default)
@@ -433,6 +455,7 @@ fn drain(parked: &mut Parked) {
 pub(super) fn put(wire: Wire, mut protocol: Protocol) {
     if (LIMIT.load(Ordering::Relaxed) == 0 && protocol.remote.is_none())
         || protocol.request.provider_id.is_none()
+        || wire.tools_generation != TOOLS_GENERATION.load(Ordering::SeqCst)
     {
         return;
     }

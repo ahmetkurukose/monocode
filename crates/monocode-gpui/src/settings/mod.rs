@@ -256,6 +256,10 @@ pub(crate) struct SettingsView {
     mcp_remove_scopes: HashMap<String, String>,
     mcp_busy: bool,
     mcp_health: Option<Task<()>>,
+    mcp_sign_in: Option<(
+        gpui::Entity<crate::mcp_sign_in::McpSignIn>,
+        gpui::Subscription,
+    )>,
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
@@ -413,6 +417,7 @@ impl SettingsView {
             mcp_remove_scopes: HashMap::new(),
             mcp_busy: false,
             mcp_health: None,
+            mcp_sign_in: None,
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
@@ -1147,6 +1152,7 @@ impl Render for SettingsView {
             })
             .children(self.management_overlay(window, cx))
             .children(self.notification_overlay(cx))
+            .children(self.mcp_sign_in_overlay(window))
     }
 }
 

@@ -126,6 +126,7 @@ impl Page for FakePage {
             by_agent: false,
             isolated: false,
             discarded: false,
+            kept_visible: false,
         }
     }
 

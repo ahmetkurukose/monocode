@@ -1980,6 +1980,7 @@ impl DatabaseView {
             .and_then(|id| self.source(&id).cloned())
         else {
             return div()
+                .debug_selector(|| "database-main".into())
                 .flex_1()
                 .flex()
                 .flex_col()
@@ -2013,6 +2014,7 @@ impl DatabaseView {
             self.results(ix, cx)
         };
         div()
+            .debug_selector(|| "database-main".into())
             .flex_1()
             .min_w_0()
             .h_full()

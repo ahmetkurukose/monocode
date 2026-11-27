@@ -17,6 +17,10 @@ fn page() -> Value {
     json!({"type": "integer", "description": PAGE})
 }
 
+const URL: &str = "http(s) URL; a bare host like localhost:3000 or example.com works too. Files inside the project folder (and its worktrees) open as well: a file: URL, an absolute path, or a path relative to the project such as dist/index.html, with an optional ?query or #fragment. chrome:, devtools:, javascript: and file: URLs outside the project are refused.";
+
+const KEEP_VISIBLE: &str = "Keep the page visible to itself while it is in the background (see browser_tab_keep_visible). Default false.";
+
 const EXPECT_URL: &str = "Do nothing (browser_expected_url_mismatch) unless the page is at this URL: exactly, or as a glob over the whole URL when it has *, e.g. https://app.test/orders/*.";
 
 /// Page tools take `page` and `expect_url` (K46).
@@ -50,8 +54,9 @@ const TOOLS: &[Tool] = &[
         required: &["url"],
         properties: || {
             json!({
-                "url": {"type": "string", "description": "http(s) URL; a bare host like localhost:3000 or example.com works too."},
+                "url": {"type": "string", "description": URL},
                 "isolated": {"type": "boolean", "description": "Browse with a throwaway profile (no logins, nothing kept). Default false: the project's profile and its logins."},
+                "keep_visible": {"type": "boolean", "description": KEEP_VISIBLE},
             })
         },
         description: "Open a URL in a new tab, in the background (it does not take the user's focus), and make it your current page. Waits up to 10 s for it to load and says where it ended up.",
@@ -68,7 +73,19 @@ const TOOLS: &[Tool] = &[
         read_only: false,
         required: &["page"],
         properties: || json!({"page": {"type": "integer", "description": "The page id to show."}}),
-        description: "Show a page to the user (select its tab), e.g. when you want them to look at or log in to something.",
+        description: "Show a page to the user (select its tab), e.g. when you want them to look at or log in to something. It counts as visible to the page only while the user's window shows it; to keep a page running at full speed out of sight, use browser_tab_keep_visible.",
+    },
+    Tool {
+        name: "browser_tab_keep_visible",
+        read_only: false,
+        required: &[],
+        properties: || {
+            json!({
+                "page": page(),
+                "keep": {"type": "boolean", "description": "true (default) keeps the page visible; false lets it count as hidden out of sight again."},
+            })
+        },
+        description: "Keep a page visible to itself while it is out of the user's sight. Normally a background tab counts as hidden (document.hidden true, visibilityState \"hidden\", slowed timers, no requestAnimationFrame) except while a command runs on it and for 20 s after, so apps that pause when hidden stop polling, counting or syncing. A kept page draws at full speed off screen until you set keep to false, close it, or leave it unused for 30 minutes. Use it for pages that must keep running between your commands, such as the second session of a sync test; turn it off when done.",
     },
     Tool {
         name: "browser_history",
@@ -87,11 +104,7 @@ const TOOLS: &[Tool] = &[
         name: "browser_goto",
         read_only: false,
         required: &["url"],
-        properties: || {
-            with_page(
-                json!({"url": {"type": "string", "description": "http(s) URL; a bare host works too. file:, chrome: and devtools: URLs are refused."}}),
-            )
-        },
+        properties: || with_page(json!({"url": {"type": "string", "description": URL}})),
         description: "Navigate a page to a URL and wait (up to 20 s) for it to load. Returns the final URL and title, and what became of permission requests the page made (permissionRequest). Refs of earlier snapshots stop working. A site whose certificate is not trusted fails with browser_cert_error: only the user can proceed past it (localhost, *.local and private addresses are accepted without asking).",
     },
     Tool {

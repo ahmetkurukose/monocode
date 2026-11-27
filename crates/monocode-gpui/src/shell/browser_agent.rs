@@ -417,6 +417,7 @@ impl Page for AppPage {
                 by_agent: false,
                 isolated: false,
                 discarded: false,
+                kept_visible: false,
             };
             let Ok(shell) = self.window.read(cx) else {
                 return info;
@@ -430,6 +431,7 @@ impl Page for AppPage {
                 (info.url, info.title) = (page.url.clone(), page.title.clone());
                 info.loading = page.loading();
                 info.discarded = page.discarded();
+                info.kept_visible = page.kept_visible();
             }
             // A new tab page (K66) has no web page: to agents it is blank.
             if info.url.is_empty() {
@@ -476,6 +478,20 @@ impl Page for AppPage {
     fn keep_drawn(&self) -> Box<dyn Any> {
         self.with_page(|page, cx| page.keep_drawn(cx))
             .unwrap_or_else(|| Box::new(()))
+    }
+
+    fn keep_visible(&self, keep: bool) -> bool {
+        self.cx.update(|cx| {
+            let Some(page) = self.entity(cx) else {
+                return false;
+            };
+            page.update(cx, |page, cx| page.keep_visible(keep, cx));
+            true
+        })
+    }
+
+    fn just_shown(&self) -> bool {
+        self.with_page(|page, _| page.just_shown()).unwrap_or(false)
     }
 
     fn dialog(&self) -> Option<DialogInfo> {

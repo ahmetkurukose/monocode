@@ -4,6 +4,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::scm::shell::dirs_home;
+
+pub mod login;
 fn expand_home(path: &str) -> PathBuf {
     crate::scm::expand_home(Path::new(path))
 }
@@ -887,23 +889,6 @@ fn mcp_key_values(
     Ok(args)
 }
 
-pub fn login(cwd: &str, provider: &str, name: &str) -> Result<(), String> {
-    if name.trim().is_empty() || name.chars().any(char::is_control) {
-        return Err("Invalid MCP server name".into());
-    }
-    let action = match provider {
-        "claude" | "codex" | "cursor" => "login",
-        "opencode" => "auth",
-        _ => return Err("Unsupported MCP provider".into()),
-    };
-    mcp_command(
-        resolve_mcp_binary(provider, None)?,
-        vec!["mcp".into(), action.into(), name.into()],
-        cwd.into(),
-        Duration::from_secs(180),
-    )
-    .map(|_| ())
-}
 pub fn remove(cwd: &str, name: &str, scope: &str) -> Result<(), String> {
     if name.is_empty()
         || !name
@@ -929,18 +914,202 @@ pub fn remove(cwd: &str, name: &str, scope: &str) -> Result<(), String> {
     )
     .map(|_| ())
 }
-pub fn claude_health(cwd: &str) -> Result<String, String> {
-    mcp_command(
+/// How Claude Code reports a server in `claude mcp list`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum Health {
+    Connected,
+    NeedsAuthentication,
+    Failed,
+    /// A project (`.mcp.json`) server not approved yet.
+    PendingApproval,
+    Disabled,
+    Unknown,
+}
+
+impl Health {
+    pub fn label(self) -> &'static str {
+        match self {
+            Health::Connected => "Connected",
+            Health::NeedsAuthentication => "Needs authentication",
+            Health::Failed => "Failed",
+            Health::PendingApproval => "Pending approval",
+            Health::Disabled => "Disabled",
+            Health::Unknown => "Configured",
+        }
+    }
+}
+
+/// One line of `claude mcp list`, which also covers the claude.ai connectors
+/// and plugin servers that no configuration file in the project names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatus {
+    pub name: String,
+    /// `http`, `sse`, `stdio`, or `claude.ai` for an account connector.
+    pub transport: String,
+    /// `claude.ai`, `plugin`, or empty for a configured server.
+    pub source: String,
+    pub health: Health,
+    /// What follows the status, such as the reason a connection failed.
+    pub detail: String,
+}
+
+impl ServerStatus {
+    /// Whether `claude mcp login` can sign in to it.
+    pub fn can_sign_in(&self) -> bool {
+        !matches!(self.transport.as_str(), "stdio" | "ws" | "")
+    }
+}
+
+fn parse_claude_list(output: &str) -> Vec<ServerStatus> {
+    let mut servers = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        let Some((name, rest)) = line.split_once(": ") else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            continue;
+        }
+        // The status follows the last " - " that starts one: commands
+        // and failure reasons can hold dashes of their own.
+        let Some((target, status)) = rest.rmatch_indices(" - ").find_map(|(ix, _)| {
+            let status = rest[ix + 3..].trim();
+            status
+                .starts_with(['✔', '✓', '!', '✘', '✗', '⏸', '⚠'])
+                .then(|| (rest[..ix].trim(), status))
+        }) else {
+            continue;
+        };
+        let status = status.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let (state, detail) = match status.split_once(" — ") {
+            Some((state, detail)) => (state.trim(), detail.trim()),
+            None => (status.trim(), ""),
+        };
+        let lower = state.to_lowercase();
+        let health = if lower.starts_with("connected") {
+            Health::Connected
+        } else if lower.contains("auth") {
+            Health::NeedsAuthentication
+        } else if lower.contains("pending") {
+            Health::PendingApproval
+        } else if lower.contains("disabled") {
+            Health::Disabled
+        } else if lower.contains("fail") || lower.contains("error") {
+            Health::Failed
+        } else {
+            Health::Unknown
+        };
+        let source = if name.starts_with("claude.ai ") {
+            "claude.ai"
+        } else if name.starts_with("plugin:") {
+            "plugin"
+        } else {
+            ""
+        };
+        let transport = if let Some(kind) = target
+            .strip_suffix(')')
+            .and_then(|t| t.rsplit_once(" ("))
+            .map(|(_, kind)| kind.to_lowercase())
+        {
+            kind
+        } else if source == "claude.ai" {
+            "claude.ai".into()
+        } else if target.starts_with("http://") || target.starts_with("https://") {
+            "http".into()
+        } else {
+            "stdio".into()
+        };
+        servers.push(ServerStatus {
+            name: name.into(),
+            transport,
+            source: source.into(),
+            health,
+            detail: detail.into(),
+        });
+    }
+    servers
+}
+
+type StatusCache = std::collections::HashMap<PathBuf, (std::time::Instant, Vec<ServerStatus>)>;
+fn status_cache() -> &'static std::sync::Mutex<StatusCache> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<StatusCache>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Every server Claude Code would load in `cwd`, health-checked. Slow (it
+/// connects to each server): call it off the UI thread.
+pub fn claude_status(cwd: &str) -> Result<Vec<ServerStatus>, String> {
+    let output = mcp_command(
         resolve_mcp_binary("claude", None)?,
         vec!["mcp".into(), "list".into()],
         cwd.into(),
-        Duration::from_secs(30),
-    )
+        Duration::from_secs(60),
+    )?;
+    let servers = parse_claude_list(&output);
+    status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(
+            expand_home(cwd),
+            (std::time::Instant::now(), servers.clone()),
+        );
+    Ok(servers)
+}
+
+/// The last [`claude_status`] for `cwd` if it is younger than `max_age`.
+pub fn cached_claude_status(cwd: &str, max_age: Duration) -> Option<Vec<ServerStatus>> {
+    status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&expand_home(cwd))
+        .filter(|(at, _)| at.elapsed() < max_age)
+        .map(|(_, servers)| servers.clone())
+}
+
+/// Forgets every cached status, after a sign-in changed one.
+pub fn forget_status() {
+    status_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_claude_mcp_list() {
+        let output = "Checking MCP server health…\n\nclaude.ai Canva: https://mcp.canva.com/mcp - ! Needs authentication\nplugin:stripe:stripe: https://mcp.stripe.com (HTTP) - ! Needs authentication\ngoland: http://127.0.0.1:64343/sse (SSE) - ✘ Failed to connect — SSE error: ECONNREFUSED: Unable to connect.\nrea: npx -y rea-agents@6.4.0 mcp - ✔ Connected\nsentry: https://mcp.sentry.dev/mcp (HTTP) - ! Needs authentication\nlocal-tool: node a - b.js - ⏸ Pending approval\n";
+        let servers = parse_claude_list(output);
+        let names: Vec<_> = servers.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "claude.ai Canva",
+                "plugin:stripe:stripe",
+                "goland",
+                "rea",
+                "sentry",
+                "local-tool"
+            ]
+        );
+        assert_eq!(servers[0].transport, "claude.ai");
+        assert_eq!(servers[0].source, "claude.ai");
+        assert_eq!(servers[0].health, Health::NeedsAuthentication);
+        assert_eq!(servers[1].transport, "http");
+        assert_eq!(servers[1].source, "plugin");
+        assert_eq!(servers[2].health, Health::Failed);
+        assert_eq!(servers[2].transport, "sse");
+        assert!(servers[2].detail.starts_with("SSE error"));
+        assert_eq!(servers[3].health, Health::Connected);
+        assert_eq!(servers[3].transport, "stdio");
+        assert!(!servers[3].can_sign_in());
+        assert!(servers[4].can_sign_in());
+        assert_eq!(servers[5].health, Health::PendingApproval);
+    }
 
     #[test]
     fn parses_single_server_from_standard_json() {

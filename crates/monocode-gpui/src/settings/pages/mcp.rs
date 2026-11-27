@@ -221,20 +221,31 @@ impl SettingsView {
                             && !matches!(server.transport.as_str(), "stdio" | "local" | "ws")
                         {
                             let login = server.clone();
+                            let label = if server.status == "Connected" {
+                                "Sign in again"
+                            } else {
+                                "Sign in"
+                            };
                             row = row.child(
                                 secondary_button(
                                     SharedString::from(format!("mcp-login-{ix}")),
-                                    "Sign in",
+                                    label,
                                     false,
                                     busy,
                                 )
-                                .child("Sign in")
+                                .child(label)
                                 .on_click(cx.listener(
-                                    move |this, _, _, cx| this.mcp_action(login.clone(), false, cx),
+                                    move |this, _, window, cx| {
+                                        this.mcp_sign_in(login.clone(), window, cx)
+                                    },
                                 )),
                             );
                         }
-                        if server.provider == "claude" {
+                        // claude.ai connectors and plugin servers are managed
+                        // where they come from, not by `claude mcp remove`.
+                        if server.provider == "claude"
+                            && !matches!(server.scope.as_str(), "claude.ai" | "plugin")
+                        {
                             let mut remove = server.clone();
                             if server.path.as_os_str().is_empty() {
                                 let name = server.name.clone();
@@ -280,7 +291,7 @@ impl SettingsView {
                                         cx.spawn(async move |this, cx| {
                                             if prompt.await == Ok(0) {
                                                 let _ = this.update(cx, |this, cx| {
-                                                    this.mcp_action(server, true, cx)
+                                                    this.mcp_remove(server, cx)
                                                 });
                                             }
                                         })
@@ -314,7 +325,7 @@ impl SettingsView {
         let expected = cwd.clone();
         let work = cx
             .background_executor()
-            .spawn(async move { monocode_core::mcp::claude_health(&cwd) });
+            .spawn(async move { monocode_core::mcp::claude_status(&cwd) });
         self.mcp_health = Some(cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -322,51 +333,30 @@ impl SettingsView {
                     return;
                 }
                 match result {
-                    Ok(output) => {
-                        for line in output.lines() {
-                            let Some((name, detail)) = line.split_once(": ") else {
-                                continue;
-                            };
-                            let name = name.trim();
-                            if name.is_empty()
-                                || !name
-                                    .bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                            {
-                                continue;
-                            }
-                            let lower = detail.to_lowercase();
-                            let status = if lower.contains("connected") {
-                                "Connected"
-                            } else if lower.contains("authentication")
-                                || lower.contains("needs auth")
-                            {
-                                "Needs authentication"
-                            } else if lower.contains("failed") {
-                                "Failed"
-                            } else if lower.contains("disabled") {
-                                "Disabled"
-                            } else {
-                                "Configured"
-                            };
+                    Ok(servers) => {
+                        for status in servers {
+                            let label = status.health.label();
                             let mut found = false;
                             for server in &mut this.discovery.mcp {
-                                if server.provider == "claude" && server.name == name {
+                                if server.provider == "claude" && server.name == status.name {
                                     if server.status != "Disabled" {
-                                        server.status = status.into();
+                                        server.status = label.into();
                                     }
                                     found = true;
                                 }
                             }
                             if !found {
                                 this.discovery.mcp.push(super::super::data::McpServer {
-                                    name: name.into(),
+                                    name: status.name.clone(),
                                     provider: "claude".into(),
-                                    scope: "local".into(),
+                                    scope: if status.source.is_empty() {
+                                        "local".into()
+                                    } else {
+                                        status.source.clone()
+                                    },
                                     path: Default::default(),
-                                    transport: if lower.contains("http") { "http" } else { "" }
-                                        .into(),
-                                    status: status.into(),
+                                    transport: status.transport.clone(),
+                                    status: label.into(),
                                 });
                             }
                         }
@@ -380,25 +370,50 @@ impl SettingsView {
             });
         }));
     }
-    fn mcp_action(
+    /// Opens the sign-in dialog for `server` (Claude Code's `/mcp` → Authenticate).
+    fn mcp_sign_in(
         &mut self,
         server: super::super::data::McpServer,
-        remove: bool,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
+        let cwd = self.selected_project.clone();
+        let dialog = cx.new(|cx| {
+            crate::mcp_sign_in::McpSignIn::new(
+                cwd,
+                server.provider.clone(),
+                server.name.clone(),
+                cx,
+            )
+        });
+        let subscription = cx.subscribe(
+            &dialog,
+            |this, _, event: &crate::mcp_sign_in::McpSignInEvent, cx| match event {
+                crate::mcp_sign_in::McpSignInEvent::Close => {
+                    this.mcp_sign_in = None;
+                    cx.notify();
+                }
+                crate::mcp_sign_in::McpSignInEvent::SignedIn => this.refresh(cx),
+            },
+        );
+        window.focus(&dialog.read(cx).initial_focus(cx), cx);
+        self.mcp_sign_in = Some((dialog, subscription));
+        cx.notify();
+    }
+    pub(crate) fn mcp_sign_in_overlay(&self, window: &gpui::Window) -> Option<gpui::AnyElement> {
+        let (dialog, _) = self.mcp_sign_in.as_ref()?;
+        Some(crate::modal::window_overlay(window, dialog.clone()).into_any_element())
+    }
+    fn mcp_remove(&mut self, server: super::super::data::McpServer, cx: &mut Context<Self>) {
         if self.mcp_busy {
             return;
         }
         self.mcp_busy = true;
         let cwd = self.selected_project.clone();
         let expected = cwd.clone();
-        let work = cx.background_executor().spawn(async move {
-            if remove {
-                monocode_core::mcp::remove(&cwd, &server.name, &server.scope)
-            } else {
-                monocode_core::mcp::login(&cwd, &server.provider, &server.name)
-            }
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { monocode_core::mcp::remove(&cwd, &server.name, &server.scope) });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {

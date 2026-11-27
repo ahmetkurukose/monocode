@@ -3034,6 +3034,9 @@ impl DatabaseView {
             // A source made in a project's tab belongs to that project.
             let mut source = DataSource::new("");
             source.projects = self.scope.iter().cloned().collect();
+            // A password typed into a new source survives a restart unless
+            // the user unticks "Save password".
+            source.save_password = true;
             source
         });
         let projects = self.projects.clone();

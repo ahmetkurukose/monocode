@@ -132,6 +132,37 @@ impl FileEditor {
             .into_any_element()
     }
 
+    /// "Open in Browser" for a web page (or an SVG): the saved file opens
+    /// in Monocode's browser, the project's tab already at it reloading.
+    pub(super) fn open_in_browser_control(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .id("file-open-in-browser")
+            .debug_selector(|| "file-open-in-browser".into())
+            .role(Role::Button)
+            .aria_label("Open in Browser")
+            .aria_description(if self.dirty {
+                "Save the file and open it in Monocode's browser"
+            } else {
+                "Open the file in Monocode's browser"
+            })
+            .cursor_pointer()
+            .flex_shrink_0()
+            .h(px(CONTROL_HEIGHT))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(content(0.45))
+            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+            .child(icon("globe", 12.))
+            .child("Open in Browser")
+            .on_click(cx.listener(|this, _, window, cx| this.open_in_browser(window, cx)))
+            .into_any_element()
+    }
+
     pub(super) fn view_mode_control(&self, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("file-mode")

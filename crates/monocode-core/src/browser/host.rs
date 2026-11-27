@@ -38,6 +38,9 @@ pub struct PageInfo {
     /// Memory Saver closed it to free memory (K64); any command loads it
     /// again first.
     pub discarded: bool,
+    /// An agent keeps it visible to itself while it is out of sight
+    /// ([`Page::keep_visible`]).
+    pub kept_visible: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,6 +78,24 @@ pub trait Page {
     /// user does not see it: the app moves its view out of the window instead
     /// of hiding it (K23), so screenshots and layout keep working.
     fn keep_drawn(&self) -> Box<dyn Any>;
+
+    /// While on, the page keeps drawing out of sight between commands too,
+    /// as under a [`Page::keep_drawn`] lease: to itself it is visible
+    /// (`document.visibilityState` "visible", timers and animation frames
+    /// at full speed), so a page that polls or counts keeps doing so. The
+    /// app turns it off when the page closes or its agent leaves it unused
+    /// for long. False when this page cannot.
+    fn keep_visible(&self, keep: bool) -> bool {
+        let _ = keep;
+        false
+    }
+
+    /// The app told the page a moment ago that it shows again (it was
+    /// hidden, or its window is off screen): the page may not know yet, so
+    /// commands wait for `document.visibilityState` to say "visible".
+    fn just_shown(&self) -> bool {
+        false
+    }
 
     /// The JavaScript dialog the page waits on, if any (K24 `browser_dialog`).
     fn dialog(&self) -> Option<DialogInfo>;

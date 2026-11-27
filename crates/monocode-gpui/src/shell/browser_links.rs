@@ -137,6 +137,9 @@ pub(crate) enum Opens {
     Project(String),
     Little,
     System,
+    /// A local file's page (a file's "Open in Browser"): the project's tab
+    /// already at it shows and reloads, else a new one opens.
+    File,
 }
 
 impl From<LinkTarget> for Opens {
@@ -236,6 +239,34 @@ pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) 
     }
 }
 
+/// Opens the file at `path` (an HTML page, an SVG) in SOCode's browser,
+/// as a page of the project of the window it was asked in. Only macOS has
+/// the browser pane: elsewhere the system opens it.
+pub(crate) fn open_file_page(path: &str, window: &Window, cx: &mut App) {
+    let Ok(url) = url::Url::from_file_path(path) else {
+        return;
+    };
+    if !cfg!(target_os = "macos") {
+        cx.open_url(url.as_str());
+        return;
+    }
+    let owner = (window.root::<Shell>().flatten().is_some()).then(|| window.window_handle());
+    (cx.default_global::<LinkQueue>().0).push((owner, url.into(), Opens::File));
+    cx.refresh_windows();
+}
+
+/// Whether two `file:` URLs name the same file, whatever their query and
+/// fragment.
+pub(crate) fn same_file(a: &str, b: &str) -> bool {
+    let path = |url: &str| {
+        let url = url::Url::parse(url)
+            .ok()
+            .filter(|url| url.scheme() == "file")?;
+        url.to_file_path().ok()
+    };
+    path(a).is_some_and(|a| path(b).is_some_and(|b| a == b))
+}
+
 /// Links another app handed to SOCode (it is their browser): each opens
 /// where the rules say, else in the Little window. Other schemes are not
 /// ours to open.
@@ -311,6 +342,40 @@ impl Shell {
                 self.new_browser_pane(Some(url), window, cx);
             }
             Opens::Project(_) | Opens::Here => self.new_browser_pane(Some(url), window, cx),
+            Opens::File => self.open_file_page(url, window, cx),
+        }
+    }
+
+    /// A local file's page: this project's tab already showing the file
+    /// comes to the front and reloads, so it shows what was just saved;
+    /// without one a new tab opens.
+    fn open_file_page(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let project = monocode_core::files::path_key(&self.workspace.project);
+        let mut panes: Vec<i64> = (self.workspace.browser_panes.iter())
+            .filter(|(pane, _)| {
+                self.workspace.tab_of(**pane).is_some() || self.workspace.browse.owns(**pane)
+            })
+            .filter(|(_, state)| {
+                (self.session_summaries.get(&state.owner))
+                    .is_some_and(|owner| monocode_core::files::path_key(&owner.cwd) == project)
+            })
+            .filter(|(pane, state)| {
+                let now = match self.browser_pages.get(pane) {
+                    Some((page, _)) => page.read(cx).url.clone(),
+                    None => state.url.clone(),
+                };
+                same_file(&now, &url)
+            })
+            .map(|(pane, _)| *pane)
+            .collect();
+        panes.sort_by_key(|pane| pane.unsigned_abs());
+        let Some(pane) = panes.first().copied() else {
+            self.new_browser_pane(Some(url), window, cx);
+            return;
+        };
+        self.open_browser_pane(pane, window, cx);
+        if let Some(page) = self.browser_page(pane, cx) {
+            page.update(cx, |page, _| page.reload_page());
         }
     }
 }
@@ -322,6 +387,53 @@ mod tests {
 
     fn local(url: &str) -> bool {
         opens_in_app(url, false, false, &[])
+    }
+
+    #[gpui::test]
+    fn a_files_page_opens_once_and_reloads_after(cx: &mut gpui::TestAppContext) {
+        let (window, _, _) = crate::shell::tests::window(cx);
+        let open = |url: &str, cx: &mut gpui::TestAppContext| {
+            let url = url.to_owned();
+            window
+                .update(cx, |shell, window, cx| {
+                    shell.open_routed_link(url, super::Opens::File, window, cx)
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let pages = |cx: &mut gpui::TestAppContext| {
+            window
+                .update(cx, |shell, _, _| {
+                    let mut urls: Vec<String> = (shell.workspace.browser_panes.values())
+                        .map(|pane| pane.url.clone())
+                        .collect();
+                    urls.sort();
+                    urls
+                })
+                .unwrap()
+        };
+        open("file:///tmp/site/index.html", cx);
+        assert_eq!(pages(cx), ["file:///tmp/site/index.html"]);
+        // The same file again, whatever the query: the same tab.
+        open("file:///tmp/site/index.html", cx);
+        open("file:///tmp/site/index.html?x=1", cx);
+        assert_eq!(pages(cx), ["file:///tmp/site/index.html"]);
+        // Another file: a tab of its own.
+        open("file:///tmp/site/about.html", cx);
+        assert_eq!(
+            pages(cx),
+            ["file:///tmp/site/about.html", "file:///tmp/site/index.html"]
+        );
+    }
+
+    #[test]
+    fn file_pages_match_whatever_their_query_and_fragment() {
+        use super::same_file;
+        assert!(same_file("file:///a/b.html", "file:///a/b.html?x=1#top"));
+        assert!(same_file("file:///a/my%20b.html", "file:///a/my%20b.html"));
+        assert!(!same_file("file:///a/b.html", "file:///a/c.html"));
+        assert!(!same_file("http://x.test/a/b.html", "file:///a/b.html"));
+        assert!(!same_file("", ""));
     }
 
     #[test]

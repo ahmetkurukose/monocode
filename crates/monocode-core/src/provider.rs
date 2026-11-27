@@ -45,6 +45,12 @@ pub fn keep_idle_agents(ids: Vec<i64>) {
 pub fn retire_idle_sessions(ids: &std::collections::HashSet<i64>) -> usize {
     parked::retire_owners(ids)
 }
+/// MCP credentials changed (a sign-in): warm `kind` processes still hold the
+/// old connections, so the next turn starts a fresh one that resumes the
+/// session. A turn in progress finishes with what it has.
+pub fn reload_mcp_servers(kind: Kind) {
+    parked::retire_kind(kind);
+}
 pub fn discard_worktree(path: &Path) {
     parked::discard_worktree(path);
     opencode::discard_worktree(path);

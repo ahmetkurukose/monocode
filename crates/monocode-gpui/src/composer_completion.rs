@@ -40,6 +40,8 @@ struct Choice {
     mode: Option<&'static str>,
     file: bool,
     server: Option<monocode_core::mcp::McpConnection>,
+    /// Picking it signs in to `server` instead of mentioning it.
+    sign_in: bool,
 }
 impl Choice {
     fn icon(&self) -> (&'static str, gpui::Hsla) {
@@ -90,6 +92,12 @@ pub(crate) struct Completion {
     mcp: Vec<monocode_core::mcp::McpConnection>,
     selected_mcp: Vec<(String, monocode_core::mcp::McpConnection)>,
     mcp_open: bool,
+    /// Claude Code's live view of its servers (`claude mcp list`), with the
+    /// claude.ai connectors and plugin servers no config file names.
+    mcp_status: Vec<monocode_core::mcp::ServerStatus>,
+    mcp_status_loading: bool,
+    /// Signing in to a server picked from the list.
+    mcp_sign_in: Option<(Entity<crate::mcp_sign_in::McpSignIn>, Subscription)>,
     disabled_paths: Vec<String>,
     known: std::collections::HashSet<String>,
     files: Vec<ProjectFile>,
@@ -159,6 +167,9 @@ impl Completion {
             mcp: Vec::new(),
             selected_mcp: Vec::new(),
             mcp_open: false,
+            mcp_status: Vec::new(),
+            mcp_status_loading: false,
+            mcp_sign_in: None,
             disabled_paths: Vec::new(),
             known: [
                 "/plan",
@@ -228,6 +239,8 @@ impl Completion {
         self.mcp.clear();
         self.selected_mcp.clear();
         self.mcp_open = false;
+        self.mcp_status.clear();
+        self.mcp_status_loading = false;
         self.files.clear();
         self.short_mentions.clear();
         self.notes.clear();
@@ -341,7 +354,95 @@ impl Completion {
         if !self.loading {
             self.load(cx);
         }
+        self.load_mcp_status(cx);
         self.rank();
+        cx.notify();
+    }
+    /// The filter of the MCP server list, when it is showing: `/mcp`, or a
+    /// mention being typed as `@mcp/…`.
+    fn mcp_query(&self) -> Option<String> {
+        if self.mcp_open {
+            return Some(String::new());
+        }
+        let token = self.token.as_ref()?;
+        (token.trigger == Trigger::Mention)
+            .then(|| token.query.strip_prefix("mcp/").map(str::to_owned))
+            .flatten()
+    }
+    /// Reads which servers are connected or need signing in. `claude mcp
+    /// list` connects to every server, so a result is kept for a while.
+    fn load_mcp_status(&mut self, cx: &mut Context<Self>) {
+        if self.provider != monocode_core::provider::Kind::Claude || self.mcp_status_loading {
+            return;
+        }
+        if let Some(status) =
+            monocode_core::mcp::cached_claude_status(&self.cwd, Duration::from_secs(300))
+        {
+            self.mcp_status = status;
+            return;
+        }
+        self.mcp_status_loading = true;
+        let cwd = self.cwd.clone();
+        let generation = self.generation;
+        let work = cx
+            .background_executor()
+            .spawn(async move { monocode_core::mcp::claude_status(&cwd) });
+        cx.spawn(async move |this, cx| {
+            let result = work.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.mcp_status_loading = false;
+                if let Ok(status) = result {
+                    this.mcp_status = status;
+                }
+                this.rank();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    /// Opens the sign-in dialog for `server`: Claude Code's `/mcp` →
+    /// Authenticate, run through the provider's CLI.
+    fn sign_in(
+        &mut self,
+        server: monocode_core::mcp::McpConnection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cwd = self.cwd.clone();
+        let dialog = cx.new(|cx| {
+            crate::mcp_sign_in::McpSignIn::new(
+                cwd,
+                server.provider.clone(),
+                server.name.clone(),
+                cx,
+            )
+        });
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &crate::mcp_sign_in::McpSignInEvent, window, cx| match event {
+                crate::mcp_sign_in::McpSignInEvent::Close => {
+                    this.mcp_sign_in = None;
+                    window.focus(&this.input.focus_handle(cx), cx);
+                    cx.notify();
+                }
+                crate::mcp_sign_in::McpSignInEvent::SignedIn => this.refresh_mcp_status(cx),
+            },
+        );
+        window.focus(&dialog.read(cx).initial_focus(cx), cx);
+        self.mcp_sign_in = Some((dialog, subscription));
+        cx.notify();
+    }
+    /// Forget the servers' status, after a sign-in changed it.
+    pub(crate) fn refresh_mcp_status(&mut self, cx: &mut Context<Self>) {
+        self.mcp_status.clear();
+        if self.mcp_query().is_some() {
+            self.load_mcp_status(cx);
+            self.rank();
+        }
         cx.notify();
     }
     pub(crate) fn prepare_prompt(&self, text: &str) -> String {
@@ -451,6 +552,13 @@ impl Completion {
         }
         self.token = token;
         self.active = 0;
+        if self
+            .token
+            .as_ref()
+            .is_some_and(|t| t.trigger == Trigger::Mention && t.query.starts_with("mcp/"))
+        {
+            self.load_mcp_status(cx);
+        }
         if self.token.is_some()
             && !self.loading
             && self
@@ -602,43 +710,109 @@ impl Completion {
         self.input
             .update(cx, |input, cx| input.highlight_composer_tokens(ranges, cx));
     }
+    /// The configured servers, with Claude Code's live status where it has
+    /// one, plus the servers only that status names (claude.ai connectors,
+    /// plugins). A server that needs signing in is picked to sign in.
+    fn mcp_choices(&self, query: &str) -> Vec<Choice> {
+        use monocode_core::mcp::{Health, McpConnection};
+        let mut servers: Vec<(McpConnection, Option<&monocode_core::mcp::ServerStatus>)> = self
+            .mcp
+            .iter()
+            .map(|server| {
+                let status = (server.provider == "claude")
+                    .then(|| self.mcp_status.iter().find(|s| s.name == server.name))
+                    .flatten();
+                (server.clone(), status)
+            })
+            .collect();
+        for status in &self.mcp_status {
+            if !servers
+                .iter()
+                .any(|(server, _)| server.provider == "claude" && server.name == status.name)
+            {
+                servers.push((
+                    McpConnection {
+                        provider: "claude".into(),
+                        name: status.name.clone(),
+                        scope: if status.source.is_empty() {
+                            "local".into()
+                        } else {
+                            status.source.clone()
+                        },
+                        config_path: String::new(),
+                        transport: status.transport.clone(),
+                        enabled: status.health != Health::Disabled,
+                    },
+                    Some(status),
+                ));
+            }
+        }
+        let needs_auth = |status: Option<&monocode_core::mcp::ServerStatus>| {
+            status.is_some_and(|s| s.health == Health::NeedsAuthentication && s.can_sign_in())
+        };
+        let mut ranked: Vec<_> = servers
+            .into_iter()
+            .filter_map(|(server, status)| {
+                let score = if query.is_empty() {
+                    0
+                } else {
+                    composer::score(query, &server.name)?
+                };
+                Some((score, server, status))
+            })
+            .collect();
+        ranked.sort_by(|(a_score, a, a_status), (b_score, b, b_status)| {
+            b_score
+                .cmp(a_score)
+                .then(
+                    (a.provider != self.provider.id() || !a.enabled)
+                        .cmp(&(b.provider != self.provider.id() || !b.enabled)),
+                )
+                .then(needs_auth(*b_status).cmp(&needs_auth(*a_status)))
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then(a.provider.cmp(&b.provider))
+        });
+        let checking = self.mcp_status_loading && self.provider.id() == "claude";
+        ranked
+            .into_iter()
+            .map(|(_, server, status)| {
+                let state = if server.provider != self.provider.id() {
+                    "Different provider".to_owned()
+                } else if !server.enabled {
+                    "Disabled in provider configuration".to_owned()
+                } else if needs_auth(status) {
+                    "Needs authentication — select to sign in".to_owned()
+                } else if let Some(status) = status {
+                    if status.detail.is_empty() {
+                        status.health.label().to_owned()
+                    } else {
+                        format!("{} — {}", status.health.label(), status.detail)
+                    }
+                } else if checking && server.provider == "claude" {
+                    "Checking…".to_owned()
+                } else {
+                    "Configured for this provider".to_owned()
+                };
+                Choice {
+                    label: server.name.clone(),
+                    detail: format!("{} · {} · {state}", server.provider, server.scope),
+                    insertion: String::new(),
+                    builtin: None,
+                    mode: None,
+                    file: false,
+                    sign_in: needs_auth(status),
+                    server: Some(server),
+                }
+            })
+            .collect()
+    }
     fn rank(&mut self) {
         self.choices.clear();
         let Some(token) = &self.token else {
             return;
         };
-        if self.mcp_open {
-            let mut servers = self.mcp.clone();
-            servers.sort_by_key(|server| {
-                (
-                    server.provider != self.provider.id() || !server.enabled,
-                    server.name.to_lowercase(),
-                    server.provider.clone(),
-                )
-            });
-            self.choices = servers
-                .into_iter()
-                .map(|server| Choice {
-                    label: server.name.clone(),
-                    detail: format!(
-                        "{} · {} · {}",
-                        server.provider,
-                        server.scope,
-                        if server.provider != self.provider.id() {
-                            "Different provider"
-                        } else if !server.enabled {
-                            "Disabled in provider configuration"
-                        } else {
-                            "Configured for this provider"
-                        }
-                    ),
-                    insertion: String::new(),
-                    builtin: None,
-                    mode: None,
-                    file: false,
-                    server: Some(server),
-                })
-                .collect();
+        if let Some(query) = self.mcp_query() {
+            self.choices = self.mcp_choices(&query);
         } else if token.trigger == Trigger::Mention {
             self.choices = composer::rank_files(&self.files, &token.query, 60)
                 .into_iter()
@@ -650,6 +824,7 @@ impl Completion {
                     mode: None,
                     file: true,
                     server: None,
+                    sign_in: false,
                 })
                 .collect();
             let query = token
@@ -687,6 +862,7 @@ impl Completion {
                     mode: None,
                     file: false,
                     server: None,
+                    sign_in: false,
                 }));
         } else {
             let mut choices = Vec::new();
@@ -776,6 +952,7 @@ impl Completion {
                             .then_some(id),
                             file: false,
                             server: None,
+                            sign_in: false,
                         },
                     ));
                 }
@@ -816,6 +993,7 @@ impl Completion {
                             mode: None,
                             file: false,
                             server: None,
+                            sign_in: false,
                         },
                     ));
                 }
@@ -854,6 +1032,7 @@ impl Completion {
                             mode: None,
                             file: false,
                             server: None,
+                            sign_in: false,
                         },
                     ));
                 }
@@ -902,12 +1081,31 @@ impl Completion {
             if !self.loading {
                 self.load(cx);
             }
+            self.load_mcp_status(cx);
             self.rank();
             cx.notify();
             return;
         }
+        if let (true, Some(server)) = (choice.sign_in, &choice.server) {
+            // The command or mention typed to find the server goes away.
+            self.mcp_open = false;
+            let mut range = token.range;
+            if self.input.read(cx).content[range.end..].starts_with(' ') {
+                range.end += 1;
+            }
+            self.input.update(cx, |input, cx| {
+                input.replace_completion(range, "", window, cx)
+            });
+            self.token = None;
+            self.sign_in(server.clone(), window, cx);
+            return;
+        }
         let insertion = if let Some(server) = &choice.server {
-            let base = format!("@mcp/{}", server.name);
+            // A mention is one word; the prompt names the server itself.
+            let base = format!(
+                "@mcp/{}",
+                server.name.replace(|c: char| c.is_whitespace(), "-")
+            );
             let mut token = base.clone();
             if self.selected_mcp.iter().any(|(known, _)| known == &token) {
                 token = format!("@mcp/{}/{}", server.provider, server.name);
@@ -986,6 +1184,9 @@ impl Render for Completion {
                 cx.stop_propagation();
             }))
             .child(self.input.clone());
+        if let Some((dialog, _)) = &self.mcp_sign_in {
+            root = root.child(crate::modal::window_overlay(window, dialog.clone()));
+        }
         if open {
             let rows: Vec<_> = self
                 .choices
@@ -1055,7 +1256,7 @@ impl Render for Completion {
                 })
                 .collect();
             let weak = cx.weak_entity();
-            let title = if self.mcp_open {
+            let title = if self.mcp_query().is_some() {
                 "MCP SERVERS"
             } else if self
                 .token
@@ -1470,6 +1671,67 @@ mod tests {
                     view.prepare_prompt("Quote:\n  > @mcp/docs\nOrdinary request"),
                     "Quote:\n  > @mcp/docs\nOrdinary request"
                 );
+            })
+            .unwrap();
+    }
+    #[gpui::test]
+    fn mcp_list_shows_claude_status_and_offers_sign_in(cx: &mut TestAppContext) {
+        use monocode_core::mcp::{Health, McpConnection, ServerStatus};
+        let window = window(cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.provider = monocode_core::provider::Kind::Claude;
+                view.loading = true;
+                // Already "loading", so the test never runs `claude mcp list`.
+                view.mcp_status_loading = true;
+                view.mcp = vec![McpConnection {
+                    provider: "claude".into(),
+                    name: "sentry".into(),
+                    scope: "local".into(),
+                    config_path: "/home/.claude.json".into(),
+                    transport: "http".into(),
+                    enabled: true,
+                }];
+                let status = |name: &str, transport: &str, source: &str, health| ServerStatus {
+                    name: name.into(),
+                    transport: transport.into(),
+                    source: source.into(),
+                    health,
+                    detail: String::new(),
+                };
+                view.mcp_status = vec![
+                    status("sentry", "http", "", Health::NeedsAuthentication),
+                    status(
+                        "claude.ai Notion",
+                        "claude.ai",
+                        "claude.ai",
+                        Health::Connected,
+                    ),
+                ];
+                view.input
+                    .update(cx, |input, cx| input.set_text("/mcp".into(), cx));
+                view.open_mcp(cx);
+                let rows: Vec<_> = view
+                    .choices
+                    .iter()
+                    .map(|c| (c.label.as_str(), c.sign_in, c.detail.as_str()))
+                    .collect();
+                assert_eq!(rows.len(), 2);
+                assert_eq!(rows[0].0, "sentry", "needing sign-in sorts first");
+                assert!(rows[0].1);
+                assert!(rows[0].2.contains("Needs authentication"));
+                assert_eq!(rows[1].0, "claude.ai Notion");
+                assert!(!rows[1].1);
+                assert!(rows[1].2.contains("claude.ai · Connected"));
+
+                // `@mcp/…` filters the same list.
+                view.mcp_open = false;
+                view.input
+                    .update(cx, |input, cx| input.set_text("@mcp/noti".into(), cx));
+                view.token = view.input.read(cx).completion_token();
+                view.rank();
+                let labels: Vec<_> = view.choices.iter().map(|c| c.label.as_str()).collect();
+                assert_eq!(labels, ["claude.ai Notion"]);
             })
             .unwrap();
     }

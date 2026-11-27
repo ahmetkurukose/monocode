@@ -232,6 +232,8 @@ pub struct FakePage {
     pub cert_error: RefCell<Option<crate::browser::sites::CertBlock>>,
     /// What `saved_logins` answers.
     pub logins: RefCell<Result<Vec<crate::browser::passwords::Credential>, String>>,
+    /// What `just_shown` answers.
+    pub just_shown: Cell<bool>,
     /// The user names `login_used` was told of.
     pub logins_used: RefCell<Vec<String>>,
     pub passkey_notes: RefCell<Vec<crate::browser::passkeys::PasskeyNote>>,
@@ -289,6 +291,7 @@ impl FakePage {
                 by_agent: false,
                 isolated: false,
                 discarded: false,
+                kept_visible: false,
             }),
             cdp: RefCell::new(Some(cdp)),
             log: RefCell::new(Some(log)),
@@ -309,6 +312,7 @@ impl FakePage {
             pending_passkey: Rc::default(),
             cert_error: RefCell::default(),
             logins: RefCell::new(Err("no saved passwords here".into())),
+            just_shown: Cell::new(false),
             logins_used: RefCell::default(),
         })
     }
@@ -351,6 +355,15 @@ impl Page for FakePage {
     fn keep_drawn(&self) -> Box<dyn Any> {
         self.leases.set(self.leases.get() + 1);
         Box::new(Lease(self.leases.clone()))
+    }
+
+    fn just_shown(&self) -> bool {
+        self.just_shown.get()
+    }
+
+    fn keep_visible(&self, keep: bool) -> bool {
+        self.info.borrow_mut().kept_visible = keep;
+        true
     }
 
     fn dialog(&self) -> Option<DialogInfo> {

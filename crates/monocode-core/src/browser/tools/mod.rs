@@ -35,7 +35,11 @@ mod tests;
 /// Said to the agent once, with the server.
 pub const INSTRUCTIONS: &str = "SOCode's browser tools: the browser tabs of this session's \
 project, the same ones the user sees in the app. Tabs you open stay in the background and do \
-not take the user's focus. Start with browser_tabs or browser_tab_open; page tools take an \
+not take the user's focus. A tab out of the user's sight counts as hidden to its page \
+(document.hidden, slowed timers, no animation frames) except while a command runs on it and \
+for 20 s after; browser_tab_keep_visible (or keep_visible on browser_tab_open) keeps it \
+visible, e.g. for a page that must keep polling or counting while you work in another. \
+Besides http(s), file: URLs and paths of files inside the project folder open too. Start with browser_tabs or browser_tab_open; page tools take an \
 optional page id and default to the page you used last. Read a page with browser_snapshot, \
 which lists its controls with refs like @e3 for browser_click, browser_fill, browser_type and \
 browser_scroll; refs work until the page navigates (browser_stale_ref: take a new snapshot). \
@@ -140,6 +144,7 @@ async fn dispatch(host: Rc<dyn Host>, scope: Scope, tool: &str, arguments: Value
         }
         "browser_tab_close" => tab_close(&*host, &scope, &args),
         "browser_tab_show" => tab_show(&*host, &scope, &args),
+        "browser_tab_keep_visible" => tab_keep_visible(&*host, &scope, &args),
         "browser_history" => history::history(&*host, &scope, &args, crate::time::now_ms() as i64),
         _ if schema::names().any(|n| n == tool) => on_page(host, scope, tool, args).await,
         _ => Err(invalid(format!("there is no tool {tool}"))),
@@ -224,6 +229,11 @@ async fn command(
                 ),
             ));
         }
+    }
+    // A page just shown again learns it a moment later: what the command
+    // reads (document.hidden, a paused app) is of the page as it runs.
+    if ctx.page.just_shown() && ctx.page.dialog().is_none() {
+        nav::until_visible(&ctx).await?;
     }
     match tool {
         "browser_goto" => nav::goto(&ctx, &args).await,
@@ -561,6 +571,9 @@ fn tabs(host: &dyn Host, scope: &Scope) -> ToolOutput {
         if info.isolated {
             notes.push("isolated profile".into());
         }
+        if info.kept_visible {
+            notes.push("kept visible".into());
+        }
         if info.loading {
             notes.push("loading".into());
         }
@@ -605,9 +618,13 @@ async fn tab_open(host: &Rc<dyn Host>, scope: &Scope, args: &Value) -> Reply {
     let Some(url) = args.get("url").and_then(Value::as_str) else {
         return Err(invalid("url is required"));
     };
-    let url = nav::normalize(url)?;
+    let url = nav::normalize(url, &scope.project)?;
     let isolated = args
         .get("isolated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let keep_visible = args
+        .get("keep_visible")
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let page = host
@@ -617,12 +634,18 @@ async fn tab_open(host: &Rc<dyn Host>, scope: &Scope, args: &Value) -> Reply {
     let id = page.info().id;
     state::set_last_page(scope, id);
     page.agent_used(scope);
+    let kept = keep_visible && page.keep_visible(true);
     let ctx = Ctx::open(host.clone(), scope.clone(), page).await?;
     let _lease = ctx.page.keep_drawn();
     let done = nav::opened(&ctx, &url, 10_000).await?;
     let mut out = format!(
-        "Opened page {id} in the background{}. ",
-        if isolated { " (isolated profile)" } else { "" }
+        "Opened page {id} in the background{}{}. ",
+        if isolated { " (isolated profile)" } else { "" },
+        match (keep_visible, kept) {
+            (false, _) => "",
+            (true, true) => ", kept visible",
+            (true, false) => ", which cannot be kept visible here",
+        }
     );
     out.push_str(&nav::report(&ctx, done).await?);
     out.push_str(&effects::permission_facts(&*ctx.page, 0));
@@ -662,5 +685,39 @@ fn tab_show(host: &dyn Host, scope: &Scope, args: &Value) -> Reply {
         ));
     }
     state::set_last_page(scope, id);
-    Ok(ToolOutput::text(format!("Page {id} is shown to the user.")))
+    let kept = host
+        .page(scope, id)
+        .is_some_and(|page| page.info().kept_visible);
+    Ok(ToolOutput::text(if kept {
+        format!("Page {id} is shown to the user.")
+    } else {
+        format!(
+            "Page {id} is shown to the user. It counts as visible only while their window shows it; browser_tab_keep_visible keeps it visible when it does not."
+        )
+    }))
+}
+
+/// `browser_tab_keep_visible`: the page stays visible to itself out of
+/// sight, or no longer does.
+fn tab_keep_visible(host: &dyn Host, scope: &Scope, args: &Value) -> Reply {
+    let page = pick(host, scope, args)?;
+    let id = page.info().id;
+    let keep = args.get("keep").and_then(Value::as_bool).unwrap_or(true);
+    if !page.keep_visible(keep) {
+        return Err(ToolOutput::error(
+            "browser_not_supported",
+            format!("page {id} cannot be kept visible here"),
+        ));
+    }
+    state::set_last_page(scope, id);
+    page.agent_used(scope);
+    Ok(ToolOutput::text(if keep {
+        format!(
+            "Page {id} is kept visible: out of sight it still counts as visible (document.visibilityState \"visible\") and runs timers and animation frames at full speed, until you set keep to false, close it, or leave it unused for 30 minutes."
+        )
+    } else {
+        format!(
+            "Page {id} is no longer kept visible: out of sight it counts as hidden again, except while a command runs on it and for 20 s after."
+        )
+    }))
 }

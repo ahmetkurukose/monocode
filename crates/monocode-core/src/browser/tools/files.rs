@@ -360,7 +360,9 @@ pub async fn download(ctx: &Ctx, args: &Value) -> Reply {
         .filter(|d| !d.trim().is_empty())
         .unwrap_or(DOWNLOADS);
     let dir = folder(&ctx.scope.project, raw_dir)?;
-    let url = url.map(nav::normalize).transpose()?;
+    let url = url
+        .map(|url| nav::normalize(url, &ctx.scope.project))
+        .transpose()?;
     let point = match &r {
         Some(_) => Some(act::target(ctx, args).await?),
         None => None,

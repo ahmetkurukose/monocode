@@ -166,6 +166,11 @@ impl BrowserPage {
         self.presence_changed(cx);
     }
 
+    /// When an agent last sent the page a command, if one did.
+    pub(crate) fn agent_last_used(&self) -> Option<Instant> {
+        (self.host.shared.presence.agent.borrow().as_ref()).map(|agent| agent.at)
+    }
+
     /// The agent session last using the page while it counts as active.
     pub(crate) fn active_agent(&self) -> Option<i64> {
         let shared = &self.host.shared;

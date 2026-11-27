@@ -1,6 +1,9 @@
 //! The tools over a fake host, fake pages and a scripted CDP peer.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use base64::Engine as _;
 use serde_json::{Value, json};
@@ -59,6 +62,7 @@ fn definitions_and_instructions() {
         "browser_tab_open",
         "browser_tab_close",
         "browser_tab_show",
+        "browser_tab_keep_visible",
         "browser_goto",
         "browser_back",
         "browser_forward",
@@ -141,6 +145,39 @@ fn page_targeting() {
 }
 
 #[test]
+fn pages_are_kept_visible_on_request() {
+    let host = Rc::new(FakeHost::default());
+    let mut driver = Driver::new(&host);
+    let opened = driver.run(
+        "browser_tab_open",
+        json!({"url": "localhost:5173", "keep_visible": true}),
+    );
+    assert!(!opened.is_error, "{}", text(&opened));
+    assert!(
+        text(&opened).starts_with("Opened page 100 in the background, kept visible."),
+        "{}",
+        text(&opened)
+    );
+    assert!(host.page(100).info.borrow().kept_visible);
+    let tabs = driver.run("browser_tabs", json!({}));
+    assert!(text(&tabs).contains("kept visible"), "{}", text(&tabs));
+    // Shown while kept: no hint.
+    let show = driver.run("browser_tab_show", json!({"page": 100}));
+    assert_eq!(text(&show), "Page 100 is shown to the user.");
+
+    // Off, then on again, on the last page used by default.
+    let off = driver.run("browser_tab_keep_visible", json!({"keep": false}));
+    assert!(text(&off).starts_with("Page 100 is no longer kept visible"));
+    assert!(!host.page(100).info.borrow().kept_visible);
+    assert!(!text(&driver.run("browser_tabs", json!({}))).contains("kept visible"));
+    let on = driver.run("browser_tab_keep_visible", json!({"page": 100}));
+    assert!(text(&on).starts_with("Page 100 is kept visible"));
+    assert!(host.page(100).info.borrow().kept_visible);
+    let missing = driver.run("browser_tab_keep_visible", json!({"page": 7}));
+    assert_eq!(code(&missing), "browser_no_page");
+}
+
+#[test]
 fn tabs_open_show_close() {
     let host = Rc::new(FakeHost::default());
     let mut driver = Driver::new(&host);
@@ -166,7 +203,8 @@ fn tabs_open_show_close() {
     assert_eq!(host.opened.borrow().len(), 1);
 
     let show = driver.run("browser_tab_show", json!({"page": 100}));
-    assert_eq!(text(&show), "Page 100 is shown to the user.");
+    assert!(text(&show).starts_with("Page 100 is shown to the user."));
+    assert!(text(&show).contains("browser_tab_keep_visible"));
     let close = driver.run("browser_tab_close", json!({"page": 100}));
     assert_eq!(text(&close), "Closed page 100.");
     let again = driver.run("browser_tab_close", json!({"page": 100}));
@@ -982,6 +1020,34 @@ fn screenshots() {
     assert_eq!(params["clip"]["y"], 75.0);
     assert_eq!(params["clip"]["width"], 1200.0);
     assert_eq!(params["clip"]["height"], 900.0);
+}
+
+#[test]
+fn a_page_just_shown_is_given_a_moment_to_know_it() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    page.script.on("Runtime.evaluate", move |p, _| {
+        Ok(match p["expression"].as_str().unwrap() {
+            "document.visibilityState" => {
+                count.set(count.get() + 1);
+                let state = if count.get() < 3 { "hidden" } else { "visible" };
+                json!({"result": {"type": "string", "value": state}})
+            }
+            _ => json!({"result": {"type": "string", "value": "ran"}}),
+        })
+    });
+    let mut driver = Driver::new(&host);
+    // Not just shown: no question asked.
+    let ran = driver.run("browser_eval", json!({"expression": "1"}));
+    assert!(text(&ran).contains("ran"), "{}", text(&ran));
+    assert_eq!(asked.get(), 0);
+    // Just shown: the command runs once the page says it is visible.
+    page.just_shown.set(true);
+    let ran = driver.run("browser_eval", json!({"expression": "1"}));
+    assert!(text(&ran).contains("ran"), "{}", text(&ran));
+    assert_eq!(asked.get(), 3);
 }
 
 #[test]

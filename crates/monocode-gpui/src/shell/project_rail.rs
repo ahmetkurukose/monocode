@@ -535,14 +535,7 @@ impl Shell {
                         .flex_col()
                         .items_center()
                         .gap(px(6.))
-                        .child(self.mode_bar(true, cx))
-                        .child(
-                            icon_button("rail-settings", "Settings", "settings")
-                                .size(px(32.))
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.open_settings(crate::settings::Section::General, w, cx)
-                                })),
-                        ),
+                        .child(self.mode_bar(true, cx)),
                 )
                 .child(self.mode_swipe_catcher(cx))
                 .into_any();
@@ -838,42 +831,7 @@ impl Shell {
             .pl(px(if compact { 8. } else { 6. }))
             .pr_2()
             .flex_shrink_0()
-            .child(div().mb(px(6.)).child(self.mode_bar(compact, cx)))
-            .child(
-                div()
-                    .id("rail-settings")
-                    .debug_selector(|| "rail-settings".into())
-                    .role(Role::Button)
-                    .aria_label("Settings")
-                    .cursor_pointer()
-                    .h(px(32.))
-                    .px_2()
-                    .rounded_md()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(14.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(content(0.5))
-                    .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                    .child(icon("settings", 16.).text_color(content(0.35)))
-                    .when(!compact, |d| {
-                        d.child(div().flex_1().child("Settings")).child(
-                            div()
-                                .font_weight(FontWeight::NORMAL)
-                                .text_size(px(11.))
-                                .text_color(content(0.4))
-                                .child(if cfg!(target_os = "macos") {
-                                    "⌘,"
-                                } else {
-                                    "Ctrl ,"
-                                }),
-                        )
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_settings(crate::settings::Section::General, window, cx)
-                    })),
-            )
+            .child(self.mode_bar(compact, cx))
             .into_any()
     }
     fn original_rail_navigation(&self, cx: &mut Context<Self>) -> AnyElement {
