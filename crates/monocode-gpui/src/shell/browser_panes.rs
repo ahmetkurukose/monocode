@@ -148,7 +148,7 @@ impl Shell {
             .or_else(|| self.project_session_for_terminal())
         else {
             // No session to lend its project: make one for the page.
-            self.with_pane_owner("a browser page", cx, move |this, window, cx| {
+            self.with_pane_owner(cx, move |this, window, cx| {
                 this.new_browser_pane(url, window, cx)
             });
             return;

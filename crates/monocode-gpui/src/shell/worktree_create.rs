@@ -9,7 +9,7 @@ use monocode_core::{
     files::path_key,
     worktree::{self, CreateRequest, Created, Phase, SetupPlan},
 };
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Which entry point opened the Create Worktree dialog; surfaces may show only their
 /// own rows.
@@ -84,7 +84,7 @@ pub(super) struct Creates {
     pub warnings: Option<String>,
 }
 
-/// What a creation made, local or remote.
+/// What a creation made.
 #[derive(Debug)]
 pub(super) struct Made {
     pub path: PathBuf,
@@ -110,46 +110,14 @@ impl Made {
 /// Background result.
 type Outcome = Result<Made, String>;
 
-/// The old remote-capable create: `git::create_project_worktree(cwd, branch, base, existing)`.
-pub(super) type RemoteCreate<'a> =
-    dyn Fn(&Path, &str, Option<&str>, bool) -> Result<monocode_core::git::Worktree, String> + 'a;
-
-/// Create the worktree `request` asks for. Local repositories go through the managed
-/// core ([`worktree::create::create`], with content paths and setup). Remote (SSH)
-/// projects keep the old path, `remote` (in the app,
-/// [`monocode_core::git::create_project_worktree`], which routes to `git::remote`):
-/// the branch is the request's branch, else its name; no meta, content paths or setup.
+/// Create the worktree `request` asks for, through the managed core
+/// ([`worktree::create::create`], with content paths and setup).
 pub(super) fn create_routed(
     request: &CreateRequest,
     setup: &SetupChoice,
     store: &Database,
     progress: &dyn Fn(Phase),
-    remote: &RemoteCreate<'_>,
 ) -> Outcome {
-    if monocode_core::files::remote::is_remote(&request.cwd) {
-        let branch = request
-            .branch
-            .clone()
-            .filter(|b| !b.trim().is_empty())
-            .unwrap_or_else(|| request.name.trim().to_owned());
-        if branch.is_empty() {
-            return Err("Enter a branch name for the worktree.".into());
-        }
-        progress(Phase::CheckingOut { percent: None });
-        let tree = remote(
-            &request.cwd,
-            &branch,
-            request.base.as_deref().filter(|b| !b.trim().is_empty()),
-            request.existing_branch,
-        )?;
-        return Ok(Made {
-            path: PathBuf::from(tree.path),
-            branch: tree.branch.unwrap_or(branch),
-            warnings: Vec::new(),
-            setup: None,
-            runner: None,
-        });
-    }
     let mut created = worktree::create::create(request, store, progress)?;
     // The new worktree's script may differ from the main checkout's that the dialog
     // showed: run only what the user saw, or what this repository already trusts.
@@ -287,13 +255,7 @@ impl Shell {
             let progress = |phase| {
                 let _ = tx.try_send(phase);
             };
-            create_routed(
-                &request,
-                &setup,
-                &store,
-                &progress,
-                &monocode_core::git::create_project_worktree,
-            )
+            create_routed(&request, &setup, &store, &progress)
         });
         let task = cx.spawn_in(window, async move |this, cx| {
             while let Ok(phase) = rx.recv().await {
@@ -508,6 +470,7 @@ mod tests {
     use super::*;
     use crate::shell::tests::window;
     use gpui::TestAppContext;
+    use std::path::Path;
 
     fn git(cwd: &std::path::Path, args: &[&str]) {
         let out = std::process::Command::new("git")
@@ -669,96 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn remote_requests_take_the_old_create_path_and_local_ones_the_core() {
-        let calls = std::cell::RefCell::new(Vec::new());
-        let remote = |cwd: &Path, branch: &str, base: Option<&str>, existing: bool| {
-            calls.borrow_mut().push((
-                cwd.to_string_lossy().into_owned(),
-                branch.to_owned(),
-                base.map(str::to_owned),
-                existing,
-            ));
-            Ok(monocode_core::git::Worktree {
-                path: "remote://host/project-worktrees/feature".into(),
-                branch: Some(branch.to_owned()),
-                ..Default::default()
-            })
-        };
-        let store: Database = Arc::new(Mutex::new(
-            monocode_core::store::Store::open(Path::new(":memory:")).unwrap(),
-        ));
-        let phases = std::cell::RefCell::new(Vec::new());
-        let progress = |phase| phases.borrow_mut().push(phase);
-        let request = CreateRequest {
-            base: Some("origin/main".into()),
-            ..CreateRequest::new(Path::new("remote://host/project"), "feature")
-        };
-        let made = create_routed(
-            &request,
-            &SetupChoice::run(None),
-            &store,
-            &progress,
-            &remote,
-        )
-        .unwrap();
-        assert_eq!(
-            calls.borrow().as_slice(),
-            [(
-                "remote://host/project".to_owned(),
-                "feature".to_owned(),
-                Some("origin/main".to_owned()),
-                false
-            )]
-        );
-        assert_eq!(
-            made.path,
-            PathBuf::from("remote://host/project-worktrees/feature")
-        );
-        assert_eq!(made.branch, "feature");
-        assert!(
-            made.setup.is_none() && made.runner.is_none(),
-            "no setup remotely"
-        );
-        assert!(!phases.borrow().is_empty());
-
-        // An explicit branch wins over the name; an empty one is refused.
-        let request = CreateRequest {
-            branch: Some("feature/x".into()),
-            existing_branch: true,
-            ..CreateRequest::new(Path::new("remote://host/project"), "ignored")
-        };
-        create_routed(&request, &SetupChoice::skip(), &store, &progress, &remote).unwrap();
-        assert_eq!(calls.borrow()[1].1, "feature/x");
-        assert!(calls.borrow()[1].3);
-        let empty = CreateRequest::new(Path::new("remote://host/project"), " ");
-        assert!(create_routed(&empty, &SetupChoice::skip(), &store, &progress, &remote).is_err());
-
-        // Local repositories never reach the old path.
-        let (_temp, main, root) = repo();
-        locked(&store)
-            .and_then(|db| {
-                worktree::meta::save_prefs(
-                    &db,
-                    &worktree::Prefs {
-                        root: Some(root.clone()),
-                        ..Default::default()
-                    },
-                )
-            })
-            .unwrap();
-        let made = create_routed(
-            &CreateRequest::new(Path::new(&main), "local-one"),
-            &SetupChoice::skip(),
-            &store,
-            &progress,
-            &remote,
-        )
-        .unwrap();
-        assert_eq!(calls.borrow().len(), 2);
-        assert!(made.path.starts_with(&root));
-    }
-
-    #[test]
     fn automations_and_the_phone_start_fresh_worktrees_from_head_as_their_own() {
         for origin in [worktree::CreatedBy::Automation, worktree::CreatedBy::Mobile] {
             let mut settings = monocode_core::agent::Settings::default();
@@ -816,16 +689,13 @@ mod tests {
                 .setup_approved_hash
         };
         let shown = SetupChoice::run(Some(worktree::setup::hash("echo main")));
-        let remote = |_: &Path, _: &str, _: Option<&str>, _: bool| -> Result<_, String> {
-            unreachable!("local")
-        };
 
         // A different script on the base branch is not run nor approved.
         let request = CreateRequest {
             base: Some("other".into()),
             ..CreateRequest::new(main_path, "from-other")
         };
-        let made = create_routed(&request, &shown, &store, &|_| {}, &remote).unwrap();
+        let made = create_routed(&request, &shown, &store, &|_| {}).unwrap();
         assert_eq!(made.setup.as_ref().unwrap().script, "echo other");
         assert!(made.runner.is_none(), "the unseen script does not run");
         assert!(made.warnings.iter().any(|w| w == SETUP_CHANGED));
@@ -836,7 +706,7 @@ mod tests {
             base: Some("main".into()),
             ..CreateRequest::new(main_path, "from-main")
         };
-        let made = create_routed(&request, &shown, &store, &|_| {}, &remote).unwrap();
+        let made = create_routed(&request, &shown, &store, &|_| {}).unwrap();
         assert!(matches!(made.runner, Some(Ok(_))));
         assert!(!made.warnings.iter().any(|w| w == SETUP_CHANGED));
         assert_eq!(approved(), Some(worktree::setup::hash("echo main")));
@@ -852,7 +722,7 @@ mod tests {
             base: Some("other".into()),
             ..CreateRequest::new(main_path, "trusted-other")
         };
-        let made = create_routed(&request, &shown, &store, &|_| {}, &remote).unwrap();
+        let made = create_routed(&request, &shown, &store, &|_| {}).unwrap();
         assert!(matches!(made.runner, Some(Ok(_))));
         assert!(made.warnings.is_empty(), "{:?}", made.warnings);
 
@@ -861,7 +731,7 @@ mod tests {
             base: Some("main".into()),
             ..CreateRequest::new(main_path, "skipped")
         };
-        let made = create_routed(&request, &SetupChoice::skip(), &store, &|_| {}, &remote).unwrap();
+        let made = create_routed(&request, &SetupChoice::skip(), &store, &|_| {}).unwrap();
         assert!(made.runner.is_none() && made.warnings.is_empty());
     }
 

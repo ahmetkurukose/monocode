@@ -15,7 +15,7 @@ use monocode_core::{
 };
 use std::path::{Path, PathBuf};
 
-/// The status map's selects, one per Monocode status.
+/// The status map's selects, one per SOCode status.
 const STATUS_SELECTS: [(StatusKey, &str); 4] = [
     (StatusKey::Todo, "monday-map-todo"),
     (StatusKey::InProgress, "monday-map-in-progress"),
@@ -580,7 +580,7 @@ impl SettingsView {
             .unwrap_or_default();
         if status_columns.is_empty() {
             rows.push(note(
-                "This board has no status column, so Monocode cannot read or move its items' statuses.",
+                "This board has no status column, so SOCode cannot read or move its items' statuses.",
             ));
         } else {
             let select = self.select(
@@ -604,7 +604,7 @@ impl SettingsView {
                 None,
                 false,
                 "Status column",
-                Some("The column Monocode reads and moves.".into()),
+                Some("The column SOCode reads and moves.".into()),
                 vec![select],
             ));
         }
@@ -669,7 +669,7 @@ impl SettingsView {
                     false,
                     key.label(),
                     (ix == 0).then(|| {
-                        "The board label each Monocode status stands for. Unmapped statuses are never written."
+                        "The board label each SOCode status stands for. Unmapped statuses are never written."
                             .into()
                     }),
                     vec![select],

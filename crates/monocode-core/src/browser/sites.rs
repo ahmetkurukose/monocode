@@ -141,7 +141,7 @@ impl Outcome {
     pub fn explain(self) -> &'static str {
         match self {
             Outcome::AllowedAutomatically => "granted: it needs no permission here",
-            Outcome::DeniedUnsupported => "denied: Monocode never grants it",
+            Outcome::DeniedUnsupported => "denied: SOCode never grants it",
             Outcome::AllowedBySetting => "granted: the user allowed it for this site",
             Outcome::BlockedBySetting => "denied: the user blocked it for this site",
             Outcome::DeniedBackground => {
@@ -153,7 +153,7 @@ impl Outcome {
             Outcome::AllowedByUser => "the user allowed it",
             Outcome::BlockedByUser => "the user blocked it",
             Outcome::DeniedBySystem => {
-                "denied: the user allowed it, but macOS privacy settings do not let Monocode use it"
+                "denied: the user allowed it, but macOS privacy settings do not let SOCode use it"
             }
             Outcome::Dismissed => "the prompt went away unanswered",
             Outcome::DeniedOrigin => "denied: this page's origin cannot hold permissions",

@@ -177,7 +177,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn claude_catalog_matches_tauri_names_launch_ids_and_available_rows() {
+    fn claude_catalog_matches_desktop_names_launch_ids_and_available_rows() {
         let models = models(&json!([
             {"value":"default","resolvedModel":"claude-sonnet-5","displayName":"Default (recommended)"},
             {"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus","supportsEffort":true,"supportedEffortLevels":["low","high","xhigh","max"],"supportsFastMode":true},

@@ -9,7 +9,7 @@ fn git(dir: &Path, args: &[&str]) -> bool {
     Command::new("git")
         .args([
             "-c",
-            "user.name=MonoCode",
+            "user.name=SOCode",
             "-c",
             "user.email=monocode@test",
             "-c",
@@ -17,9 +17,9 @@ fn git(dir: &Path, args: &[&str]) -> bool {
         ])
         .args(args)
         .current_dir(dir)
-        .env("GIT_AUTHOR_NAME", "MonoCode")
+        .env("GIT_AUTHOR_NAME", "SOCode")
         .env("GIT_AUTHOR_EMAIL", "monocode@test")
-        .env("GIT_COMMITTER_NAME", "MonoCode")
+        .env("GIT_COMMITTER_NAME", "SOCode")
         .env("GIT_COMMITTER_EMAIL", "monocode@test")
         .status()
         .map(|status| status.success())
@@ -32,7 +32,7 @@ fn init_git(dir: &Path, branch: &str) -> bool {
             dir,
             &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
         )
-        && git(dir, &["config", "user.name", "MonoCode"])
+        && git(dir, &["config", "user.name", "SOCode"])
         && git(dir, &["config", "user.email", "monocode@test"])
         && git(dir, &["config", "commit.gpgsign", "false"])
         && git(dir, &["config", "core.autocrlf", "false"])
@@ -364,7 +364,7 @@ fn history_lists_commits_parents_and_head() {
     );
     assert!(history.commits[0].head);
     assert!(!history.commits[1].head);
-    assert_eq!(history.commits[0].author, "MonoCode");
+    assert_eq!(history.commits[0].author, "SOCode");
     assert!(history.commits[0]
         .refs
         .iter()
@@ -780,7 +780,7 @@ fn a_worktree_branch_targets_its_recorded_base() {
     stage_file(repo, "d.txt").unwrap();
     commit(repo, "develop work", false).unwrap();
     assert!(git(repo, &["push", "origin", "develop"]));
-    // A worktree branch Monocode started from origin/develop.
+    // A worktree branch SOCode started from origin/develop.
     assert!(git(repo, &["checkout", "-b", "feature"]));
     assert!(git(
         repo,
@@ -872,7 +872,7 @@ fn sync_pulls_then_pushes() {
         ]
     ));
     for args in [
-        ["config", "user.name", "MonoCode"],
+        ["config", "user.name", "SOCode"],
         ["config", "user.email", "monocode@test"],
         ["config", "commit.gpgsign", "false"],
     ] {
@@ -1196,7 +1196,7 @@ fn two_clones() -> (tempfile::TempDir, PathBuf, PathBuf) {
     ));
     assert!(git(&a, &["push", "-u", "origin", "main"]));
     assert!(git(root.path(), &["clone", origin.to_str().unwrap(), "b"]));
-    assert!(git(&b, &["config", "user.name", "MonoCode"]));
+    assert!(git(&b, &["config", "user.name", "SOCode"]));
     assert!(git(&b, &["config", "user.email", "monocode@test"]));
     assert!(git(&b, &["config", "commit.gpgsign", "false"]));
     (root, a, b)
@@ -1699,7 +1699,7 @@ fn a_files_history_follows_it_through_a_rename_and_starts_with_what_is_uncommitt
     );
     assert!(history[0].sha.is_empty());
     assert_eq!(history[1].previous_path.as_deref(), Some("old.txt"));
-    assert_eq!(history[2].author, "MonoCode");
+    assert_eq!(history[2].author, "SOCode");
     assert!(history[2].time > 0 && history[2].short_sha.len() >= 7);
 
     let texts = |version: &FileVersion| {
@@ -2268,7 +2268,7 @@ fn a_commit_says_how_it_reached_the_main_branch_and_a_merge_lists_what_it_brough
         ),
         ("add b", "Why b.", 1)
     );
-    assert_eq!(info.commit.author, "MonoCode");
+    assert_eq!(info.commit.author, "SOCode");
     assert_eq!(info.commit.date.len(), "2026-11-25 14:03".len());
     match info.landing {
         Landing::Merged { branch, merge: by } => {

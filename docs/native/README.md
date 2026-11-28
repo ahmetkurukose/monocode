@@ -1,26 +1,23 @@
-# Monocode Native preview
+# SOCode guide
 
-Monocode Native is the experimental Rust + GPUI app. The production app still
-uses React/Tauri. Native builds have their own Cargo workspace and lockfile.
+SOCode is a Rust + GPUI app, built from the Cargo workspace in
+`crates/monocode-gpui`.
 
 ## Requirements
 
-- Node.js 22+ and a current stable Rust toolchain.
+- A current stable Rust toolchain.
 - On macOS, Xcode with macOS components.
 - Linux core checks need D-Bus headers and pkg-config (`libdbus-1-dev` and
   `pkg-config` on Debian/Ubuntu).
 - At least one installed, signed-in agent CLI. See [provider setup](../providers.md).
 
-The native commands do not require `npm install` or a frontend build.
-macOS is the primary preview target. A Linux ARM64 source build has been
-smoke-tested in a VM; Linux x64 packages and Windows GUI interaction still need
-runtime testing. See [preview limitations](parity.md).
+macOS is the platform the app is built and used on. Linux and Windows builds
+compile from the same workspace but are not exercised.
 
 Fenced `mermaid` blocks render as native diagrams in Markdown previews and
 conversations. See [Mermaid diagrams](mermaid.md) for examples and limitations.
 For interactive visuals, use `/visualize` in an idle local desktop conversation
-or ask a Mono directly. See [session visuals](visuals.md) and the
-[preview release notes](preview-release-notes.md).
+or ask a Mono directly. See [session visuals](visuals.md).
 
 ## Monos
 
@@ -50,8 +47,7 @@ or retained side session, and repeated quiet results extend the interval up to
 four hours. Recent suggestions and the last check time are saved in the Mono's
 `heartbeat.json` file to avoid repeating
 the same follow-ups after a restart. Scheduled habits take priority over
-heartbeats. Live scheduler and provider behavior still need broader testing;
-see [verification](verification.md).
+heartbeats. Live scheduler and provider behavior still need broader testing.
 
 ## Worktrees
 
@@ -95,7 +91,7 @@ Create worktree**, or the composer's "New worktree".
   with the current one highlighted. Open a worktree to see the sessions
   working in it; a click makes it the project's current worktree. Its menu
   offers Open, New session here, Copy path, Reveal and Delete…. Worktrees
-  made outside Monocode are listed only when **Show other worktrees** is on.
+  made outside SOCode are listed only when **Show other worktrees** is on.
 - **Delete.** The Delete dialog lists uncommitted changes, ignored local files
   that would be lost and unpushed commits; a dirty worktree needs **Force
   delete**. Its sessions are kept unless you also delete them. A managed
@@ -104,10 +100,6 @@ Create worktree**, or the composer's "New worktree".
 - **Older worktrees.** Worktrees created by earlier versions next to the
   project (`<project>-worktrees/`) stay where they are, keep working and are
   listed as legacy; their branches are never deleted with them.
-- **Remote (SSH) projects** create worktrees on their host from a reduced
-  dialog (branch, start from, existing branch), opened from the worktree
-  switcher's or the rail menu's **New worktree…**, without shared folders,
-  included files or setup.
 
 Design notes: [worktrees.md](worktrees.md).
 
@@ -124,46 +116,45 @@ back. See
 From the repository root:
 
 ```sh
-npm run native:dev
+scripts/dev.sh
 ```
 
 Development uses a separate database. To open a particular project:
 
 ```sh
-npm run native:dev -- --cwd /path/to/project
+scripts/dev.sh -- --cwd /path/to/project
 ```
 
 Type `r` then Enter in the terminal to rebuild and restart. The current app stays
 open until the new build succeeds. Ctrl+C stops the app and runner. There is no
 hot reload or automatic rebuild on save.
 
-On macOS, the command packages and launches `Monocode Native.app`. Other
+On macOS, the command packages and launches `SOCode.app`. Other
 platforms launch the executable directly.
 
 ## Build
 
 ```sh
-npm run native:build
+scripts/build.sh
 ```
 
 This creates an optimized build without launching it. **The release app uses the
-installed MonoCode database, and changes save there.** No extra flags are needed.
+installed SOCode database, and changes save there.** No extra flags are needed.
 
 On macOS, open:
 
 ```sh
-open "crates/monocode-gpui/target/release/Monocode Native.app"
+open "crates/monocode-gpui/target/release/SOCode.app"
 ```
 
-The app has a separate name and application ID (`dev.usemono.gpui`) so it can be
-installed alongside MonoCode. Local source builds are signed locally, without
-Apple notarization or configured automatic updates. Linux and Windows builds
+The application ID is `dev.usemono.gpui`: it is kept so the app's data, keychain
+items and website sign-ins stay where they are. Builds are signed locally,
+without Apple notarization, and the app does not update itself. Linux and Windows builds
 produce a standalone executable
 under `crates/monocode-gpui/target/release/`. `CARGO_TARGET_DIR` and
 `CARGO_BUILD_TARGET` can change these output paths.
 
-The **Monocode Native Preview** GitHub Actions workflow runs checks and build
-verification.
+The **SOCode** GitHub Actions workflow runs checks and build verification.
 
 ## Data and configuration
 
@@ -186,14 +177,12 @@ Supported desktop preferences and workspace state are read from the installed
 app's webview localStorage on macOS and Linux. The Windows WebView2 reader is
 implemented and covered by synthetic fixtures on Linux; reading a real Windows
 profile remains unverified. Native preference edits are stored separately.
-Some desktop layout concepts still need native support; see
-[preview limitations](parity.md).
+Some desktop layout concepts have no counterpart here.
 
 The Windows reader always opens a temporary copy of localStorage. Copying while
-Tauri is writing is best-effort: an inconsistent copy can leave desktop
-preferences incomplete or unavailable for that launch. Close Tauri before
-starting GPUI for the first time. See [verification](verification.md) for
-recorded checks.
+the earlier desktop app is writing is best-effort: an inconsistent copy can
+leave desktop preferences incomplete or unavailable for that launch. Close it
+before starting SOCode for the first time.
 
 To inspect the installed database without opening a window or changing it, use
 the executable from a release build:
@@ -212,27 +201,19 @@ continues to use each provider's existing sign-in.
 
 ## Checks and fixtures
 
-```sh
-npm run native:check
-```
-
-This runs the script tests, Rust formatting, strict Clippy and native tests.
-See [verification](verification.md) for individual commands, optional provider
-checks and the latest recorded results.
+See [building](../building.md#checks) for the checks.
 
 A synthetic long-history fixture uses development data and makes no provider
 request:
 
 ```sh
-MONOCODE_NATIVE_DATA_DIR=/tmp/monocode-native-lab npm run native:dev -- --fixture
+MONOCODE_NATIVE_DATA_DIR=/tmp/monocode-native-lab scripts/dev.sh -- --fixture
 ```
 
 Fixtures are refused with production data. Use a fresh temporary directory when
 you want an empty fixture store.
 
-## Contributing
+## More
 
-See [architecture](migration.md) for the crate boundaries and renderer patches,
-and [preview limitations](parity.md) for remaining work. The
-[session visuals guide](visuals.md) documents the agent-facing visual API and
+The [session visuals guide](visuals.md) documents the agent-facing visual API and
 examples.

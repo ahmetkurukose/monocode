@@ -754,7 +754,7 @@ mod tests {
         p.frame(json!({"method":"item/completed","params":{"threadId":"main","item":{"id":"spawn-id","type":"collabAgentToolCall","tool":"spawnAgent","status":"completed","receiverThreadIds":["child"],"prompt":"Audit correctness","model":"child-model"}}}), &mut Vec::new()).unwrap();
     }
     #[test]
-    fn codex_path_titles_match_tauri_for_both_item_formats() {
+    fn codex_path_titles_match_desktop_for_both_item_formats() {
         for kind in ["collabAgentToolCall", "subAgentActivity"] {
             for (key, path, expected) in [
                 ("agentPath", "/root/explore-auth", "Explore Auth subagent"),

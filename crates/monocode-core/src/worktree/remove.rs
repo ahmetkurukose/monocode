@@ -110,7 +110,6 @@ fn env_first(a: &String, b: &String) -> std::cmp::Ordering {
 /// Refuse main, unregistered, locked, detached, and nesting worktrees; report what
 /// removal would lose.
 pub fn preflight(cwd: &Path, path: &Path) -> Result<Preflight, String> {
-    super::ensure_local(cwd)?;
     let (trees, ix) = find(cwd, path)?;
     let tree = &trees[ix];
     if ix == 0 {
@@ -314,7 +313,6 @@ pub fn remove(
 
 /// "Delete anyway" for a preserved branch (`git branch -D`).
 pub fn force_delete_branch(cwd: &Path, branch: &str) -> Result<(), String> {
-    super::ensure_local(cwd)?;
     crate::git::valid_branch(cwd, branch)?;
     if catalog::registered(cwd)?
         .iter()
@@ -466,9 +464,6 @@ mod tests {
         .is_err());
         assert!(outer.path.exists());
         assert!(preflight(&main, &inner).is_ok());
-        assert!(preflight(Path::new("remote://e/x"), &inner)
-            .unwrap_err()
-            .contains("remote"));
     }
 
     #[test]

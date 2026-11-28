@@ -1,14 +1,14 @@
 //! Where a web link clicked in the app opens (K19): a local address, such
-//! as a dev server's, in Monocode's browser; anything else in the user's own
-//! browser, where they are signed in. "Open all links in Monocode" sends
-//! every web link to Monocode, and ⇧-click opens a link in the other one.
+//! as a dev server's, in SOCode's browser; anything else in the user's own
+//! browser, where they are signed in. "Open all links in SOCode" sends
+//! every web link to SOCode, and ⇧-click opens a link in the other one.
 //! Links that need the user's real browser session (sign-ins, GitHub's pull
 //! request pages) call `cx.open_url` themselves and never come here.
 //!
 //! Link routing (docs/native/modes.md §Link routing), as SOCode's Air
 //! Traffic Control: the user's rules, in order, send a site to Browser
 //! mode, a project, the Little window or the system browser before K19's
-//! rule decides. Links other apps hand to Monocode open in the Little window
+//! rule decides. Links other apps hand to SOCode open in the Little window
 //! unless a rule says otherwise.
 use super::Shell;
 use gpui::{AnyWindowHandle, App, Context, Global, Window};
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use socode_browser::routing::LinkMatch;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-/// Whether `url` opens in Monocode's browser. `machine` holds this
+/// Whether `url` opens in SOCode's browser. `machine` holds this
 /// machine's own network addresses, which count as local. Only http(s)
 /// links ever do: `mailto:`, `file://` and the like go to the system even
 /// when inverted.
@@ -130,7 +130,7 @@ pub(crate) fn add_route(
 /// Where a link opens.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opens {
-    /// K19's "in Monocode": a page of the project of the window it was
+    /// K19's "in SOCode": a page of the project of the window it was
     /// clicked in (Browser mode shows it there when it is on screen).
     Here,
     Browser,
@@ -152,11 +152,11 @@ impl From<LinkTarget> for Opens {
 
 /// Where `url` opens. Non-web links always go to the system. The first
 /// enabled rule that matches decides; without one, a link from another app
-/// (`external`) opens in the Little window and a click in Monocode follows
+/// (`external`) opens in the Little window and a click in SOCode follows
 /// K19 (`opens_in_app`). ⇧-click (`invert`) opens what would go to the
-/// system browser in Monocode, and anything else in the system browser.
+/// system browser in SOCode, and anything else in the system browser.
 /// A link from another app never goes back to the system browser, which may
-/// be Monocode itself: there the Little window stands in.
+/// be SOCode itself: there the Little window stands in.
 pub(crate) fn route(
     url: &str,
     routes: &[LinkRoute],
@@ -212,7 +212,7 @@ fn route_now(url: &str, invert: bool, external: bool, cx: &App) -> Opens {
     )
 }
 
-/// Pages a click sent to Monocode's browser, waiting for a shell's next
+/// Pages a click sent to SOCode's browser, waiting for a shell's next
 /// frame, with where each opens. Each names the window it was clicked in,
 /// so that window's shell opens it; `None` (a floating chat, which has no
 /// shell, or another app) lets whichever shell draws first take it.
@@ -222,7 +222,7 @@ impl Global for LinkQueue {}
 
 /// Opens a clicked web link where `route` says. The one way in for every
 /// view (a terminal, a reply), since most have no shell to call: a page for
-/// Monocode's browser waits in `LinkQueue` for the shell of the window it
+/// SOCode's browser waits in `LinkQueue` for the shell of the window it
 /// was clicked in.
 pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) {
     match route_now(url, invert, false, cx) {
@@ -236,7 +236,7 @@ pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) 
     }
 }
 
-/// Links another app handed to Monocode (it is their browser): each opens
+/// Links another app handed to SOCode (it is their browser): each opens
 /// where the rules say, else in the Little window. Other schemes are not
 /// ours to open.
 pub(crate) fn open_external(urls: Vec<String>, cx: &mut App) {
@@ -345,7 +345,7 @@ mod tests {
             "http://localhost?x",
             "http://localhost#x",
         ] {
-            assert!(local(url), "{url} should open in Monocode");
+            assert!(local(url), "{url} should open in SOCode");
         }
         for url in [
             "https://example.com",
@@ -429,7 +429,7 @@ mod tests {
             for (all, invert) in [(false, false), (false, true), (true, false), (true, true)] {
                 assert!(
                     !opens_in_app(url, all, invert, &[]),
-                    "{url} (all {all}, invert {invert}) should not open in Monocode"
+                    "{url} (all {all}, invert {invert}) should not open in SOCode"
                 );
             }
         }
@@ -491,7 +491,7 @@ mod tests {
     #[test]
     fn shift_click_and_links_from_other_apps() {
         let routes = rules();
-        // ⇧-click: Monocode's targets go to the system browser and back.
+        // ⇧-click: SOCode's targets go to the system browser and back.
         assert_eq!(
             route("https://example.com/", &routes, false, true, false, &[]),
             Opens::System

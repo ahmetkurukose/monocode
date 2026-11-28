@@ -48,10 +48,10 @@ Durum: bitti. Mimari ve kararlar `context.md`'de (K14–K20).
   yazılmaz.
 - **Link yönlendirme (K19).** Karar `shell/browser_links.rs`'te saf bir fonksiyon:
   `opens_in_app`.
-  - localhost, `*.localhost`, `*.local`, loopback ve makinenin kendi IP'leri Monocode'da
+  - localhost, `*.localhost`, `*.local`, loopback ve makinenin kendi IP'leri SOCode'da
     açılır; diğerleri sistem tarayıcısında.
   - ⇧ ile tıklama tersini yapar.
-  - Ayarlar → General → "Open all links in Monocode".
+  - Ayarlar → General → "Open all links in SOCode".
   - Uygulandığı yerler: terminal linkleri, markdown ve yanıt linkleri, transcript menüsü, run
     chip'inin "Open in the browser" seçeneği.
   - OAuth girişleri, PR akışı ve `file://` sistem tarayıcısında kalır.

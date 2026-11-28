@@ -67,7 +67,7 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(TIMEOUT)
         .redirects(4)
-        .user_agent("Mozilla/5.0 (Macintosh) Monocode")
+        .user_agent("Mozilla/5.0 (Macintosh) SOCode")
         .build();
     let response = agent.get(url).call().map_err(|e| e.to_string())?;
     let mut bytes = Vec::new();

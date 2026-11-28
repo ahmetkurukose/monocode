@@ -1,5 +1,5 @@
 //! Bounded, cancellable project listing shared by mentions and Quick Open.
-//! Ported from the retired Tauri filesystem service.
+//! Ported from the earlier desktop app's filesystem service.
 use super::Ignore;
 use crate::scm::{expand_home, git_cmd, path_to_js, shell::dirs_home};
 use serde::{Deserialize, Serialize};
@@ -55,16 +55,6 @@ pub fn list_project_files_with(
     if cancel.is_some_and(|token| token.load(Ordering::Acquire)) {
         return Ok(Vec::new());
     }
-    if super::remote::is_remote(Path::new(cwd)) {
-        let files = super::remote::command("list_project_files", serde_json::json!({"cwd":cwd}))?;
-        return Ok(
-            if cancel.is_some_and(|token| token.load(Ordering::Acquire)) {
-                Vec::new()
-            } else {
-                files
-            },
-        );
-    }
     let root = expand_home(Path::new(cwd));
     if !root.is_dir() {
         return Err(format!("{}: Not a directory", root.display()));
@@ -107,38 +97,36 @@ pub fn find_reference(cwd: &str, reference: &str) -> Result<Vec<String>, String>
     {
         return Ok(Vec::new());
     }
-    if !super::remote::is_remote(Path::new(cwd)) {
-        let root = expand_home(Path::new(cwd));
-        if root.is_dir() {
-            let escaped: String = reference
-                .chars()
-                .flat_map(|c| {
-                    if matches!(c, '*' | '?' | '[' | ']' | '\\') {
-                        vec!['\\', c]
-                    } else {
-                        vec![c]
-                    }
-                })
+    let root = expand_home(Path::new(cwd));
+    if root.is_dir() {
+        let escaped: String = reference
+            .chars()
+            .flat_map(|c| {
+                if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+                    vec!['\\', c]
+                } else {
+                    vec![c]
+                }
+            })
+            .collect();
+        let glob = format!(":(glob)**/{escaped}");
+        let args = [
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            glob.as_str(),
+        ];
+        if let Some((raw, false)) = git_output_capped(&root, &args, MAX_LS_FILES_BYTES, None) {
+            let mut found: Vec<String> = String::from_utf8_lossy(&raw)
+                .split('\0')
+                .filter(|path| !path.is_empty() && !path_has_skipped_dir(path))
+                .map(str::to_owned)
                 .collect();
-            let glob = format!(":(glob)**/{escaped}");
-            let args = [
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-                "--",
-                glob.as_str(),
-            ];
-            if let Some((raw, false)) = git_output_capped(&root, &args, MAX_LS_FILES_BYTES, None) {
-                let mut found: Vec<String> = String::from_utf8_lossy(&raw)
-                    .split('\0')
-                    .filter(|path| !path.is_empty() && !path_has_skipped_dir(path))
-                    .map(str::to_owned)
-                    .collect();
-                rank_references(&mut found);
-                return Ok(found);
-            }
+            rank_references(&mut found);
+            return Ok(found);
         }
     }
     // Not a git checkout, or a remote one: match against the listing.

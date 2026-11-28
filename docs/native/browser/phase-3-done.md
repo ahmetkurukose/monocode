@@ -45,7 +45,7 @@ Durum: bitti. Kararlar `context.md`'de (K43–K53).
 - **Overlay kancası (K44).**
   - GPUI'nin deferred katmanında çizilen her şey ve tooltip'ler sayfayla kesişince otomatik
     cover bildiriyor. Bunlar menüler, popover'lar, modal'lar ve anchored öğeler.
-  - Vendor'daki `gpui-pre` yamalı: ~50 satır, "Monocode" işaretli.
+  - Vendor'daki `gpui-pre` yamalı: ~50 satır, "SOCode" işaretli.
   - Sürüklenen önizleme bu kancanın dışında kalıyor; kendisi `cover` çağırmalı.
 - **Başlangıç kilitlenmesi.**
   - Sebep: macOS libc'de `setlocale` ile `fork()` arasındaki kilit sırası çakışması.

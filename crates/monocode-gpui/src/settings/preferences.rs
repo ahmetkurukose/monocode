@@ -103,7 +103,7 @@ pub(crate) struct Preferences {
     /// Link routing rules (docs/native/modes.md §Link routing), tried in
     /// order before `browser_all_links` and K19's rule decide.
     pub browser_link_routes: Vec<crate::shell::browser_links::LinkRoute>,
-    /// Tools outside Monocode (Playwright, dev-browser) may connect to the
+    /// Tools outside SOCode (Playwright, dev-browser) may connect to the
     /// browser over CDP (docs/native/browser/context.md K27). On by default.
     pub browser_external_cdp: bool,
     /// Which default `browser_external_cdp` was last set to, so saved
@@ -124,7 +124,7 @@ pub(crate) struct Preferences {
     /// A video playing with sound opens in Picture in Picture when its tab
     /// is left, and comes back when the tab shows again. On by default.
     pub browser_auto_pip: bool,
-    /// Experimental: report Monocode instead of `sdk-cli` as Claude's entrypoint.
+    /// Experimental: report SOCode instead of `sdk-cli` as Claude's entrypoint.
     pub claude_entrypoint: bool,
     pub binary_paths: HashMap<String, String>,
     pub disabled_skill_paths: Vec<String>,

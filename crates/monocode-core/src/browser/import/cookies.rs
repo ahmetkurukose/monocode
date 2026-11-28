@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// Domains whose cookies are never imported. Google ties its sessions to
 /// the browser they were made in: a copied session can sign the user out
 /// everywhere or flag the account, so the user signs in to Google in
-/// Monocode directly. A trailing `.*` matches any top-level domain.
+/// SOCode directly. A trailing `.*` matches any top-level domain.
 pub const NON_TRANSPLANTABLE_COOKIE_DOMAINS: &[&str] =
     &["google.com", "youtube.com", "accounts.google.*"];
 
@@ -131,7 +131,7 @@ pub struct CookieRead {
     pub skipped_expired: usize,
     /// [`NON_TRANSPLANTABLE_COOKIE_DOMAINS`].
     pub skipped_google: usize,
-    /// Partitioned (CHIPS) cookies, which Monocode cannot set yet, and
+    /// Partitioned (CHIPS) cookies, which SOCode cannot set yet, and
     /// rows without a usable domain or name.
     pub skipped_unsupported: usize,
     /// Values that would not decrypt.

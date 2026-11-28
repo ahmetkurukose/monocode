@@ -1,4 +1,4 @@
-//! Native provider transports, ported from Monocode's TS adapters.
+//! Native provider transports, ported from SOCode's TS adapters.
 //! Blocking work belongs to a worker; never call `run` from a render/input handler.
 use crate::agent::{AccessMode, Approval, Control, Decision, Settings, TurnMetrics};
 use crate::tool::{ToolCall, ToolState};
@@ -39,7 +39,7 @@ pub fn configure_idle_agents(limit: usize) {
 pub fn keep_idle_agents(ids: Vec<i64>) {
     parked::keep(ids);
 }
-/// Stop the warm, idle provider processes these Monocode conversations left
+/// Stop the warm, idle provider processes these SOCode conversations left
 /// behind and return how many stopped. Their next turn resumes the saved
 /// provider session (`--resume`, `thread/resume`, `session/load`) cold.
 pub fn retire_idle_sessions(ids: &std::collections::HashSet<i64>) -> usize {
@@ -56,6 +56,10 @@ pub fn forget_session(kind: Kind, provider_id: &str, account_id: &str, cwd: &Pat
     }
 }
 mod questions;
+mod remote_control;
+pub use remote_control::{
+    listen as listen_remote_control, live as remote_control_live, RemoteEvent, RemoteSession,
+};
 mod rewind;
 mod tasks;
 pub use rewind::{rewind_last_turn, supports_rewind, RewindError};
@@ -119,6 +123,9 @@ pub enum Event {
         model: Option<String>,
         model_settings: HashMap<String, String>,
     },
+    /// The process's Remote Control session, or that it has none now.
+    RemoteControl(Option<RemoteSession>),
+    RemoteControlFailed(String),
     Done,
 }
 
@@ -318,6 +325,9 @@ struct Protocol {
     visible_question: Option<String>,
     async_question_items: std::collections::HashSet<String>,
     async_answers: HashMap<String, (Value, String, Value, crate::agent::Question)>,
+    /// The process's Remote Control session; it outlives the turn.
+    remote: Option<RemoteSession>,
+    remote_pending: Option<&'static str>,
 }
 impl Protocol {
     fn new(request: Request) -> Self {
@@ -358,6 +368,8 @@ impl Protocol {
             visible_question: None,
             async_question_items: Default::default(),
             async_answers: HashMap::new(),
+            remote: None,
+            remote_pending: None,
         }
     }
     fn text(&mut self, key: &str, text: &str, snapshot: bool, events: &mut Vec<Event>) {
@@ -420,6 +432,9 @@ impl Protocol {
             }
         }
         if self.request.kind == Kind::Claude {
+            if let Some(events) = self.remote_response(&v) {
+                return Ok(events);
+            }
             if v["type"] == "control_cancel_request" {
                 let id = v["request_id"].to_string();
                 let mut events = Vec::new();
@@ -553,7 +568,7 @@ impl Protocol {
                         }
                         let (policy, sandbox, sandbox_policy, reviewer) = self.codex_access();
                         let mut params = json!({"cwd":self.request.cwd,"approvalPolicy":policy,"sandbox":sandbox,"sandboxPolicy":sandbox_policy,"approvalsReviewer":reviewer,
-                            "developerInstructions":format!("You are the coding agent in Monocode. Use the available tools to inspect and work in the supplied cwd. Do not ask the user to paste files or git output you can inspect yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
+                            "developerInstructions":format!("You are the coding agent in SOCode. Use the available tools to inspect and work in the supplied cwd. Do not ask the user to paste files or git output you can inspect yourself. Respect the selected access policy and request approval when required. {}", if self.request.settings.plan { "This is a planning turn: inspect and propose a plan without changing files." } else { "" })});
                         if let Some(instructions) = crate::visual_bridge::instructions(
                             &self.request.settings.environment,
                             false,
@@ -1490,6 +1505,8 @@ fn run_operation(
                 "--output-format",
                 "stream-json",
                 "--include-partial-messages",
+                // What somebody wrote over Remote Control comes back as a frame.
+                "--replay-user-messages",
                 "--permission-prompt-tool",
                 "stdio",
             ]);
@@ -1665,14 +1682,29 @@ fn run_operation(
         return Err("Stopped".into());
     }
     let eligible = !probe && !command_probe && !request.settings.text_only;
-    let cached = eligible
-        .then(|| parked::take(&parked::key(&request)))
-        .flatten();
+    let attach = request.kind == Kind::Claude
+        && request.settings.remote_turn == crate::agent::RemoteTurn::Attach;
+    let cached = if !eligible {
+        None
+    } else if attach {
+        // The turn runs in the process that announced it, whatever the
+        // conversation's settings are by now.
+        Some(parked::take_remote().ok_or("The Remote Control turn is no longer running")?)
+    } else {
+        parked::take(&parked::key(&request))
+    };
+    let mut backlog = std::collections::VecDeque::new();
     let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
         let mut protocol = Protocol::new(request);
         protocol.acp = cached.protocol.acp;
         protocol.pi = cached.protocol.pi;
         protocol.previous_turn = cached.protocol.active_turn;
+        protocol.remote = cached.protocol.remote;
+        backlog = if attach {
+            cached.backlog.lines
+        } else {
+            cached.backlog.settled()
+        };
         (cached.wire, protocol, true)
     } else {
         if eligible {
@@ -1689,6 +1721,8 @@ fn run_operation(
     let rx = &wire.rx;
     let tail = &wire.tail;
     let mut stdin = &mut wire.stdin;
+    let pid = wire.child.id();
+    let remote_owner = &mut wire.remote_owner;
     let mut pending = Vec::new();
     if let Some(id) = claude_new_session {
         protocol.request.provider_id = Some(id.clone());
@@ -1721,7 +1755,7 @@ fn run_operation(
         } else if protocol.request.kind == Kind::Codex {
             write_json(
                 &mut stdin,
-                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"monocode_native","title":"MonoCode Native","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}}),
+                json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"monocode_native","title":"SOCode","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}}),
             )?;
         } else {
             write_json(
@@ -1777,7 +1811,12 @@ fn run_operation(
             if protocol.request.settings.text_only && started.elapsed() >= Duration::from_secs(45) {
                 return Err("Background text request timed out".into());
             }
-            match rx.recv_timeout(TICK) {
+            // What the process wrote while it was parked comes first.
+            let received = match backlog.pop_front() {
+                Some(line) => Ok(Ok(line)),
+                None => rx.recv_timeout(TICK),
+            };
+            match received {
                 Ok(Ok(line)) => {
                     let value: Value = match serde_json::from_slice(&line) {
                         Ok(value) => value,
@@ -1880,6 +1919,7 @@ fn run_operation(
                         if let Event::SessionId(id) = &event {
                             protocol.request.provider_id = Some(id.clone());
                         }
+                        remote_control::note(&event, pid, remote_owner);
                         pending.push(event);
                     }
                 }
@@ -2023,7 +2063,7 @@ mod tests {
             .find(|message| message["method"] == "thread/start")
             .unwrap();
         let instructions = started["params"]["developerInstructions"].as_str().unwrap();
-        assert!(instructions.starts_with("You are the coding agent in Monocode."));
+        assert!(instructions.starts_with("You are the coding agent in SOCode."));
         assert!(instructions.contains("## Be quick"));
         assert!(instructions.contains("- /repo"));
     }

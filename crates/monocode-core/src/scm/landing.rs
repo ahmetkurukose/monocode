@@ -154,9 +154,6 @@ fn landing(root: &Path, sha: &str) -> Landing {
 
 /// A commit's message and author, and how it reached the main branch.
 pub fn commit_info(cwd: &Path, sha: &str) -> Result<CommitInfo, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Commit details are not available on remote projects.".into());
-    }
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());

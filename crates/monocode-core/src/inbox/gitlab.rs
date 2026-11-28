@@ -1,4 +1,4 @@
-//! Native adapter of the original Tauri Inbox provider. Network parsing and secret-file formats remain identical.
+//! Native adapter of the earlier desktop app's Inbox provider. Network parsing and secret-file formats remain identical.
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -10,7 +10,7 @@ const DEFAULT_GITLAB_URL: &str = "https://gitlab.com";
 const DEFAULT_LIMIT: u32 = 40;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
-const USER_AGENT: &str = "MonoCode";
+const USER_AGENT: &str = "SOCode";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

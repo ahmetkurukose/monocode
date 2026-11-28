@@ -403,7 +403,7 @@ impl MondayBoard {
         if self.data_dir.is_none() {
             return self.panel(
                 "monday.com boards are unavailable",
-                "Monocode has no data folder to keep monday.com boards in.",
+                "SOCode has no data folder to keep monday.com boards in.",
                 None,
             );
         }

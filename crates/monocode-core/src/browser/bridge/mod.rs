@@ -1,7 +1,7 @@
-//! Agents drive the app's browser through an MCP server of Monocode's own
+//! Agents drive the app's browser through an MCP server of SOCode's own
 //! (docs/native/browser/context.md §6.1, K41). Built like the code bridge: a
 //! process-wide listener on the loopback, a token per session holding its
-//! scope, and a stdio subcommand of the Monocode binary that the provider
+//! scope, and a stdio subcommand of the SOCode binary that the provider
 //! starts and that forwards each tool call here. No user MCP settings are
 //! changed.
 //!
@@ -9,21 +9,20 @@
 //! thread: it becomes a [`Call`] that reaches the app's main thread as a
 //! [`Job`] (see [`super::submit`]), and the connection waits for the answer
 //! for as long as the tool may take, plus a grace.
-use super::{Call, Content, Host, Job, Scope, ToolOutput, tools};
-use futures_util::{FutureExt, future::LocalBoxFuture};
+use super::{tools, Call, Content, Host, Job, Scope, ToolOutput};
+use futures_util::{future::LocalBoxFuture, FutureExt};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Read, Write},
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{catch_unwind, AssertUnwindSafe},
     path::Path,
     rc::Rc,
     sync::{
-        Arc, Mutex, OnceLock, PoisonError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
-        mpsc,
+        mpsc, Arc, Mutex, OnceLock, PoisonError,
     },
     time::{Duration, Instant},
 };
@@ -534,7 +533,7 @@ fn answer(line: &str, hub: &Hub, hung_up: &AtomicBool) -> Value {
     if !(hub.engine.submit)(job(hub.engine.run, call)) {
         return call_result(ToolOutput::error(
             "browser_not_started",
-            "Monocode's browser is not taking work. Is the app still running?",
+            "SOCode's browser is not taking work. Is the app still running?",
         ));
     }
     let until = Instant::now() + patience;
@@ -544,7 +543,7 @@ fn answer(line: &str, hub: &Hub, hung_up: &AtomicBool) -> Value {
             return call_result(ToolOutput::error(
                 "browser_timeout",
                 format!(
-                    "Monocode's browser did not answer within {} s. The page may be busy; \
+                    "SOCode's browser did not answer within {} s. The page may be busy; \
                      try again, or ask for less.",
                     patience.as_secs_f32().ceil()
                 ),
@@ -639,7 +638,7 @@ fn forward_cancellable(
     cancel: &Cancel,
 ) -> Result<Value, String> {
     if !configured(environment) {
-        return Err("The browser tools are only available inside a Monocode session".into());
+        return Err("The browser tools are only available inside a SOCode session".into());
     }
     let address: SocketAddr = environment[ENV_ENDPOINT]
         .parse()
@@ -648,7 +647,7 @@ fn forward_cancellable(
         .parse()
         .map_err(|_| "Invalid browser session")?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-        .map_err(|_| "Monocode's browser tools are not reachable. Is the app still running?")?;
+        .map_err(|_| "SOCode's browser tools are not reachable. Is the app still running?")?;
     cancel.attach(&stream);
     let request = json!({
         "session": session, "token": environment[ENV_TOKEN], "tool": tool, "arguments": arguments,
@@ -660,7 +659,7 @@ fn forward_cancellable(
     let mut line = String::new();
     BufReader::new(stream.take((MAX_ANSWER_BYTES + 1) as u64))
         .read_line(&mut line)
-        .map_err(|_| "Monocode did not answer in time".to_string())?;
+        .map_err(|_| "SOCode did not answer in time".to_string())?;
     if cancel.cancelled() {
         return Err("The call was cancelled.".into());
     }

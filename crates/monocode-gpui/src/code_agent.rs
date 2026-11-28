@@ -103,13 +103,12 @@ impl Known {
     /// project, which the services then place by the disk alone.
     fn context(&self, path: &Path) -> Option<CodeContext> {
         let (checkout, repository) = services::locate(path);
-        let local = |project: &&String| monocode_core::remote::parse_remote_path(project).is_none();
-        let holding = (self.projects.iter().filter(local))
+        let holding = (self.projects.iter())
             .filter(|project| path.starts_with(Path::new(project.as_str())))
             .max_by_key(|project| project.len());
         let project = holding.or_else(|| {
             let repository = path_key(&repository.to_string_lossy());
-            (self.projects.iter().filter(local)).find(|project| path_key(project) == repository)
+            (self.projects.iter()).find(|project| path_key(project) == repository)
         })?;
         let folder = PathBuf::from(project);
         // A project that is a folder inside a larger repository is its own

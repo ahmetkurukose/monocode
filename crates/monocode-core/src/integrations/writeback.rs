@@ -43,7 +43,7 @@ impl PrEvent {
 pub enum Outcome {
     /// The branch is not named for an item, or the project binds no board.
     NotLinked,
-    /// The team has not decided whether Monocode may write; ask, then
+    /// The team has not decided whether SOCode may write; ask, then
     /// [`decide`] and call again.
     NeedsDecision { item: String },
     /// The project turned writing off.

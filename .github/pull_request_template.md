@@ -12,6 +12,6 @@
 
 ## Checklist
 
-- [ ] I ran `npm run check`
+- [ ] I ran the checks in `docs/building.md`
 - [ ] This PR is small and focused
 - [ ] I did not mix unrelated changes

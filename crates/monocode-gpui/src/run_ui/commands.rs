@@ -115,7 +115,7 @@ pub(super) fn offered(
 }
 
 fn list(scope: &Scope, cx: &App) -> Vec<Command> {
-    if scope.project.is_empty() || scope.project.starts_with("remote://") {
+    if scope.project.is_empty() {
         return Vec::new();
     }
     let checkout = Checkout {

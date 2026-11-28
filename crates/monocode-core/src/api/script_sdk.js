@@ -413,7 +413,7 @@
 
   // ---- pm, postman, legacy ----
   const unsupported = (what) => () => {
-    throw new Error(`${what} is not supported in Monocode scripts yet`);
+    throw new Error(`${what} is not supported in SOCode scripts yet`);
   };
   g.pm = {
     info: { eventName: input.event, requestName: input.requestName, requestId: "", iteration: 0, iterationCount: 1 },
@@ -432,7 +432,7 @@
   };
   g.expect = expect;
   g.require = (name) => {
-    throw new Error(`require('${name}') is not supported in Monocode scripts yet`);
+    throw new Error(`require('${name}') is not supported in SOCode scripts yet`);
   };
   g.postman = {
     setEnvironmentVariable: (k, v) => environment.set(k, v),

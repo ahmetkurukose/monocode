@@ -13,7 +13,7 @@
 
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::manifest::{ContentScript, Manifest, RunAt, World};
 
@@ -106,7 +106,7 @@ impl Names {
             recv: format!("__monocodeExtRecv_{secret}"),
             channel: format!("mcext-{id}-{secret}"),
             registry: format!("__mcextExternal_{secret}"),
-            world: format!("Monocode extension {id}"),
+            world: format!("SOCode extension {id}"),
             guard: format!("__mcextMain_{id}_{secret}"),
         }
     }

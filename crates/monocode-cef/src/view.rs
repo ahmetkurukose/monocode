@@ -681,7 +681,7 @@ impl BrowserView {
                 height: 600,
             },
             hidden: 1,
-            window_name: "Monocode extension".into(),
+            window_name: "SOCode extension".into(),
             ..Default::default()
         };
         let settings = browser_settings(options);

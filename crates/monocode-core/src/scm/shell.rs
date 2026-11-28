@@ -1,4 +1,4 @@
-//! GUI-launch environment for git and gh, ported from src-tauri harness.rs.
+//! GUI-launch environment for git and gh, ported from the earlier desktop app.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -330,7 +330,7 @@ fn login_shell_vars(
         // PWD too: shells trust an inherited PWD naming the same directory,
         // so a hook matching on the symlinked path still matches.
         cmd.current_dir(dir).env("PWD", dir);
-        // What Monocode itself inherited must not stand in for what the
+        // What SOCode itself inherited must not stand in for what the
         // shell would choose in this directory.
         for key in GH_ACCOUNT_VARS {
             cmd.env_remove(key);

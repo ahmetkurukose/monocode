@@ -7,11 +7,6 @@ use monocode_core::{
 };
 
 pub(crate) enum Request {
-    RemotePlan {
-        id: String,
-        text: String,
-        build: bool,
-    },
     QuoteSelection {
         text: String,
     },

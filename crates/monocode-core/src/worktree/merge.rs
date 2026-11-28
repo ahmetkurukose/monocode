@@ -94,7 +94,6 @@ pub fn base_of(cwd: &Path, path: &Path) -> Option<String> {
 /// A linked worktree of `cwd`'s repository named by its path or its branch (an agent's
 /// `worktrees.merge` / `worktrees.delete`). The main checkout is never one.
 pub fn find(cwd: &Path, path: Option<&str>, branch: Option<&str>) -> Result<PathBuf, String> {
-    super::ensure_local(cwd)?;
     let trees = catalog::registered(cwd)?;
     let found = match (path, branch) {
         (Some(path), _) => {
@@ -127,7 +126,6 @@ pub fn checkout_of(cwd: &Path, branch: &str) -> Option<PathBuf> {
 
 /// The base and the counts for the worktree at `worktree`.
 pub fn status(worktree: &Path) -> Result<Status, String> {
-    super::ensure_local(worktree)?;
     let branch = git(worktree, &["symbolic-ref", "--quiet", "--short", "HEAD"])
         .map(|b| b.trim().to_owned())
         .map_err(|_| "This worktree is not on a branch".to_owned())?;

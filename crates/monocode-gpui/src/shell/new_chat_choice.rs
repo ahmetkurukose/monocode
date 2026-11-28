@@ -35,8 +35,7 @@ fn default_model(prefs: &Preferences, cwd: &str, kind: Kind) -> Option<String> {
 }
 
 fn allowed(prefs: &Preferences, cwd: &str, kind: Kind) -> bool {
-    monocode_core::remote::parse_remote_path(cwd).is_some()
-        || !prefs.hidden_for(cwd).iter().any(|id| id == kind.id())
+    !prefs.hidden_for(cwd).iter().any(|id| id == kind.id())
 }
 
 pub(crate) fn resolve(prefs: &Preferences, cwd: &str) -> NewChatChoice {

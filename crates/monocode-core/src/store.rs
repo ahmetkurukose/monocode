@@ -1,13 +1,10 @@
-//! Session storage. Desktop launches use Monocode's existing schema directly.
+//! Session storage. Desktop launches use SOCode's existing schema directly.
 mod app_access;
 mod contributions;
 mod managed_sessions;
 mod monocode_import;
 mod monos;
 mod notes;
-mod remote;
-mod remote_legacy;
-pub use remote::{RemoteProject, RemoteSession, RemoteUpload};
 pub(crate) use shared::handle as desktop_session_handle;
 mod session_metadata;
 pub use session_metadata::{MobileSessionMetadata, SessionSidebarMetadata};
@@ -257,27 +254,8 @@ impl Store {
             .map_err(|e| e.to_string())
     }
     pub fn agent_settings(&self, id: i64) -> Result<Option<crate::agent::Settings>, String> {
-        let remote = id < 0 || self.remote_session(id)?.is_some();
-        if remote {
-            if let Some(raw) = self.setting(&format!("remote-agent:{id}"))? {
-                return serde_json::from_str(&raw)
-                    .map(Some)
-                    .map_err(|e| format!("Cannot read remote settings: {e}"));
-            }
-            if id < 0 || self.shared.is_none() {
-                return Ok(None);
-            }
-        }
         if self.shared.is_some() {
-            let mut settings = self.shared_agent(id)?;
-            if remote {
-                if let Some(settings) = settings.as_mut() {
-                    if settings.worktree_cwd.is_none() {
-                        settings.worktree_cwd = self.legacy_remote_worktree(id)?;
-                    }
-                }
-            }
-            return Ok(settings);
+            return self.shared_agent(id);
         }
 
         use rusqlite::OptionalExtension;
@@ -393,12 +371,6 @@ impl Store {
         id: i64,
         settings: &crate::agent::Settings,
     ) -> Result<(), String> {
-        if id < 0 || self.remote_session(id)?.is_some() {
-            return self.save_setting(
-                &format!("remote-agent:{id}"),
-                &serde_json::to_string(settings).map_err(|e| e.to_string())?,
-            );
-        }
         if self.shared.is_some() {
             return self.shared_save_agent(id, settings);
         }
@@ -422,17 +394,6 @@ impl Store {
         self.save_agent_settings(id, settings)
     }
     pub fn change_provider(&self, id: i64, provider: &str) -> Result<(), String> {
-        if let Some(mut remote) = self.remote_session(id)? {
-            if remote.summary.provider != provider {
-                // The host fixes the harness at creation, as React's remote view does.
-                if remote.session_id.is_some() {
-                    return Err("Start a new remote conversation to change provider".into());
-                }
-                remote.summary.provider = provider.into();
-                self.save_remote_session(&remote)?;
-            }
-            return Ok(());
-        }
         if self.shared.is_some() {
             return self.shared_change_provider(id, provider);
         }
@@ -447,6 +408,15 @@ impl Store {
 
         self.conn.execute("INSERT INTO native_settings(key,value) VALUES('workspace',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[state]).map_err(|e|e.to_string())?;
         Ok(())
+    }
+    /// Every conversation, newest first. Rows the earlier desktop app kept
+    /// for conversations on other machines are left out: nothing here can
+    /// open them.
+    pub fn sessions(&self) -> Result<Vec<Session>, String> {
+        let mut sessions = self.local_sessions()?;
+        sessions.retain(|session| !session.cwd.starts_with("remote://"));
+        sessions.sort_by_key(|s| (std::cmp::Reverse(s.updated_at), std::cmp::Reverse(s.id)));
+        Ok(sessions)
     }
     fn local_sessions(&self) -> Result<Vec<Session>, String> {
         if self.shared.is_some() {
@@ -564,7 +534,7 @@ impl Store {
             .map_err(|e| e.to_string())?;
         ids.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
-    fn local_create(&self, provider: &str, cwd: &str) -> Result<Session, String> {
+    pub fn create(&self, provider: &str, cwd: &str) -> Result<Session, String> {
         if self.shared.is_some() {
             return self.shared_create(provider, cwd);
         }
@@ -722,7 +692,7 @@ impl Store {
     /// The cursor for the turns before `load`'s rows, when a Mono's history
     /// is paged rather than loaded whole.
     pub fn history_before(&self, session: i64) -> Result<Option<i64>, String> {
-        if self.shared.is_none() || self.remote_session(session)?.is_some() {
+        if self.shared.is_none() {
             return Ok(None);
         }
         self.shared_history_before(session)
@@ -735,20 +705,6 @@ impl Store {
         self.shared_load_before(session, before, all)
     }
     pub fn load(&self, session: i64) -> Result<Transcript, String> {
-        if let Some(remote) = self.remote_session(session)? {
-            let Some(id) = remote.session_id.as_deref() else {
-                return Ok(Transcript::default());
-            };
-            let client = crate::remote::default_connections()?;
-            let machine = remote.machine(&client)?;
-            let mut snapshot = client.load_session(&machine.id, id, None)?;
-            crate::remote::attachments::qualify_snapshot(
-                &mut snapshot,
-                &remote.project.environment_id,
-                id,
-            );
-            return Self::project_remote_history(&snapshot).map(|(history, _)| history);
-        }
         if self.shared.is_some() {
             return self.shared_load(session);
         }
@@ -804,9 +760,6 @@ impl Store {
         rows: &[Row],
         message_id: Option<&str>,
     ) -> Result<(), String> {
-        if self.remote_session(session)?.is_some() {
-            return Err("Remote transcripts are owned by the host".into());
-        }
         if self.shared.is_some() {
             return self.shared_write_rows(session, start, rows, message_id);
         }
@@ -848,9 +801,6 @@ impl Store {
     }
     /// Archiving preserves the transcript, provider context and configuration.
     pub fn set_archived(&self, id: i64, archived: bool) -> Result<(), String> {
-        if self.remote_session(id)?.is_some() {
-            return self.patch_remote_session(id, serde_json::json!({"archived": archived}));
-        }
         if self.shared.is_some() {
             return self.shared_patch(id, &[("archived", serde_json::json!(archived))]);
         }
@@ -864,22 +814,6 @@ impl Store {
         Ok(())
     }
     pub fn set_pinned(&self, ids: &[i64], pinned: bool) -> Result<(), String> {
-        let any_remote = ids
-            .iter()
-            .map(|id| self.remote_session(*id).map(|remote| remote.is_some()))
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .any(|remote| remote);
-        if any_remote {
-            for id in ids {
-                if self.remote_session(*id)?.is_some() {
-                    self.patch_remote_session(*id, serde_json::json!({"pinned": pinned}))?;
-                } else {
-                    self.set_pinned(&[*id], pinned)?;
-                }
-            }
-            return Ok(());
-        }
         if self.shared.is_some() {
             return self.shared_pins(ids, pinned);
         }
@@ -899,9 +833,6 @@ impl Store {
         id: i64,
         item: Option<&crate::session_groups::WorkItem>,
     ) -> Result<(), String> {
-        if self.remote_session(id)?.is_some() {
-            return self.patch_remote_session(id, serde_json::json!({"linkedWorkItem": item}));
-        }
         if self.shared.is_some() {
             return self.shared_patch(
                 id,
@@ -1061,9 +992,6 @@ impl Store {
         Ok(())
     }
     fn delete_rows(&mut self, id: i64) -> Result<(), String> {
-        if self.remote_session(id)?.is_some() {
-            return self.delete_remote_session(id);
-        }
         if self.shared.is_some() {
             return self.shared_delete(id);
         }
@@ -1165,9 +1093,6 @@ impl Store {
         Ok(())
     }
     pub fn title(&self, id: i64, title: &str) -> Result<(), String> {
-        if self.remote_session(id)?.is_some() {
-            return self.patch_remote_session(id, serde_json::json!({"title": title}));
-        }
         if self.shared.is_some() {
             return self.shared_patch(id, &[("title", serde_json::json!(title))]);
         }

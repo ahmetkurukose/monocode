@@ -2,7 +2,7 @@
 //! command that makes a remote server reachable on a data source's local port.
 //!
 //! Ported from dbports (`internal/tunnel`). Processes are started detached,
-//! in their own process group, so they outlive Monocode like they outlive the
+//! in their own process group, so they outlive SOCode like they outlive the
 //! dbports TUI; what is running is learned from `lsof`, not from handles we
 //! keep. Everything is keyed by port: several data sources (other databases,
 //! other users) may share one tunnel.
@@ -361,7 +361,7 @@ const UNSUPPORTED: &str = "Tunnels are only supported on macOS and Linux.";
 
 /// Spawns the tunnel detached and returns its pid. The process gets its own
 /// process group (not ours, so it is never signalled with us), so it keeps
-/// running when Monocode quits. May block a few seconds the first time, while
+/// running when SOCode quits. May block a few seconds the first time, while
 /// the login shell's PATH is read.
 pub fn start(tunnel: &Tunnel, port: u16, dir: &Path) -> Result<u32, String> {
     #[cfg(unix)]

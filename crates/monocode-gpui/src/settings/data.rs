@@ -106,7 +106,7 @@ pub(super) fn discover(cwd: &str, store: Option<&crate::runtime::Database>) -> D
         Err(e) => data.mcp_error = Some(e),
     }
     if !cwd.is_empty() {
-        let local = store.filter(|_| !monocode_core::files::remote::is_remote(Path::new(cwd)));
+        let local = store;
         // Metadata of worktrees deleted outside the app is dropped first.
         if let Some(store) = local {
             let _ = monocode_core::worktree_callers::reconcile(Path::new(cwd), store);

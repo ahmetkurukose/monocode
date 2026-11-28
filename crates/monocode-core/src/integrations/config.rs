@@ -20,17 +20,17 @@ pub struct MondayBinding {
     pub board: String,
     #[serde(default)]
     pub board_name: String,
-    /// The status column Monocode reads and writes; the board's first when `None`.
+    /// The status column SOCode reads and writes; the board's first when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status_column: Option<String>,
     /// The people column "assigned to me" looks in; any when `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people_column: Option<String>,
-    /// Monocode's statuses → this board's labels. Unmapped ones are never written.
+    /// SOCode's statuses → this board's labels. Unmapped ones are never written.
     #[serde(default)]
     pub status_map: BTreeMap<StatusKey, String>,
     /// Update items when a PR opens or merges. `None` is "not decided yet":
-    /// Monocode asks on the first PR.
+    /// SOCode asks on the first PR.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_back: Option<bool>,
 }
@@ -43,7 +43,7 @@ impl MondayBinding {
             .filter(|l| !l.is_empty())
     }
 
-    /// Which of Monocode's statuses a board label stands for.
+    /// Which of SOCode's statuses a board label stands for.
     pub fn key_for(&self, label: &str) -> Option<StatusKey> {
         self.status_map
             .iter()

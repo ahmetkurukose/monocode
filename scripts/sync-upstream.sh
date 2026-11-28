@@ -60,7 +60,7 @@ if [ "$install" = 1 ]; then
   cargo clippy --locked --manifest-path "$manifest" -p monocode-core -p monocode-gpui --profile native-dev -- -D warnings
   cargo test --locked --manifest-path "$manifest" -p monocode-core --profile native-dev
   cargo test --locked --manifest-path "$manifest" -p monocode-gpui --profile native-dev -- --test-threads=1
-  CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-8}" npm run native:build
+  scripts/build.sh
   ditto "crates/monocode-gpui/target/release/SOCode.app" "/Applications/SOCode.app"
   codesign --verify --deep "/Applications/SOCode.app"
   echo 'Installed. Restart SOCode.'

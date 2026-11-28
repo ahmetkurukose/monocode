@@ -1,4 +1,4 @@
-//! Native OpenCode HTTP/SSE transport, ported from the Tauri adapter.
+//! Native OpenCode HTTP/SSE transport, ported from the earlier desktop app's adapter.
 //! v1 owns a local `serve` child; v2 connects to OpenCode's managed service.
 use super::*;
 use std::collections::VecDeque;
@@ -178,7 +178,7 @@ fn exec(request: &Request, args: &[&str], cancel: &AtomicBool) -> Result<String,
     for stream in [Box::new(stdout) as Box<dyn Read + Send>, Box::new(stderr)] {
         let output = output.clone();
         readers.push(thread::spawn(move || {
-            // Lossy, as in Tauri: one invalid byte must not discard the whole
+            // Lossy, as in the earlier desktop app: one invalid byte must not discard the whole
             // stream (and with it the version line).
             let mut bytes = Vec::new();
             let _ = stream.take(8 * 1024 * 1024).read_to_end(&mut bytes);
@@ -225,11 +225,11 @@ fn exec(request: &Request, args: &[&str], cancel: &AtomicBool) -> Result<String,
 fn generation(request: &Request, cancel: &AtomicBool) -> Result<bool, String> {
     let output = exec(request, &["--version"], cancel)?;
     // No word boundaries: `v1.14.20` and ANSI-colored output must still match,
-    // as with the Tauri parser.
+    // as with the earlier desktop app's parser.
     let re = regex::Regex::new(r"(\d+)\.(\d+)\.(\d+)").unwrap();
     let version = re.captures(&output).ok_or_else(|| {
         format!(
-            "Unable to determine OpenCode version from {:?}. MonoCode requires v1.14.19 or newer.",
+            "Unable to determine OpenCode version from {:?}. SOCode requires v1.14.19 or newer.",
             output.trim().chars().take(200).collect::<String>()
         )
     })?;
@@ -246,7 +246,7 @@ fn generation(request: &Request, cancel: &AtomicBool) -> Result<bool, String> {
             &version[0]
         )),
         _ => Err(format!(
-            "OpenCode v{} is not supported. MonoCode supports OpenCode v1 and v2.",
+            "OpenCode v{} is not supported. SOCode supports OpenCode v1 and v2.",
             &version[0]
         )),
     }

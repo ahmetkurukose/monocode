@@ -350,7 +350,7 @@ impl SettingsView {
             self.row(Some("claude-hooks"),false,"Claude Code hooks",Some("Run your configured Claude Code hooks. Changes apply on the next turn.".into()),vec![self.toggle("claude-hooks","Claude Code hooks",p.claude_hooks,false,cx,|this,on,cx|this.update(cx,|p|p.claude_hooks=on))]),
             self.row(Some("claude-chrome"),false,"Claude in Chrome",Some("Start Claude Code with its Chrome integration, so it can use the Claude extension in your browser. Changes apply on the next turn.".into()),vec![self.toggle("claude-chrome","Claude in Chrome",p.claude_chrome,false,cx,|this,on,cx|this.update(cx,|p|p.claude_chrome=on))]),
             self.row(Some("code-agents"),false,"Code tools for agents",Some("Give agents the project's language servers, runs and debugger: errors after an edit, go to definition, find usages, running tests, breakpoints. They act only inside the session's project. Applies to sessions started afterwards.".into()),vec![self.toggle("code-agents","Code tools for agents",p.code_agents,false,cx,|this,on,cx|this.update(cx,|p|p.code_agents=on))]),
-            self.row(Some("claude-entrypoint"),false,"Identify as Monocode to Claude (experimental)",Some("Report Monocode as the client instead of the default sdk-cli, which community tests show uses the 5-hour limit up to ~2x faster. Anthropic hasn't confirmed this or whether relabeling is allowed. Applies to new sessions.".into()),vec![self.toggle("claude-entrypoint","Identify as Monocode to Claude",p.claude_entrypoint,false,cx,|this,on,cx|this.update(cx,|p|p.claude_entrypoint=on))])];
+            self.row(Some("claude-entrypoint"),false,"Identify as SOCode to Claude (experimental)",Some("Report SOCode as the client instead of the default sdk-cli, which community tests show uses the 5-hour limit up to ~2x faster. Anthropic hasn't confirmed this or whether relabeling is allowed. Applies to new sessions.".into()),vec![self.toggle("claude-entrypoint","Identify as SOCode to Claude",p.claude_entrypoint,false,cx,|this,on,cx|this.update(cx,|p|p.claude_entrypoint=on))])];
         vec![
             self.group(
                 Some("provider-accounts"),
@@ -373,7 +373,7 @@ impl SettingsView {
                 None,
                 false,
                 "Background tasks",
-                Some("Small jobs Monocode runs with a model on your behalf.".into()),
+                Some("Small jobs SOCode runs with a model on your behalf.".into()),
                 None,
                 background,
             ),

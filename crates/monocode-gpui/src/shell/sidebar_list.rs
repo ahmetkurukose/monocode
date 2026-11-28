@@ -1031,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_dates_use_local_calendar_days_and_match_the_tauri_sections() {
+    fn sidebar_dates_use_local_calendar_days_and_match_the_desktop_sections() {
         let ms = |day, hour, minute| {
             chrono::Local
                 .with_ymd_and_hms(2026, 10, day, hour, minute, 0)

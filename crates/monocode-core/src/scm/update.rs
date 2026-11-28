@@ -131,9 +131,6 @@ fn conflicted(root: &Path) -> Vec<String> {
 /// Fetch, then merge (or rebase onto) the branch's upstream. A conflict is a
 /// report with `conflicts` set, not an error: the update stays in progress.
 pub fn update_project(cwd: &Path, method: UpdateMethod) -> Result<UpdateReport, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Update Project isn't available on remote workspaces yet".into());
-    }
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());
@@ -151,9 +148,6 @@ pub fn update_project(cwd: &Path, method: UpdateMethod) -> Result<UpdateReport, 
 /// Merge another branch into the current one and report what arrived, as an
 /// update does. A conflict leaves the merge in progress.
 pub fn merge_branch(cwd: &Path, branch: &str) -> Result<UpdateReport, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Merging isn't available on remote workspaces yet".into());
-    }
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());
@@ -172,9 +166,6 @@ pub fn merge_branch(cwd: &Path, branch: &str) -> Result<UpdateReport, String> {
 
 /// Rebase the current branch onto another one and report it like an update.
 pub fn rebase_branch(cwd: &Path, branch: &str) -> Result<UpdateReport, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Rebasing isn't available on remote workspaces yet".into());
-    }
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());
@@ -230,9 +221,6 @@ fn bring_in(
 /// beyond every remote, for a branch with no upstream yet) and the files they
 /// change. `old` is where the remote's history meets this branch.
 pub fn outgoing(cwd: &Path) -> Result<UpdateReport, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Push preview isn't available on remote workspaces yet".into());
-    }
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());
@@ -277,9 +265,6 @@ const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 /// Gives up an update stopped by conflicts, restoring the branch.
 pub fn abort_update(cwd: &Path) -> Result<(), String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Update Project isn't available on remote workspaces yet".into());
-    }
     let root = expand_home(cwd);
     let dir = git_stdout(&root, &["rev-parse", "--git-dir"]).ok_or("Not a git repository")?;
     let git_dir = if Path::new(&dir).is_absolute() {
@@ -303,9 +288,6 @@ pub fn range_file_diff(
     new: &str,
     relative: &str,
 ) -> Result<FileDiff, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err("Update Project isn't available on remote workspaces yet".into());
-    }
     let root = expand_home(cwd);
     let relative = resolve_repo_path(&root, relative)?;
     let old = peel(&root, old)?;

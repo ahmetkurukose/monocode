@@ -49,9 +49,8 @@ impl Status {
         let mtm = MainThreadMarker::new()?;
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(-1.);
         if let Some(button) = item.button(mtm) {
-            let data = NSData::with_bytes(include_bytes!(
-                "../../../../src-tauri/macos/AppIcon.icon/Assets/icon.png"
-            ));
+            let data =
+                NSData::with_bytes(include_bytes!("../../macos/AppIcon.icon/Assets/icon.png"));
             if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
                 image.setSize(NSSize::new(18., 18.));
                 image.setTemplate(true);
@@ -59,7 +58,7 @@ impl Status {
             } else {
                 button.setTitle(&NSString::from_str("Mono"));
             }
-            button.setToolTip(Some(&NSString::from_str("MonoCode")));
+            button.setToolTip(Some(&NSString::from_str("SOCode")));
         }
         Some(Self {
             item,
@@ -105,7 +104,7 @@ impl Status {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&keep_awake_item(mtm, awake, &run));
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&Item::new(mtm, "Quit MonoCode", "quit".into(), run));
+        menu.addItem(&Item::new(mtm, "Quit SOCode", "quit".into(), run));
         self.item.setMenu(Some(&menu));
     }
 }

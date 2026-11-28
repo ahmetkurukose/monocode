@@ -64,9 +64,6 @@ impl Shell {
 
     /// Why `path` cannot sleep right now, if it cannot.
     pub(super) fn sleep_blocker(&self, path: &str, cx: &App) -> Option<String> {
-        if path.starts_with("remote://") {
-            return Some("Remote projects run on their host".into());
-        }
         let working = self
             .project_sessions(path)
             .into_iter()
@@ -344,7 +341,7 @@ impl Shell {
         self.workspace
             .projects
             .iter()
-            .filter(|p| *p != path && !p.starts_with("remote://") && !self.project_asleep(p))
+            .filter(|p| *p != path && !self.project_asleep(p))
             .cloned()
             .collect()
     }
@@ -365,9 +362,6 @@ impl Shell {
 
     /// The project menu's Sleep or Wake, and Sleep other projects.
     pub(super) fn project_sleep_menu(&self, path: &str, cx: &App) -> Vec<MenuItem> {
-        if path.starts_with("remote://") {
-            return Vec::new();
-        }
         let mut items: Vec<MenuItem> = Vec::new();
         if self.project_asleep(path) {
             items.push(
@@ -428,10 +422,7 @@ impl Shell {
     /// A rail group's Sleep all and Wake all.
     pub(super) fn project_group_sleep_menu(&self, id: &str, cx: &App) -> Vec<MenuItem> {
         let projects = self.group_projects(id);
-        let local: Vec<&String> = projects
-            .iter()
-            .filter(|p| !p.starts_with("remote://"))
-            .collect();
+        let local: Vec<&String> = projects.iter().collect();
         let awake: Vec<&&String> = local.iter().filter(|p| !self.project_asleep(p)).collect();
         let asleep = local.len() - awake.len();
         let mut items: Vec<MenuItem> = Vec::new();
@@ -1169,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn restoring_keeps_only_listed_local_projects_asleep() {
+    fn restoring_keeps_only_listed_projects_asleep_and_drops_folders_on_other_machines() {
         let saved = serde_json::json!({
             "projects": ["/work/a", "remote://host/b"],
             "project": "/work/a",
@@ -1181,6 +1172,7 @@ mod tests {
             state.slept_projects,
             HashMap::from([("/work/a".to_owned(), 1)])
         );
+        assert_eq!(state.projects, ["/work/a"]);
     }
 
     #[test]

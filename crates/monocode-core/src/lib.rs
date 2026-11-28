@@ -1,13 +1,12 @@
-//! UI-independent services shared by the native migration and Tauri.
+//! UI-independent services shared by the app.
 pub mod accounts;
 pub mod agent;
 pub mod api;
 pub mod app_access;
-pub mod app_update;
 pub mod automations;
+pub mod browser;
 pub mod catalog;
 pub mod checkpoint;
-pub mod browser;
 pub mod code;
 pub mod context;
 pub mod credentials;
@@ -19,12 +18,10 @@ pub mod external_editor;
 pub mod files;
 pub mod follow_up;
 pub mod git;
-pub mod github_star;
 pub mod harness_updates;
 pub mod inbox;
 pub mod integrations;
 pub mod kanban;
-pub mod mobile;
 pub mod monday_note;
 pub mod mono;
 pub mod notes;
@@ -32,7 +29,6 @@ pub mod orphans;
 pub mod process;
 pub mod project_appearance;
 pub mod provider;
-pub mod remote;
 pub mod resources;
 pub mod response;
 pub mod scm;

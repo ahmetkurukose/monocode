@@ -7,6 +7,14 @@ use monocode_core::{
 pub(crate) struct UsageResumed;
 impl EventEmitter<UsageResumed> for Conversation {}
 impl Conversation {
+    pub(super) fn set_usage_resume_at_reset(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(limit) = &mut self.settings.usage_limit {
+            limit.resume_at_reset = enabled;
+            self.save_settings(cx);
+            cx.emit(SessionChanged);
+            cx.notify();
+        }
+    }
     /// Update notifications refresh the account-specific picker after a CLI update.
     pub(crate) fn refresh_models_after_harness_update(&mut self, cx: &mut Context<Self>) {
         monocode_core::catalog::invalidate(
@@ -74,10 +82,6 @@ impl Conversation {
         )
     }
     pub(crate) fn attach_account(&mut self, cx: &App) {
-        if self.is_remote() {
-            self.settings.account = Default::default();
-            return;
-        }
         if self.settings.account.id == monocode_core::accounts::DEFAULT {
             self.settings.account.root = None;
             return;

@@ -171,7 +171,6 @@ pub fn create(
     store: &Mutex<Store>,
     progress: &dyn Fn(Phase),
 ) -> Result<Created, String> {
-    super::ensure_local(&req.cwd)?;
     progress(Phase::Resolving);
     let main = layout::main_checkout(&req.cwd)?;
     let (prefs, repo) = {
@@ -685,13 +684,6 @@ mod tests {
         .is_err());
         assert!(!root.join("project/x").exists());
         assert!(create(&request(&main, &root, "🚀"), &store, &|_| {}).is_err());
-        assert!(create(
-            &request(Path::new("remote://env/repo"), &root, "x"),
-            &store,
-            &|_| {}
-        )
-        .unwrap_err()
-        .contains("remote"));
     }
 
     #[test]

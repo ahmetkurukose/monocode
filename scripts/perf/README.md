@@ -9,9 +9,9 @@ agent, no network, the same text at the same pace every run.
   `REPLAY_CHARS` change its length and pace. The test
   `provider::process_tests::perf_replay_streams_a_whole_claude_turn` keeps it in
   step with the parser.
-- `stream-profile.sh [binary] [seconds]` opens a separate Monocode window on
+- `stream-profile.sh [binary] [seconds]` opens a separate SOCode window on
   throwaway data with the replay as Claude, waits for you to send a message,
-  then profiles that window with Monocode Performance's `--profile`.
+  then profiles that window with SOCode Performance's `--profile`.
 
 ```sh
 scripts/perf/stream-profile.sh                                   # the installed app

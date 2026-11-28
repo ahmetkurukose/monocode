@@ -81,11 +81,6 @@ impl Conversation {
         cx.notify();
     }
     pub(crate) fn toggle_mode(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.is_remote() && matches!(id, "operator" | "orchestrator") {
-            self.status = "This mode is not available on remote projects.".into();
-            cx.notify();
-            return;
-        }
         if id != "draft" {
             self.follow_ups.draft_selected = false;
         }
@@ -167,7 +162,7 @@ impl Conversation {
                 }
                 self.save_settings(cx);
                 text = if rest.is_empty() && mode == "operator" {
-                    "Explain what you can do in MonoCode with the app CLI.".into()
+                    "Explain what you can do in SOCode with the app CLI.".into()
                 } else {
                     rest
                 };

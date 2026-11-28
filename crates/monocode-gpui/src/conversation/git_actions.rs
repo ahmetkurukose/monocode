@@ -1,7 +1,7 @@
 //! The commit pill above the composer. It shows while this idle session has
 //! edited files that are still uncommitted; one click asks the session's own agent to stage or
 //! commit exactly what it changed, leaving other agents' and the user's work
-//! alone. The agent, not MonoCode's edit log, decides which changes are its.
+//! alone. The agent, not SOCode's edit log, decides which changes are its.
 //! Once a step lands the pill moves on: staged work offers Commit, and an
 //! unpushed commit offers Push.
 use super::*;
@@ -174,7 +174,7 @@ impl Conversation {
     pub(crate) fn refresh_git_actions(&mut self, cx: &mut Context<Self>) {
         self.session_edits_generation = self.session_edits_generation.wrapping_add(1);
         let generation = self.session_edits_generation;
-        if !self.history_loaded() || self.busy || self.is_remote() || self.settings.mono.is_some() {
+        if !self.history_loaded() || self.busy || self.settings.mono.is_some() {
             return;
         }
         // A session in a worktree (not the project's own checkout) may merge it back.
@@ -294,7 +294,6 @@ impl Conversation {
             && !self.stopping
             && !self.preparing_worktree
             && self.follow_ups.state.messages.is_empty()
-            && !self.is_remote()
             && self.settings.mono.is_none()
             && !self.settings.worktree_removed
     }

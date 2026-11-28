@@ -11,11 +11,11 @@
 set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
-app=${1:-"/Applications/Monocode Native.app/Contents/MacOS/monocode-gpui"}
+app=${1:-"/Applications/SOCode.app/Contents/MacOS/monocode-gpui"}
 seconds=${2:-20}
 replay="$here/fake-claude-stream.py"
 
-[ -x "$app" ] || { echo "No Monocode binary at $app" >&2; exit 1; }
+[ -x "$app" ] || { echo "No SOCode binary at $app" >&2; exit 1; }
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/monocode-frame-run.XXXXXX")
 mkdir -p "$work/data" "$work/project"
@@ -38,7 +38,7 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT INT TERM
 
 waited=0
 until [ -e "$work/streaming" ]; do
-    kill -0 "$pid" 2>/dev/null || { echo "Monocode exited; see $work/app.log" >&2; exit 1; }
+    kill -0 "$pid" 2>/dev/null || { echo "SOCode exited; see $work/app.log" >&2; exit 1; }
     waited=$((waited + 1))
     [ "$waited" -lt 60 ] || { echo "No reply streamed in 60s; see $work/app.log" >&2; exit 1; }
     sleep 1
@@ -50,7 +50,7 @@ else
     sleep "${PROFILE_DELAY:-3}"
 fi
 : >"$log"
-# PROFILE=1 also samples stacks over the same window with Monocode Performance.
+# PROFILE=1 also samples stacks over the same window with SOCode Performance.
 profiler=${MONOCODE_PROFILER:-"$HOME/code/mono-perf-chip/dist/Monocode Performance.app/Contents/MacOS/MonocodePerformance"}
 if [ "${PROFILE:-0}" = 1 ] && [ -x "$profiler" ]; then
     mkdir -p "$work/profile"

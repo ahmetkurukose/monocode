@@ -51,8 +51,6 @@ pub(crate) struct ArchivedSession {
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SettingsContext {
-    /// The desktop's shared remote connection and SSH setup service.
-    pub remote: Option<std::sync::Arc<monocode_core::remote::Connections>>,
     pub monos: Vec<MonoSetting>,
     pub classic: bool,
     pub new_layout_boxy: bool,
@@ -75,10 +73,6 @@ pub(crate) struct SettingsContext {
     pub inbox_connections: HashMap<String, (bool, String)>,
     /// The monday.com boards the Inbox follows (its `ViewState.monday_boards`).
     pub monday_boards: Vec<String>,
-    /// Mobile access, or `None` when this desktop cannot offer it.
-    pub mobile: Option<monocode_core::mobile::Status>,
-    /// The pairing code on show.
-    pub mobile_invite: Option<monocode_core::mobile::Invite>,
     /// The app database, for the Worktrees page's preferences and metadata.
     pub store: Option<SettingsStore>,
 }
@@ -92,11 +86,6 @@ impl std::fmt::Debug for SettingsStore {
 }
 impl PartialEq for SettingsContext {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.remote, &other.remote) {
-            (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(a, b) => return false,
-            (None, Some(_)) | (Some(_), None) => return false,
-            _ => {}
-        }
         match (&self.store, &other.store) {
             (Some(a), Some(b)) if !std::sync::Arc::ptr_eq(&a.0, &b.0) => return false,
             (None, Some(_)) | (Some(_), None) => return false,
@@ -117,8 +106,6 @@ impl PartialEq for SettingsContext {
             && self.catalogs == other.catalogs
             && self.inbox_connections == other.inbox_connections
             && self.monday_boards == other.monday_boards
-            && self.mobile == other.mobile
-            && self.mobile_invite == other.mobile_invite
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -133,8 +120,6 @@ pub(crate) struct MonoSetting {
 }
 
 pub(crate) enum SettingsEvent {
-    WhatsNew,
-    CheckAppUpdates,
     CheckHarnessUpdates,
     ManageInboxProvider(String),
     /// Settings → Integrations: the monday.com boards the Inbox follows.
@@ -160,17 +145,6 @@ pub(crate) enum SettingsEvent {
     },
     ResetMono(String),
     MonoSidebar(String, bool, bool),
-    /// Read mobile access again: the router and pairing change on their own.
-    MobileRefresh,
-    MobileConfigure {
-        enabled: bool,
-        open_router: bool,
-        remote_address: String,
-    },
-    /// Start listening when needed, then make a new pairing code.
-    MobilePair,
-    MobileCancelInvite,
-    MobileRevoke(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -289,7 +263,6 @@ pub(crate) struct SettingsView {
     provider_scope: String,
     mcp_filter: String,
     fields: HashMap<&'static str, Entity<Input>>,
-    connections: pages::ConnectionsState,
     integrations: pages::IntegrationsState,
     skill_preview: Option<std::path::PathBuf>,
     skill_preview_text: Option<Result<std::sync::Arc<skill_document::DocumentData>, String>>,
@@ -302,7 +275,6 @@ pub(crate) struct SettingsView {
     accent_custom: Entity<Input>,
     accent_custom_open: bool,
     accent_anchor: AnchorSlot,
-    mobile: pages::MobileState,
     passwords: pages::PasswordsState,
     /// The link routing rule being made (Settings → Browser).
     link_draft: pages::LinkDraft,
@@ -448,7 +420,6 @@ impl SettingsView {
             provider_scope: "global".into(),
             mcp_filter: "all".into(),
             fields: HashMap::new(),
-            connections: pages::ConnectionsState::default(),
             integrations: pages::IntegrationsState::default(),
             skill_preview: None,
             skill_preview_text: None,
@@ -461,7 +432,6 @@ impl SettingsView {
             accent_custom,
             accent_custom_open: false,
             accent_anchor: AnchorSlot::default(),
-            mobile: pages::MobileState::default(),
             passwords: pages::PasswordsState::default(),
             link_draft: pages::LinkDraft::default(),
             extensions: pages::ExtensionsState::default(),
@@ -469,8 +439,6 @@ impl SettingsView {
             browser_import: pages::ImportPanel::default(),
             _subscriptions: subscriptions,
         };
-        this.watch_mobile(cx);
-        this.watch_connections(cx);
         this.watch_integrations(cx);
         if this.prefs.notifications {
             this.probe_notification_permission(false, cx);
@@ -512,17 +480,7 @@ impl SettingsView {
     }
     pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
-            let remote_changed = match (&self.ctx.remote, &ctx.remote) {
-                (Some(a), Some(b)) => !std::sync::Arc::ptr_eq(a, b),
-                (None, None) => false,
-                _ => true,
-            };
             self.ctx = ctx;
-            self.mobile_context_changed(cx);
-            if remote_changed {
-                self.leave_connections(cx);
-                self.watch_connections(cx);
-            }
             cx.notify();
         }
     }
@@ -540,11 +498,7 @@ impl SettingsView {
             }
             self.management = None;
             self.management_generation += 1;
-            self.leave_mobile(cx);
-            self.leave_connections(cx);
             self.section = section;
-            self.watch_mobile(cx);
-            self.watch_connections(cx);
             self.watch_integrations(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
@@ -562,12 +516,6 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> bool {
         if self.dismiss_notification_transient(window, cx) {
-            return true;
-        }
-        if self.dismiss_mobile(cx) {
-            return true;
-        }
-        if self.dismiss_connections(cx) {
             return true;
         }
         if self.recording.take().is_some() {
@@ -1128,7 +1076,6 @@ impl Render for SettingsView {
             });
         }
         self.notification_window_state(window, cx);
-        self.connections_window_state(window, cx);
         let page = self.page(window, cx);
         let narrow = self
             .scroll

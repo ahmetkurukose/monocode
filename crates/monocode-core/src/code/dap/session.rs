@@ -241,7 +241,7 @@ impl Session {
                 "initialize",
                 json!({
                     "clientID": "monocode",
-                    "clientName": "Monocode",
+                    "clientName": "SOCode",
                     "adapterID": session.adapter.id(),
                     "locale": "en",
                     "pathFormat": "path",
@@ -889,7 +889,7 @@ impl Session {
                     None => request.reply(Err("The request has no configuration.".into())),
                 }
             }
-            _ => request.reply(Err("Monocode does not handle this request.".into())),
+            _ => request.reply(Err("SOCode does not handle this request.".into())),
         }
     }
 

@@ -189,7 +189,6 @@ pub struct CreatedPr {
     pub host: String,
 }
 
-const REMOTE_UNSUPPORTED: &str = "Pull requests are not available on remote workspaces yet";
 /// Most pages any one picker list fetches (100 items each).
 const MAX_PAGES: usize = 10;
 /// How long "this host is not a GitHub host gh knows" is believed before asking again,
@@ -197,9 +196,6 @@ const MAX_PAGES: usize = 10;
 const NOT_GITHUB_KEEP: Duration = Duration::from_secs(60);
 
 fn local_root(cwd: &Path) -> Result<PathBuf, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err(REMOTE_UNSUPPORTED.into());
-    }
     Ok(expand_home(cwd))
 }
 
@@ -332,9 +328,6 @@ fn is_github_host(root: &Path, host: &str) -> bool {
 /// Whether a remote of `root` is on a GitHub Enterprise host `gh` is signed in to
 /// (the Inbox counts GitHub as connected then, too).
 pub(crate) fn github_enterprise_authenticated(root: &Path) -> bool {
-    if remote_workspace::is_remote(root) {
-        return false;
-    }
     let root = expand_home(root);
     let mut hosts: Vec<String> = remote_urls(&root)
         .into_iter()

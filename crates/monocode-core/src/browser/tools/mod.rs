@@ -8,8 +8,8 @@
 
 use std::{future::Future, pin::pin, rc::Rc, time::Duration};
 
-use futures_util::future::{Either, select};
-use serde_json::{Value, json};
+use futures_util::future::{select, Either};
+use serde_json::{json, Value};
 
 use super::{
     CdpClient, CdpError, Content, DialogInfo, DialogKind, Host, Page, PageId, Scope, ToolOutput,
@@ -33,7 +33,7 @@ pub(crate) mod fake;
 mod tests;
 
 /// Said to the agent once, with the server.
-pub const INSTRUCTIONS: &str = "Monocode's browser tools: the browser tabs of this session's \
+pub const INSTRUCTIONS: &str = "SOCode's browser tools: the browser tabs of this session's \
 project, the same ones the user sees in the app. Tabs you open stay in the background and do \
 not take the user's focus. Start with browser_tabs or browser_tab_open; page tools take an \
 optional page id and default to the page you used last. Read a page with browser_snapshot, \

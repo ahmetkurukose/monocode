@@ -207,12 +207,10 @@ impl Shell {
         }
     }
 
-    /// The rail project menu offers "New worktree…" for Git projects: local ones, and
-    /// remote ones the app has read as repositories (the dialog's reduced remote form).
+    /// The rail project menu offers "New worktree…" for Git projects.
     pub(super) fn offers_new_worktree(&self, project: &str) -> bool {
         crate::git_cache::get(project).is_some_and(|s| !s.worktrees.is_empty())
-            || (!monocode_core::files::remote::is_remote(std::path::Path::new(project))
-                && std::path::Path::new(project).join(".git").exists())
+            || std::path::Path::new(project).join(".git").exists()
     }
 }
 
@@ -776,103 +774,5 @@ pub(super) mod tests {
             })
             .unwrap();
         assert!(created.is_dir());
-    }
-
-    #[gpui::test]
-    fn remote_projects_get_the_reduced_form_and_create_through_their_host(cx: &mut TestAppContext) {
-        bind(cx);
-        let (window, _, _) = window(cx);
-        let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        let project = "remote://host/project";
-        crate::git_cache::remember(
-            project,
-            &monocode_core::git::Snapshot {
-                branches: vec![monocode_core::git::Branch {
-                    name: "feature/old".into(),
-                    remote: None,
-                }],
-                ..Default::default()
-            },
-        );
-        // A remote Git project's rail menu offers it.
-        window
-            .update(visual, |shell, _, _| {
-                assert!(
-                    !shell.offers_new_worktree(project),
-                    "not read as a repository yet"
-                );
-            })
-            .unwrap();
-        crate::git_cache::remember(
-            project,
-            &monocode_core::git::Snapshot {
-                worktrees: vec![monocode_core::git::Worktree {
-                    path: project.into(),
-                    branch: Some("main".into()),
-                    main: true,
-                    ..Default::default()
-                }],
-                branches: vec![monocode_core::git::Branch {
-                    name: "feature/old".into(),
-                    remote: None,
-                }],
-                ..Default::default()
-            },
-        );
-        window
-            .update(visual, |shell, _, _| {
-                assert!(shell.offers_new_worktree(project))
-            })
-            .unwrap();
-        open(window, visual, project, "feature/new");
-        let view = dialog(window, visual).unwrap();
-        assert_eq!(view.read_with(visual, |v, cx| v.problem(cx)), None);
-        // Only the managed features are gone.
-        assert!(visual.debug_bounds("worktree-dialog-name").is_some());
-        assert!(visual.debug_bounds("worktree-dialog-base").is_some());
-        assert!(visual.debug_bounds("worktree-dialog-advanced").is_none());
-        assert!(visual.debug_bounds("worktree-dialog-setup").is_none());
-
-        // An existing host branch needs "Use the existing branch".
-        window
-            .update(visual, |_, _, cx| {
-                view.update(cx, |v, cx| {
-                    v.name
-                        .update(cx, |i, cx| i.set_text("feature/old".into(), cx))
-                })
-            })
-            .unwrap();
-        visual.run_until_parked();
-        assert!(view.read_with(visual, |v, cx| v.problem(cx)).is_some());
-        click(visual, "worktree-dialog-use-existing");
-        assert_eq!(view.read_with(visual, |v, cx| v.problem(cx)), None);
-        window
-            .update(visual, |_, _, cx| view.update(cx, |v, cx| v.submit(cx)))
-            .unwrap();
-        window
-            .update(visual, |shell, _, _| {
-                assert!(
-                    shell.worktree_ui.create.is_none(),
-                    "Submit closes the dialog"
-                );
-                let pending = shell.pending_worktrees_for(project);
-                assert_eq!(pending.len(), 1);
-                let request = &pending[0].request;
-                assert_eq!(request.branch.as_deref(), Some("feature/old"));
-                assert!(request.existing_branch);
-                assert!(!pending[0].setup.run);
-            })
-            .unwrap();
-        visual.run_until_parked();
-        // The old remote path ran: with no host connected it fails, and the row
-        // keeps the host's error (not the managed core's "not available").
-        window
-            .update(visual, |shell, _, _| {
-                let pending = shell.pending_worktrees_for(project);
-                let error = pending[0].error.clone().unwrap();
-                assert!(!error.is_empty());
-                assert_ne!(error, worktree::REMOTE_UNAVAILABLE);
-            })
-            .unwrap();
     }
 }

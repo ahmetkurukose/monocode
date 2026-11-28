@@ -1,7 +1,7 @@
 //! Agents run, inspect and debug a project's code through an MCP server of
-//! Monocode's own (docs/native/code.md §7). Built as a process-wide listener
+//! SOCode's own (docs/native/code.md §7). Built as a process-wide listener
 //! on the loopback, a capability per session, and a stdio subcommand of the
-//! Monocode binary that the provider starts and that forwards each tool call
+//! SOCode binary that the provider starts and that forwards each tool call
 //! here. No user MCP settings are changed.
 //!
 //! Nothing here needs the interface thread.
@@ -64,7 +64,7 @@ const MAX_IN_FLIGHT: usize = 16;
 const MAX_SESSIONS: usize = 512;
 
 /// Said to the agent once, with the server.
-pub const INSTRUCTIONS: &str = "Monocode's code tools for this session's project: language \
+pub const INSTRUCTIONS: &str = "SOCode's code tools for this session's project: language \
 servers (code_*), runs (run_*) and the Python debugger (debug_*), the same ones the user sees \
 in the app. Check your edits with code_diagnostics; find things with code_definition and \
 code_references instead of searching text; run tests with run_start and read them with \
@@ -535,7 +535,7 @@ fn forward_cancellable(
     cancel: &Cancel,
 ) -> Result<String, String> {
     if !configured(environment) {
-        return Err("The code tools are only available inside a Monocode session".into());
+        return Err("The code tools are only available inside a SOCode session".into());
     }
     let address: SocketAddr = environment[ENV_ENDPOINT]
         .parse()
@@ -544,7 +544,7 @@ fn forward_cancellable(
         .parse()
         .map_err(|_| "Invalid code session")?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-        .map_err(|_| "Monocode's code tools are not reachable. Is the app still running?")?;
+        .map_err(|_| "SOCode's code tools are not reachable. Is the app still running?")?;
     cancel.attach(&stream);
     let request = json!({
         "session": session, "token": environment[ENV_TOKEN], "tool": tool, "arguments": arguments,
@@ -556,7 +556,7 @@ fn forward_cancellable(
     let mut line = String::new();
     BufReader::new(stream)
         .read_line(&mut line)
-        .map_err(|_| "Monocode did not answer in time".to_string())?;
+        .map_err(|_| "SOCode did not answer in time".to_string())?;
     if cancel.cancelled() {
         return Err("The call was cancelled.".into());
     }

@@ -1,7 +1,6 @@
 //! Hosts the same notification stack as App.tsx, and routes native clicks.
 use super::*;
 use crate::notifications::{
-    app_update::{self, AppUpdateEvent, InstalledUpdateNotice, WhatsNew, WhatsNewEvent},
     approvals::{self, ApprovalNotices, SessionInputs},
     delivery::{self, Permission, Target},
     errors,
@@ -11,7 +10,6 @@ use crate::notifications::{
     linked_activity::{Cleanup, LinkedActivity, LinkedActivityEvent},
     platform, reminders,
     sent_notice::{NoticeKind, SentNotice},
-    updater::{self, Event as UpdaterEvent, Updater},
 };
 use std::{sync::mpsc::Receiver, time::Duration};
 
@@ -20,8 +18,6 @@ pub(super) struct State {
     pub harness: Entity<HarnessUpdates>,
     pub approvals: Entity<ApprovalNotices>,
     pub reminders: Entity<reminders::View>,
-    pub installed: Entity<InstalledUpdateNotice>,
-    pub updater: Entity<Updater>,
     pub file_error: Entity<FileActionError>,
     pub database_sent: Entity<SentNotice>,
     /// A browser grab that reached no composer.
@@ -38,7 +34,6 @@ pub(super) struct State {
     linked_primed: bool,
     linked_started_at: u64,
     linked_seen_writes: Option<gpui::Task<()>>,
-    pub(super) whats_new: Option<(Entity<WhatsNew>, Subscription, FocusHandle)>,
     permission: Permission,
     permission_probe: Option<Receiver<Permission>>,
     /// Badge-only authorization request, polled to repaint an early badge.
@@ -57,15 +52,13 @@ pub(super) struct State {
 }
 
 impl State {
-    pub(super) fn new(workspace: &Workspace, store: Database, cx: &mut Context<Shell>) -> Self {
+    pub(super) fn new(workspace: &Workspace, cx: &mut Context<Shell>) -> Self {
         Self {
             region: AnchorSlot::default(),
             harness: cx
                 .new(|cx| HarnessUpdates::new(workspace.preferences.hidden_providers.clone(), cx)),
             approvals: cx.new(|_| ApprovalNotices::default()),
             reminders: cx.new(|_| reminders::View::default()),
-            installed: cx.new(|_| InstalledUpdateNotice::new(None)),
-            updater: updater::shared(store, cx),
             file_error: cx.new(|_| FileActionError::new()),
             database_sent: cx.new(|_| SentNotice::default()),
             browser_grab: cx.new(|_| SentNotice::new(NoticeKind::BROWSER_GRAB)),
@@ -80,7 +73,6 @@ impl State {
             linked_primed: false,
             linked_started_at: monocode_core::time::now_ms(),
             linked_seen_writes: None,
-            whats_new: None,
             permission: Permission::Unsupported,
             permission_probe: None,
             badge_probe: None,
@@ -98,25 +90,6 @@ impl State {
 }
 
 impl Shell {
-    pub(super) fn app_update_footer(&self, cx: &App) -> AnyElement {
-        let state = &self.notification_state;
-        div()
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .when(state.installed.read(cx).is_visible(), |d| {
-                d.child(div().mx_2().mt_2().child(state.installed.clone()))
-            })
-            .when(state.updater.read(cx).actionable(), |d| {
-                d.child(
-                    div()
-                        .mx_2()
-                        .mt_2()
-                        .child(updater::row(state.updater.clone(), cx)),
-                )
-            })
-            .into_any_element()
-    }
     pub(super) fn refresh_notification_permission(&mut self) {
         self.notification_state.permission_probe = Some(platform::permission());
     }
@@ -142,10 +115,6 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|monos| monos.read(cx).is_mono_session(id))
         {
-            // Ended with no finish to send, as when stopped.
-            if ended {
-                self.mobile_turn_ended(id);
-            }
             return;
         }
         let summary = chat.summary.clone();
@@ -162,19 +131,6 @@ impl Shell {
 
     pub(super) fn bind_notices(&mut self, cx: &mut Context<Self>) {
         self.bind_linked_activity(cx);
-        self.observations.push(cx.subscribe(
-            &self.notification_state.updater,
-            |this, _, event: &UpdaterEvent, cx| {
-                if let UpdaterEvent::Error(error) = event {
-                    this.error = Some(error.clone());
-                }
-                this.invalidate_chrome(cx);
-                if let Some(settings) = &this.settings {
-                    settings.update(cx, |_, cx| cx.notify());
-                }
-                cx.notify();
-            },
-        ));
         self.observations.push(cx.subscribe(
             &self.notification_state.harness,
             |this, _, event, cx| {
@@ -245,19 +201,6 @@ impl Shell {
             },
         ));
         self.observations.push(cx.subscribe(
-            &self.notification_state.installed,
-            |this, _, event, cx| match event {
-                AppUpdateEvent::Open(version) => this.open_whats_new(version.clone(), cx),
-                AppUpdateEvent::Dismiss => {
-                    this.notification_state
-                        .installed
-                        .update(cx, |notice, cx| notice.set_version(None, cx));
-                    this.invalidate_chrome(cx);
-                    cx.notify();
-                }
-            },
-        ));
-        self.observations.push(cx.subscribe(
             &self.notification_state.file_error,
             |this, _, _: &FileActionErrorEvent, cx| {
                 this.notification_state
@@ -276,12 +219,6 @@ impl Shell {
             ));
             self.observations.push(cx.subscribe(
                 &monos,
-                |this, _, event: &crate::monos::NotificationPosted, cx| {
-                    this.notify_mobile_post(event.session, &event.body, cx)
-                },
-            ));
-            self.observations.push(cx.subscribe(
-                &monos,
                 |this, _, event: &crate::monos::NotificationFinished, cx| {
                     if !event.was_cancelled && !event.habit && !event.summary.archived {
                         this.deliver_session_notice(
@@ -296,22 +233,6 @@ impl Shell {
                 },
             ));
         }
-        let store = self.store.clone();
-        let work = cx.background_executor().spawn(async move {
-            locked(&store).and_then(|store| app_update::consume_installed_update(&store))
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Some(version)) = work.await {
-                let _ = this.update(cx, |this, cx| {
-                    this.notification_state
-                        .installed
-                        .update(cx, |notice, cx| notice.set_version(Some(version), cx));
-                    this.invalidate_chrome(cx);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 
     /// Install the notification bridge: permission, Dock badge, and the poll.
@@ -566,9 +487,6 @@ impl Shell {
         self.notification_state
             .responding
             .retain(|id| live_ids.contains(id));
-        for id in quiet {
-            self.mobile_turn_ended(id);
-        }
         let announcements = self.notification_state.announcements.reconcile(&snapshots);
         for (session, input) in announcements {
             if let Ok(id) = session.session_id.parse()
@@ -673,7 +591,7 @@ impl Shell {
         }
     }
 
-    /// Forward a finished, input, or reminder notice to the phone and the OS.
+    /// Forward a finished, input, or reminder notice to the OS.
     pub(super) fn deliver_session_notice(
         &mut self,
         summary: &Session,
@@ -685,7 +603,6 @@ impl Shell {
         if category == "agentFinished" {
             self.notification_state.finished.insert(summary.id);
         }
-        self.notify_mobile(summary, category, body, cx);
         self.dispatch_notice(
             summary,
             category,
@@ -983,31 +900,6 @@ impl Shell {
         }));
     }
 
-    pub(super) fn open_whats_new(&mut self, version: String, cx: &mut Context<Self>) {
-        let view = cx.new(|_| WhatsNew::new(version.clone()));
-        let weak = view.downgrade();
-        let store = self.store.clone();
-        let work = cx.background_executor().spawn(async move {
-            locked(&store).and_then(|store| store.setting("monocode.nativeReleaseNotes"))
-        });
-        cx.spawn(async move |_, cx| {
-            if let Ok(Some(raw)) = work.await
-                && let Ok(notes) = serde_json::from_str::<serde_json::Value>(&raw)
-                && notes["version"].as_str() == Some(version.as_str())
-                && let Some(body) = notes["body"].as_str()
-            {
-                let _ = weak.update(cx, |view, cx| view.set_release_notes(body, cx));
-            }
-        })
-        .detach();
-        let events = cx.subscribe(&view, |this, _, _: &WhatsNewEvent, cx| {
-            this.notification_state.whats_new = None;
-            cx.notify();
-        });
-        self.notification_state.whats_new = Some((view, events, cx.focus_handle()));
-        cx.notify();
-    }
-
     pub(super) fn notices_overlay(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let worktree_notices = self.worktree_notices(cx);
         let state = &self.notification_state;
@@ -1084,53 +976,6 @@ impl Shell {
             });
         // Toasts remain actionable above dialogs, including Mono settings.
         gpui::deferred(stack).with_priority(110).into_any_element()
-    }
-
-    pub(super) fn notice_modals(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let mut elements = Vec::new();
-        if let Some((view, _, focus)) = &self.notification_state.whats_new {
-            let view = view.clone();
-            let focus = focus.clone();
-            if !focus.contains_focused(window, cx) {
-                window.focus(&focus, cx);
-            }
-            elements.push(
-                div()
-                    .id("whats-new-overlay")
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::modal::scrim("whats-new-scrim"))
-                    .track_focus(&focus)
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape" {
-                            this.notification_state.whats_new = None;
-                            cx.notify();
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.notification_state.whats_new = None;
-                            cx.notify();
-                        }),
-                    )
-                    .child(
-                        div()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(view),
-                    )
-                    .into_any_element(),
-            );
-        }
-        elements
     }
 }
 
@@ -1498,32 +1343,6 @@ mod tests {
             .update(visual, |shell, _, cx| {
                 assert!(shell.error.is_none());
                 assert!(!shell.notification_state.file_error.read(cx).is_visible());
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    fn dismissing_installed_update_does_not_open_whats_new(cx: &mut TestAppContext) {
-        let (window, _, _) = crate::shell::tests::window(cx);
-        let visual = &mut VisualTestContext::from_window(window.into(), cx);
-        window
-            .update(visual, |shell, _, cx| {
-                shell.notification_state.installed.update(cx, |notice, cx| {
-                    notice.set_version(Some("1.2.3".into()), cx)
-                });
-                shell.invalidate_chrome(cx);
-                cx.notify();
-            })
-            .unwrap();
-        visual.run_until_parked();
-        visual.refresh().unwrap();
-        let close = visual.debug_bounds("dismiss-installed-update").unwrap();
-        visual.simulate_click(close.center(), Default::default());
-        visual.run_until_parked();
-        window
-            .update(visual, |shell, _, cx| {
-                assert!(!shell.notification_state.installed.read(cx).is_visible());
-                assert!(shell.notification_state.whats_new.is_none());
             })
             .unwrap();
     }

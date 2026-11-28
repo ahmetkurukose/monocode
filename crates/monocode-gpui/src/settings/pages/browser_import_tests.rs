@@ -215,7 +215,7 @@ fn importing_picks_a_browser_and_reports_what_came_over(cx: &mut TestAppContext)
             assert!(
                 notes
                     .iter()
-                    .any(|n| n.contains("sign in to Google in Monocode"))
+                    .any(|n| n.contains("sign in to Google in SOCode"))
             );
         })
         .unwrap();

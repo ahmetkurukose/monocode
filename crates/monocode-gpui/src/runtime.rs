@@ -16,7 +16,6 @@ mod handoff;
 #[cfg(all(test, unix))]
 mod handoff_tests;
 mod persistence;
-pub(crate) mod remote;
 mod visual_discovery;
 #[cfg(all(test, unix))]
 mod visual_tests;
@@ -115,10 +114,6 @@ pub(crate) fn run_turn(
     cancel: Arc<AtomicBool>,
     tx: async_channel::Sender<Update>,
 ) {
-    if summary.cwd.starts_with("remote://") {
-        remote::run(summary, prompt, settings, controls, store, cancel, tx);
-        return;
-    }
     run_turn_using(
         TurnInput {
             summary,
@@ -213,55 +208,62 @@ fn run_turn_using(
         persisted.plan = false;
         persisted.operator = false;
         persisted.orchestrator = false;
-        let start = transcript.begin(if settings.internal_message {
-            "mono-system"
+        let sync = settings.remote_turn == monocode_core::agent::RemoteTurn::Sync;
+        let start = if sync {
+            // Nothing is said in a turn that only sets up the process.
+            transcript.rows.len()
         } else {
-            "user"
-        });
-        if let Some(at) = settings
-            .turn_model
-            .as_ref()
-            .and_then(|turn| turn.started_at)
-        {
-            transcript.rows[start].sent_at = Some(at);
-        }
-        if settings.mono.is_some()
-            && let Some(at) = settings.mono_sent_at
-        {
-            transcript.rows[start].sent_at = Some(at);
-        }
-        let started_at = transcript.rows[start].sent_at;
-        transcript.append(&prompt);
-        transcript.attach_files(&settings.attachments);
-        // Show the working receipt while connecting, before the first token.
-        transcript.begin("assistant");
-        // Keep the already painted prompt in the failure replay even if saving
-        // the turn's configuration fails before its first transcript write.
-        locked(&store)?.configure_agent(summary.id, &summary.provider, &persisted)?;
-        locked(&store)?.write_rows_with_message(
-            summary.id,
-            start,
-            &transcript.rows[start..],
-            settings.mono_message_id.as_deref(),
-        )?;
-        let mut info =
-            settings
+            let start = transcript.begin(if settings.internal_message {
+                "mono-system"
+            } else {
+                "user"
+            });
+            if let Some(at) = settings
                 .turn_model
-                .clone()
-                .unwrap_or_else(|| monocode_core::agent::TurnInfo {
-                    provider: summary.provider.clone(),
-                    model_id: settings.model.clone(),
-                    ..Default::default()
-                });
-        info.started_at = info.started_at.or(started_at);
-        // The receipt's key follows all continuation rows of the prompt.
-        let turn = transcript
-            .rows
-            .iter()
-            .rposition(Row::is_prompt)
-            .map_or(0, |at| at + 1);
-        persistence::save_turn_receipt(&store, summary.id, turn, info.clone())?;
-        turn_receipt = Some((turn, info));
+                .as_ref()
+                .and_then(|turn| turn.started_at)
+            {
+                transcript.rows[start].sent_at = Some(at);
+            }
+            if settings.mono.is_some()
+                && let Some(at) = settings.mono_sent_at
+            {
+                transcript.rows[start].sent_at = Some(at);
+            }
+            let started_at = transcript.rows[start].sent_at;
+            transcript.append(&prompt);
+            transcript.attach_files(&settings.attachments);
+            // Show the working receipt while connecting, before the first token.
+            transcript.begin("assistant");
+            // Keep the already painted prompt in the failure replay even if saving
+            // the turn's configuration fails before its first transcript write.
+            locked(&store)?.configure_agent(summary.id, &summary.provider, &persisted)?;
+            locked(&store)?.write_rows_with_message(
+                summary.id,
+                start,
+                &transcript.rows[start..],
+                settings.mono_message_id.as_deref(),
+            )?;
+            let mut info =
+                settings
+                    .turn_model
+                    .clone()
+                    .unwrap_or_else(|| monocode_core::agent::TurnInfo {
+                        provider: summary.provider.clone(),
+                        model_id: settings.model.clone(),
+                        ..Default::default()
+                    });
+            info.started_at = info.started_at.or(started_at);
+            // The receipt's key follows all continuation rows of the prompt.
+            let turn = transcript
+                .rows
+                .iter()
+                .rposition(Row::is_prompt)
+                .map_or(0, |at| at + 1);
+            persistence::save_turn_receipt(&store, summary.id, turn, info.clone())?;
+            turn_receipt = Some((turn, info));
+            start
+        };
         initial_delivery = settings.mono_message_id.clone();
         let creating_worktree = settings.new_worktree && settings.worktree_cwd.is_none();
         publish(
@@ -568,6 +570,7 @@ fn run_turn_using(
         let cwd = settings.worktree_cwd.as_deref().unwrap_or(&summary.cwd);
         if settings.mono.is_none()
             && cwd != "~"
+            && !sync
             && let Some(store) = monocode_core::checkpoint::store()
         {
             let id = monocode_core::checkpoint::new_turn_id();
@@ -608,7 +611,7 @@ fn run_turn_using(
         if !raw_native_command && settings.operator_enabled {
             let cli = std::env::current_exe().map_err(|e| e.to_string())?;
             prompt = format!(
-                "You have MonoCode app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, notes.list {{}}, notes.read {{id}}, notes.write {{id?,title,body}}, worktrees.list {{}}, worktrees.create {{branch,base?,existing?}}, worktrees.merge {{path?,branch?,delete?,force?}} (into the branch it came from; with delete:true the worktree is then deleted and its chats move there), worktrees.delete {{path?,branch?,force?,deleteSessions?}}. Without path or branch the merge/delete is this thread's own worktree; deleting it waits for this turn to end. Use these for merging or deleting worktrees instead of raw git, so the app's rail and chats follow. Scope is this thread's project. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
+                "You have SOCode app access for this project. Use the CLI: {} app ACTION --json JSON. Supported actions: models.list {{}}, sessions.list {{}}, sessions.read {{sessionId}}, sessions.start {{prompt,harness?,model?,title?,draft?,reveal?}}, sessions.send/draft {{sessionId,prompt}}, sessions.stop {{sessionId}}, folders.list {{}}, folders.move {{sessionId,folderId?,newFolderName?}}, notes.list {{}}, notes.read {{id}}, notes.write {{id?,title,body}}, worktrees.list {{}}, worktrees.create {{branch,base?,existing?}}, worktrees.merge {{path?,branch?,delete?,force?}} (into the branch it came from; with delete:true the worktree is then deleted and its chats move there), worktrees.delete {{path?,branch?,force?,deleteSessions?}}. Without path or branch the merge/delete is this thread's own worktree; deleting it waits for this turn to end. Use these for merging or deleting worktrees instead of raw git, so the app's rail and chats follow. Scope is this thread's project. App credentials are in the environment; never print them. Respect the user’s request and selected access policy.\n\n{prompt}",
                 shlex_quote(&cli.to_string_lossy())
             );
         }
@@ -638,7 +641,6 @@ fn run_turn_using(
             && !raw_native_command
             && monocode_core::code::bridge::enabled()
             && cwd != "~"
-            && monocode_core::remote::parse_remote_path(cwd).is_none()
         {
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;
             let (folder, project) = (
@@ -655,11 +657,7 @@ fn run_turn_using(
         // project, whose pages it sees with those it opens (K21). With the
         // external CDP endpoint on, its address goes in the environment too,
         // never on a command line (K27).
-        if !settings.text_only
-            && !raw_native_command
-            && cwd != "~"
-            && monocode_core::remote::parse_remote_path(cwd).is_none()
-        {
+        if !settings.text_only && !raw_native_command && cwd != "~" {
             use monocode_core::browser::{Scope, bridge, proxy};
             let project = std::path::Path::new(&summary.cwd);
             if bridge::enabled() {
@@ -693,6 +691,10 @@ fn run_turn_using(
                 provider_id.as_deref(),
                 &executable,
             )?;
+            // A turn that writes no prompt introduces nothing.
+            if settings.remote_turn != monocode_core::agent::RemoteTurn::None {
+                visual_introduction = None;
+            }
             if let Some(discovery) = &visual_introduction {
                 prompt = discovery.prepend(prompt);
             }
@@ -965,6 +967,8 @@ fn run_turn_using(
                         Event::Status(text) => status = text,
                         Event::Background(tasks) => background = Some(tasks),
                         Event::UsageLimited(limit) => usage_limit = Some(limit),
+                        // Told to the conversation by the provider's listener.
+                        Event::RemoteControl(_) | Event::RemoteControlFailed(_) => {}
                         Event::Done => {
                             status = "Ready".into();
                             boundary = true;

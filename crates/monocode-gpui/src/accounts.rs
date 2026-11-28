@@ -834,7 +834,7 @@ impl Accounts {
     }
 }
 impl Accounts {
-    /// Monocode came back to the front while a browser sign-in is still
+    /// SOCode came back to the front while a browser sign-in is still
     /// waiting. A finished login reaches the CLI within a second or two, so if
     /// it is still waiting after a short grace the browser was closed or
     /// abandoned: reset to Sign in instead of waiting out the CLI's 10 minutes.

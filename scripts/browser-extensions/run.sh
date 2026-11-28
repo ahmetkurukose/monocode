@@ -9,7 +9,7 @@
 # Its pid goes to $ROOT_DIR/app.pid; stop it with `kill $(cat …/app.pid)`.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
-BUNDLE="$REPO/crates/monocode-gpui/target/debug/Monocode Native.app"
+BUNDLE="$REPO/crates/monocode-gpui/target/debug/SOCode.app"
 ROOT_DIR="${ROOT_DIR:-/tmp/p5a}"
 mkdir -p "$ROOT_DIR/data" "$ROOT_DIR/dev" "$ROOT_DIR/proj"
 open -n -a "$BUNDLE" \
@@ -21,7 +21,7 @@ open -n -a "$BUNDLE" \
   --args --dev-data --cwd "$ROOT_DIR/proj"
 # The new process: the one whose data folder is ours.
 for _ in $(seq 1 50); do
-  for pid in $(pgrep -f "Monocode Native.app/Contents/MacOS/monocode-gpui" || true); do
+  for pid in $(pgrep -f "SOCode.app/Contents/MacOS/monocode-gpui" || true); do
     if ps -E -p "$pid" -o command= 2>/dev/null | rg -q "MONOCODE_NATIVE_DATA_DIR=$ROOT_DIR/data"; then
       echo "$pid" > "$ROOT_DIR/app.pid"; echo "pid $pid"; exit 0
     fi

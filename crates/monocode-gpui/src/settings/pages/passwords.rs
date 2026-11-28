@@ -135,13 +135,13 @@ impl SettingsView {
         let body = match &state {
             VaultState::Open => None,
             VaultState::Unlocking => Some(locked(
-                "Unlocking your saved passwords… macOS may ask you to allow Monocode to use its Keychain item.".into(),
+                "Unlocking your saved passwords… macOS may ask you to allow SOCode to use its Keychain item.".into(),
                 None,
                 false,
             )),
             VaultState::Unavailable(why) => Some(locked(why.clone(), Some("Try again"), true)),
             VaultState::Locked if saved_any => Some(locked(
-                "Your saved passwords are locked until Monocode reads their key from the Keychain.".into(),
+                "Your saved passwords are locked until SOCode reads their key from the Keychain.".into(),
                 Some("Unlock"),
                 false,
             )),
@@ -464,7 +464,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, String, &mut Context<Self>) + 'static,
     ) {
-        let check = vaults::authenticate(&format!("Monocode wants to {reason}"), cx);
+        let check = vaults::authenticate(&format!("SOCode wants to {reason}"), cx);
         cx.spawn(async move |this, cx| {
             if !check.await {
                 return;

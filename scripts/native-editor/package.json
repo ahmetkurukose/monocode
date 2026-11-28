@@ -1,9 +1,11 @@
 {
-  "name": "monocode-native-editor-analysis",
+  "name": "socode-embedded-scripts",
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "node build.mjs"
+    "build": "node build.mjs && node ../native-settings/build-arcade.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@codemirror/lang-css": "6.3.1",
@@ -29,5 +31,11 @@
     "@codemirror/lang-vue": "0.1.3",
     "@codemirror/legacy-modes": "6.5.4",
     "@replit/codemirror-lang-svelte": "6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.5.0",
+    "happy-dom": "20.14.0",
+    "typescript": "~5.8.3",
+    "vitest": "^3.2.4"
   }
 }

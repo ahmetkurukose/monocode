@@ -96,7 +96,7 @@ impl SettingsView {
             false,
             "Link routing",
             Some(
-                "Where links open, by site. The first rule that matches wins. Without one, links from other apps open in the Little window, and links in Monocode follow “Open all links in Monocode”."
+                "Where links open, by site. The first rule that matches wins. Without one, links from other apps open in the Little window, and links in SOCode follow “Open all links in SOCode”."
                     .into(),
             ),
             None,

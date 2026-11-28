@@ -1,4 +1,4 @@
-//! Monocode's Chromium engine (docs/native/browser/context.md).
+//! SOCode's Chromium engine (docs/native/browser/context.md).
 //!
 //! - [`runtime`]: loads and initializes CEF inside the app.
 //! - [`view`]: a page shown as a native child view of the host window.

@@ -248,7 +248,7 @@ pub fn prepare(request: &ApiRequest, auth: &Auth, scope: &Scope) -> Prepared {
     }
 
     if !has(&headers, "user-agent") {
-        headers.push(("User-Agent".into(), "Monocode".into()));
+        headers.push(("User-Agent".into(), "SOCode".into()));
     }
     if !has(&headers, "accept") {
         headers.push(("Accept".into(), "*/*".into()));

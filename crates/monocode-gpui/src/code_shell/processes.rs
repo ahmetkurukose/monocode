@@ -1,5 +1,5 @@
 //! Child processes the code features start: language servers, debug adapters
-//! and runs. Registered here they are listed with "the running work Monocode
+//! and runs. Registered here they are listed with "the running work SOCode
 //! owns" (`resource_pressure.rs`) with their memory, and can be stopped from
 //! that list. The registry is process-wide and may be used from any thread.
 use monocode_core::resources::{self, OwnedProcess};

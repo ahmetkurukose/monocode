@@ -21,7 +21,7 @@ pub unsafe extern "C" fn main(
 ) -> std::os::raw::c_int {
     // SAFETY: the C runtime passes valid argv and envp.
     unsafe { pty_exec::run(argc, argv, envp) };
-    const USAGE: &[u8] = b"monocode-pty-exec: started by Monocode's terminal only\n";
+    const USAGE: &[u8] = b"monocode-pty-exec: started by SOCode's terminal only\n";
     // SAFETY: a plain write of a valid buffer.
     unsafe { libc::write(2, USAGE.as_ptr().cast(), USAGE.len()) };
     2

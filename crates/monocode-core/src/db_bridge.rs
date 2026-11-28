@@ -1,8 +1,8 @@
 //! Agents use the user's saved Database-view data sources (PostgreSQL and
-//! MongoDB) through an MCP server of Monocode's own, `monocode_db`. A Rust
+//! MongoDB) through an MCP server of SOCode's own, `monocode_db`. A Rust
 //! take on dbports' MCP server (LocalDBPortManager `internal/mcpserver`),
 //! built as a process-wide listener on the loopback, a capability per
-//! session, and a stdio subcommand (`db-mcp`) of the Monocode binary that the
+//! session, and a stdio subcommand (`db-mcp`) of the SOCode binary that the
 //! provider starts and that forwards each tool call here. No user MCP
 //! settings are changed.
 //!
@@ -24,8 +24,8 @@
 //! - Limits: rows, statement timeout, cell and answer size.
 //! - Passwords never appear in an answer or in the audit log.
 use crate::db::{
-    self, introspect::TableKind, runtime::runtime, source, Connection, DataSource,
-    DataSourceStore, DbError, DbKind, McpAccess, QueryResult,
+    self, introspect::TableKind, runtime::runtime, source, Connection, DataSource, DataSourceStore,
+    DbError, DbKind, McpAccess, QueryResult,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -74,7 +74,7 @@ const AUDIT_FILE: &str = "mcp-audit.jsonl";
 const AUDIT_MAX_BYTES: u64 = 10 << 20;
 
 /// Said to the agent once, with the server.
-pub const INSTRUCTIONS: &str = "The user's own database connections from Monocode's Database \
+pub const INSTRUCTIONS: &str = "The user's own database connections from SOCode's Database \
 view (PostgreSQL and MongoDB). Start with db_list_sources and pass a source's name as `source`; \
 `database` targets another database on the same server. Learn the schema with db_list_tables, \
 db_describe_table and db_search instead of guessing names. db_query and db_explain always run \
@@ -104,7 +104,7 @@ fn dir() -> Result<PathBuf, String> {
     DIR.read()
         .ok()
         .and_then(|dir| dir.clone())
-        .ok_or_else(|| "Monocode's Database view is not set up in this run".to_owned())
+        .ok_or_else(|| "SOCode's Database view is not set up in this run".to_owned())
 }
 
 pub fn tunnel_dir() -> Option<PathBuf> {
@@ -122,7 +122,9 @@ pub fn remember_password(source_id: &str, password: &str) {
     let changed = remembered()
         .lock()
         .map(|mut map| {
-            map.insert(source_id.to_owned(), password.to_owned()).as_deref() != Some(password)
+            map.insert(source_id.to_owned(), password.to_owned())
+                .as_deref()
+                != Some(password)
         })
         .unwrap_or(false);
     // A pooled connection opened with the old password keeps working until
@@ -165,7 +167,9 @@ static ACTIVITY: Mutex<Option<async_channel::Sender<Activity>>> = Mutex::new(Non
 /// is kept.
 pub fn activity() -> Result<async_channel::Receiver<Activity>, String> {
     let (sender, receiver) = async_channel::unbounded();
-    *ACTIVITY.lock().map_err(|_| "Database activity unavailable")? = Some(sender);
+    *ACTIVITY
+        .lock()
+        .map_err(|_| "Database activity unavailable")? = Some(sender);
     Ok(receiver)
 }
 
@@ -390,7 +394,9 @@ impl Args<'_> {
     fn flag(&self, key: &str) -> bool {
         match self.0.get(key) {
             Some(Value::Bool(b)) => *b,
-            Some(Value::String(s)) => matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "yes"),
+            Some(Value::String(s)) => {
+                matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "yes")
+            }
             Some(Value::Number(n)) => n.as_i64() == Some(1),
             _ => false,
         }
@@ -434,13 +440,12 @@ fn visible(cwd: &str) -> Result<Vec<DataSource>, String> {
 fn resolve(cwd: &str, wanted: Option<&str>) -> Result<DataSource, String> {
     let wanted = wanted.ok_or("`source` is required (see db_list_sources)")?;
     let sources = visible(cwd)?;
-    if let Some(found) = sources
-        .iter()
-        .find(|s| s.id == wanted || s.name == wanted)
-    {
+    if let Some(found) = sources.iter().find(|s| s.id == wanted || s.name == wanted) {
         return Ok(found.clone());
     }
-    let mut folded = sources.iter().filter(|s| s.name.eq_ignore_ascii_case(wanted));
+    let mut folded = sources
+        .iter()
+        .filter(|s| s.name.eq_ignore_ascii_case(wanted));
     if let (Some(found), None) = (folded.next(), folded.next()) {
         return Ok(found.clone());
     }
@@ -472,7 +477,10 @@ fn redacted_uri(uri: &str) -> String {
                 Some(at) if rest[..at].find('/').is_none() => &rest[at + 1..],
                 _ => rest,
             };
-            format!("{scheme}://{}", host.split(['?', '#']).next().unwrap_or(host))
+            format!(
+                "{scheme}://{}",
+                host.split(['?', '#']).next().unwrap_or(host)
+            )
         }
         None => uri.to_owned(),
     }
@@ -581,8 +589,12 @@ fn password(source: &DataSource) -> Result<Option<String>, String> {
     if !source.save_password {
         return Ok(None);
     }
-    source::saved_password_checked(&source.id)
-        .map_err(|e| format!("The saved password of \"{}\" could not be read: {e}", source.name))
+    source::saved_password_checked(&source.id).map_err(|e| {
+        format!(
+            "The saved password of \"{}\" could not be read: {e}",
+            source.name
+        )
+    })
 }
 
 /// A connection for `source`, opened (and its tunnel started) when there is
@@ -618,7 +630,7 @@ fn connection(
     // Only a new connection looks at the tunnel: a pooled one proves it up,
     // and asking `lsof` on every call would cost more than the query.
     if let Some(tunnel) = &source.tunnel {
-        let dir = tunnel_dir().ok_or("Monocode's Database view is not set up in this run")?;
+        let dir = tunnel_dir().ok_or("SOCode's Database view is not set up in this run")?;
         db::tunnel::ensure(tunnel, source.port, &dir, TUNNEL_TIMEOUT)
             .map_err(|e| format!("The tunnel of \"{}\" did not open: {e}", source.name))?;
     }
@@ -634,11 +646,7 @@ fn connection(
         })
         .map_err(|_| format!("Connecting to \"{}\" took too long", source.name))?
         .map_err(|e| {
-            let mut text = format!(
-                "Could not connect to \"{}\": {}",
-                source.name,
-                describe(&e)
-            );
+            let mut text = format!("Could not connect to \"{}\": {}", source.name, describe(&e));
             if !typed && e.message.to_lowercase().contains("password") {
                 text.push_str(&format!(
                     "\nNo password is known for \"{}\". The user can save it in the Database \
@@ -1165,7 +1173,10 @@ fn explain_error(error: &DbError, source: &DataSource, tool: &str) -> String {
         let mut text = if source.is_mongo() {
             "The statement would change data, and db_query and db_explain are read-only.".to_owned()
         } else {
-            format!("{}\ndb_query and db_explain are read-only.", describe(error))
+            format!(
+                "{}\ndb_query and db_explain are read-only.",
+                describe(error)
+            )
         };
         if source.mcp == McpAccess::Write {
             text.push_str(" Use db_execute to change data on this source.");
@@ -1208,7 +1219,7 @@ fn forward(
     arguments: Value,
 ) -> Result<String, String> {
     if !configured(environment) {
-        return Err("Databases are only available inside a Monocode session".into());
+        return Err("Databases are only available inside a SOCode session".into());
     }
     let address: SocketAddr = environment[ENV_ENDPOINT]
         .parse()
@@ -1217,7 +1228,7 @@ fn forward(
         .parse()
         .map_err(|_| "Invalid database session")?;
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(5))
-        .map_err(|_| "Monocode is not reachable. Is the app still running?")?;
+        .map_err(|_| "SOCode is not reachable. Is the app still running?")?;
     let wait = client_deadline(&arguments);
     let request = json!({
         "session": session, "token": environment[ENV_TOKEN], "tool": tool, "arguments": arguments,
@@ -1482,9 +1493,14 @@ mod tests {
     fn a_capability_opens_its_own_session_only_and_unknown_tools_never_run() {
         let env = session(61);
         assert!(configured(&env));
-        let listed: Value =
-            serde_json::from_str(forward(&env, "db_list_sources", json!({})).unwrap().lines().last().unwrap())
-                .unwrap();
+        let listed: Value = serde_json::from_str(
+            forward(&env, "db_list_sources", json!({}))
+                .unwrap()
+                .lines()
+                .last()
+                .unwrap(),
+        )
+        .unwrap();
         assert!(listed["sources"].is_array());
         assert_eq!(
             forward(&env, "db_drop_everything", json!({})).unwrap_err(),
@@ -1679,7 +1695,12 @@ mod tests {
             "begin read write",
             "set session characteristics as transaction read write",
         ] {
-            forward(&env, "db_query", json!({"source":"pg","statement":statement})).unwrap();
+            forward(
+                &env,
+                "db_query",
+                json!({"source":"pg","statement":statement}),
+            )
+            .unwrap();
             let error = forward(&env, "db_query", write.clone()).unwrap_err();
             assert!(error.contains("read-only"), "after {statement}: {error}");
         }
@@ -1687,7 +1708,10 @@ mod tests {
         // a read-only session; the rolled-back transaction undoes it.
         for (tool, statement) in [
             ("db_explain", "create table monocode_mcp_probe as select 1"),
-            ("db_query", "explain analyze create table monocode_mcp_probe as select 1"),
+            (
+                "db_query",
+                "explain analyze create table monocode_mcp_probe as select 1",
+            ),
             ("db_query", "set transaction read write"),
         ] {
             let _ = forward(
@@ -1712,12 +1736,7 @@ mod tests {
         )
         .unwrap();
         assert!(text.contains("\"columns\""), "{text}");
-        let listed = forward(
-            &env,
-            "db_list_databases",
-            json!({"source":"pg"}),
-        )
-        .unwrap();
+        let listed = forward(&env, "db_list_databases", json!({"source":"pg"})).unwrap();
         assert!(listed.contains("postgres"), "{listed}");
         let found = forward(
             &env,

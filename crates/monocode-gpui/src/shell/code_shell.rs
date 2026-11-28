@@ -66,9 +66,6 @@ impl Shell {
 
     /// The project as the workspace writes it, however `path` is written.
     fn code_project(&self, path: &str) -> Result<String, String> {
-        if path.starts_with("remote://") {
-            return Err("Terminals are not available on remote projects.".into());
-        }
         let key = path_key(path);
         (self.workspace.projects.iter())
             .find(|project| path_key(project) == key)
@@ -107,10 +104,7 @@ impl Shell {
     }
 
     pub(crate) fn code_snapshot(&self, cx: &App) -> Snapshot {
-        let projects: Vec<String> = (self.workspace.projects.iter())
-            .filter(|project| !project.starts_with("remote://"))
-            .cloned()
-            .collect();
+        let projects: Vec<String> = (self.workspace.projects.iter()).cloned().collect();
         let mut checkouts: Vec<Checkout> = Vec::new();
         let mut add = |project: &str, folder: &str| {
             let known = (checkouts.iter()).any(|known| path_key(&known.folder) == path_key(folder));

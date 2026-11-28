@@ -151,7 +151,7 @@ impl Monos {
                             });
                             this.save(cx);
                             this.group_launch(&mono_id, id, cx);
-                            // Like Tauri, Mono launches stay in the background
+                            // Like the earlier desktop app, Mono launches stay in the background
                             // even if the agent asks to reveal a tab. Only an
                             // explicit split places a new session in the workspace.
                             if placement.is_some() {

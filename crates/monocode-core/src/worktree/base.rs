@@ -111,7 +111,6 @@ pub fn resolve(
     explicit: Option<&str>,
     repo_default: Option<&str>,
 ) -> Result<Resolved, String> {
-    super::ensure_local(cwd)?;
     if let Some(name) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         return qualify(cwd, name).ok_or_else(|| format!("Could not find {name} to start from"));
     }
@@ -233,9 +232,6 @@ mod tests {
         assert_eq!(r.warnings.len(), 1);
         assert!(resolve(&main, Some("nope"), None).is_err());
         assert!(resolve(&main, Some("--output=x"), None).is_err());
-        assert!(resolve(Path::new("remote://env/x"), None, None)
-            .unwrap_err()
-            .contains("remote"));
     }
 
     #[test]

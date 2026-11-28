@@ -127,9 +127,9 @@ MacBook Pro M4 Pro, dahili 120 Hz ProMotion ekran, macOS 26.6.2. Test sayfası: 
 - 120/s wheel,
 - 60 `keyDown`.
 
-Karşılaştırma: Chrome 157 (geçici profil). Monocode CEF 156 kullanıyor.
+Karşılaştırma: Chrome 157 (geçici profil). SOCode CEF 156 kullanıyor.
 
-| Battery Saver kapalı | Monocode | Chrome |
+| Battery Saver kapalı | SOCode | Chrome |
 |---|---|---|
 | Boşta rAF | 120,0 fps, p95 9,7 ms | 120,0 fps, p95 9,7 ms |
 | Scroll gesture | 118,3 / 113,9 fps; ~1000 karenin 14 / 50'si 1,5×'ten uzun | 119,9 / 120,0 fps; 1 / 0 |
@@ -139,13 +139,13 @@ Karşılaştırma: Chrome 157 (geçici profil). Monocode CEF 156 kullanıyor.
 
 Tuş gecikmesi CDP input'uyla ölçüldü; macOS'un gerçek input yolu ölçülmedi.
 
-| Bellek (RSS, MB) | Monocode | Chrome |
+| Bellek (RSS, MB) | SOCode | Chrome |
 |---|---|---|
 | 1 sekme | ana 290 (uygulamanın tamamı); helper 482 (5 süreç) | ana 292; helper 612 (7 süreç) |
 | 5 sekme | ana 305; helper 1077 (9 süreç) | ana 304; helper 1063 (12 süreç) |
 
-**Battery Saver.** Pil %20'nin altındayken Chromium'un Battery Saver'ı **hem Chrome'da hem Monocode'da**
-sayfaları 30 fps'e kilitliyor. Monocode'da bunu kapatacak ayar yok (bkz. açık kararlar).
+**Battery Saver.** Pil %20'nin altındayken Chromium'un Battery Saver'ı **hem Chrome'da hem SOCode'da**
+sayfaları 30 fps'e kilitliyor. SOCode'da bunu kapatacak ayar yok (bkz. açık kararlar).
 
 ## Kapanıştan sonra (2026-11-22, kullanıcının uygulamasında deneme)
 - Erişilemeyen sunucuya `browser_goto` 30 sn'lik zaman aşımına düşüyordu; artık 20 sn'de

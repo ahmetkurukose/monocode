@@ -6,7 +6,7 @@ Browser mode'un tarayıcısı, GR0SST'in Rust + GPUI + CEF tarayıcısından
 ## İlke
 
 - Kullanıcının gördüğü tarayıcı özellikleri SOCode'dan gelir.
-- Monocode'da kalanlar: agent katmanı (MCP araçları, dış CDP uç noktası, Grab,
+- SOCode'da kalanlar: agent katmanı (MCP araçları, dış CDP uç noktası, Grab,
   rozet ve kontrol devri, Send to Chat), proje entegrasyonu (proje profili ve
   geçmişi, dev sunucuları, Projeler bölümü, Dev mode panelleri) ve SOCode'da
   olmayanlar (passkey, Memory/Battery Saver, yerel sertifikalar K62, PDF).
@@ -26,7 +26,7 @@ Kaynak commit: `55c624df` (2026-11-09).
 
 ## Eşleme
 
-| Alan | Bugün (Monocode) | SOCode | Birleşim |
+| Alan | Bugün (SOCode) | SOCode | Birleşim |
 | --- | --- | --- | --- |
 | Sidebar modeli | `modes::BrowseState` (tabs, favorites, pinned ağacı, home, names) | `socode_browser::Browser`: tek Space, `favorites` (profil), `pinned` + `pinned_items` + `folders`, `today`, `archive` | Model `Browser` olur; tek Space kullanılır, Space arayüzü yok. Her model tab'ı bir browser pane'ine bağlanır (`TabId` ↔ pane id). |
 | Tab ↔ sayfa | Pane'ler `workspace.browser_panes` | `TabId`, `url`, `title`, `custom_title`, `pinned_url` | Model tab'ı pane'i belirler; sayfa olayları (`PageChanged`) modele `set_url`/`set_title` olarak döner. Uzlaştırma (`reconcile`) her model değişikliğinden sonra pane açar/kapatır. |
@@ -38,7 +38,7 @@ Kaynak commit: `55c624df` (2026-11-09).
 | Yeniden adlandırma | `names` | `rename_tab` / `reset_tab_name` | SOCode'unki. |
 | Pinned URL | `home` | `pinned_url`, `reset_pinned_tab`, `replace_pinned_url` | SOCode'unki. |
 | Klasörler | `Pinned` ağacı | `create_folder`, `move_item_to_folder`, `move_folder`, `set_folder_collapsed` | SOCode'unki; klasör silmek tab'ları köke taşır. |
-| Projeler bölümü | Proje pane'leri | — | Monocode'da kalır. |
+| Projeler bölümü | Proje pane'leri | — | SOCode'da kalır. |
 | Link yönlendirme | K19 | `routing` | K19 varsayılan kural; SOCode kuralları üstüne. |
 
 ## Veri taşıma

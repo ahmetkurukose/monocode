@@ -191,7 +191,7 @@ fn unavailable_text(error: &keychain::KeyError) -> String {
     match error {
         keychain::KeyError::Lost => "The key of your saved passwords is no longer in the Keychain, so they cannot be opened.".into(),
         keychain::KeyError::Unavailable(why) => format!(
-            "Monocode could not read its key from the Keychain ({why}). If you clicked Deny, try again and allow it."
+            "SOCode could not read its key from the Keychain ({why}). If you clicked Deny, try again and allow it."
         ),
     }
 }

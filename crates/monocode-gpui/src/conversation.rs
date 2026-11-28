@@ -11,11 +11,9 @@ mod edit_last_turn;
 mod follow_up;
 pub(crate) mod git_actions;
 mod history;
-mod mobile;
 mod mono;
 mod notifications;
-mod remote;
-pub(crate) mod remote_plans;
+mod remote_control;
 mod response_menu;
 mod subagent_view;
 pub(crate) use subagent_view::SubagentsChanged;
@@ -43,9 +41,6 @@ pub(crate) use accounts::UsageResumed;
 use gpui::{
     AnyElement, Context, CursorStyle, Entity, EventEmitter, Focusable, MouseButton, Role,
     SharedString, StyleRefinement, Subscription, Window, canvas, div, prelude::*, px,
-};
-pub(crate) use mobile::{
-    Waiting as MobileWaiting, mobile_access_modes, usage_state as mobile_usage_state,
 };
 pub(crate) use mono::QueueChanged as MonoQueueChanged;
 pub(crate) use mono::Submitted as MonoSubmitted;
@@ -146,8 +141,6 @@ pub(crate) struct Conversation {
     btw_home: (AnchorSlot, f32),
     _btw_observer: Option<Subscription>,
     pub(crate) summary: Session,
-    remote_state: remote::State,
-    remote_plans: remote_plans::State,
     store: Database,
     pub(crate) transcript: Entity<TranscriptView>,
     pub(crate) review: Entity<crate::session_review::SessionReview>,
@@ -191,6 +184,7 @@ pub(crate) struct Conversation {
     /// The UI is idle; serialize the next launch behind the worker's last save.
     stopping: bool,
     notification_cancelled: bool,
+    remote_control: remote_control::State,
     /// The store's saved-draft flag, until the conversation loads its own.
     pub(crate) draft_hint: bool,
     /// The provider model for the next turn; `None` uses its configured default.
@@ -276,9 +270,7 @@ impl Drop for Conversation {
         if let Some(cancel) = self.worktree_name_cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        if !self.summary.cwd.starts_with("remote://") {
-            self.cancel.store(true, Ordering::Relaxed);
-        }
+        self.cancel.store(true, Ordering::Relaxed);
         self.cancel_title_generation();
     }
 }
@@ -661,6 +653,7 @@ impl Conversation {
             busy: false,
             stopping: false,
             notification_cancelled: false,
+            remote_control: Default::default(),
             draft_hint: false,
             model: std::env::var(format!(
                 "MONOCODE_{}_MODEL",
@@ -729,8 +722,6 @@ impl Conversation {
             response_menu: None,
             response_request: None,
             summary,
-            remote_state: remote::State::default(),
-            remote_plans: remote_plans::State::default(),
         }
     }
     pub(crate) fn reveal_search(&mut self, row: usize, query: String, cx: &mut Context<Self>) {
@@ -749,10 +740,6 @@ impl Conversation {
         Arc::new(move |before, all| locked(&store)?.load_before(id, before, all))
     }
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
-        if self.is_remote() {
-            self.load_remote(cx);
-            return;
-        }
         if self.history_unloaded {
             self.reload_history(cx);
             return;
@@ -918,9 +905,6 @@ impl Conversation {
     /// `invert` sends a mid-turn message the opposite way from the follow-up
     /// preference: queued when it steers, steering when it queues.
     fn send_follow_up(&mut self, invert: bool, cx: &mut Context<Self>) {
-        if self.is_remote() && self.remote_send_guard(cx) {
-            return;
-        }
         if self.needs_history_restore() {
             self.defer_history_action(move |this, cx| this.send_follow_up(invert, cx), cx);
             return;
@@ -1052,7 +1036,6 @@ impl Conversation {
     ) -> Option<(&'static str, &'static str)> {
         // Stop and provider switches send the message as the next turn.
         if self.settings.mono.is_some()
-            || self.is_remote()
             || self.stopping
             || self.settings.pending_provider_switch.is_some()
             || !self.sends_as_follow_up()
@@ -1109,7 +1092,14 @@ impl Conversation {
             self.account_unavailable(cx);
             return;
         }
-        self.settings.usage_limit = None;
+        // A turn over Remote Control takes nothing from the composer; one
+        // that only sets the process up also shows nothing.
+        let remote_turn = self.settings.remote_turn;
+        let from_composer = remote_turn == monocode_core::agent::RemoteTurn::None;
+        let silent = remote_turn == monocode_core::agent::RemoteTurn::Sync;
+        if !silent {
+            self.settings.usage_limit = None;
+        }
         self.attach_account(cx);
         let worktree_message = if prompt.trim().is_empty() {
             self.settings
@@ -1123,7 +1113,7 @@ impl Conversation {
         } else {
             prompt.clone()
         };
-        if !self.is_remote() {
+        if !silent {
             if !self.summary.has_messages {
                 self.generate_worktree_branch(&worktree_message, cx);
             }
@@ -1134,8 +1124,8 @@ impl Conversation {
         self.transcript
             .update(cx, |v, _| v.identity(&self.summary.provider, &model_label));
         self.begin_turn(cx);
-        self.last_launch =
-            (!prompt.trim().is_empty()).then(|| (prompt.clone(), std::time::Instant::now()));
+        self.last_launch = (from_composer && !prompt.trim().is_empty())
+            .then(|| (prompt.clone(), std::time::Instant::now()));
         let generation = self.submission_generation;
         let source_provider = self.summary.provider.clone();
         let source_account = self.settings.account.id.clone();
@@ -1156,6 +1146,9 @@ impl Conversation {
             || self.settings.orchestrator
             || self.settings.access == AccessMode::ReadOnly;
         let mut settings = self.settings.clone();
+        if !from_composer {
+            settings.attachments.clear();
+        }
         if let Some(model) = self.model_info() {
             for control in &model.controls {
                 settings
@@ -1174,7 +1167,7 @@ impl Conversation {
             started_at: Some(monocode_core::time::now_ms()),
             ..Default::default()
         });
-        if !self.is_remote() && settings.prepared_prompt.is_none() {
+        if from_composer && settings.prepared_prompt.is_none() {
             let prepared = self.completion.read(cx).prepare_prompt(&prompt);
             if prepared != prompt {
                 settings.prepared_prompt = Some(prepared);
@@ -1188,22 +1181,10 @@ impl Conversation {
             .is_some_and(|p| p.claude_chrome);
         settings.model = self.model.clone();
         settings.environment.extend(self.transport_environment(cx));
-        if settings.remote_action.as_ref().is_none_or(|action| {
-            (action["type"] == "send"
-                && action["draftBlockId"].is_null()
-                && action["planBlockId"].is_null())
-                || action["type"] == "draft"
-        }) {
+        if from_composer {
             settings
                 .attachments
                 .extend(std::mem::take(&mut self.attachments));
-        }
-        if settings
-            .remote_action
-            .as_ref()
-            .is_some_and(|action| action["planBlockId"].is_string())
-        {
-            settings.attachments.clear();
         }
         self.preparing_worktree = settings.new_worktree && settings.worktree_cwd.is_none();
         if self.preparing_worktree {
@@ -1212,16 +1193,11 @@ impl Conversation {
             settings.worktree_base = settings.worktree_base.or(self.branch.clone());
             self.status = "Creating worktree…".into();
         }
-        if settings.mono.is_none()
-            && settings
-                .remote_action
-                .as_ref()
-                .is_none_or(|action| action["type"] == "send")
-        {
+        if settings.mono.is_none() && !silent {
             self.transcript
                 .update(cx, |view, cx| view.submit_prompt(&prompt, &settings, cx));
         }
-        if settings.orchestrator {
+        if settings.orchestrator && from_composer {
             settings.plan = true;
             settings.operator = false;
             self.settings.orchestrator = false;
@@ -1239,19 +1215,9 @@ impl Conversation {
             .as_ref()
             .and_then(|turn| turn.model_id.clone())
             .or_else(|| settings.model.clone());
-        let remote_client = self
-            .is_remote()
-            .then(|| self.remote_state.client.clone())
-            .flatten();
         cx.background_executor()
             .spawn(async move {
-                if let Some(client) = remote_client {
-                    crate::runtime::remote::run_with_client(
-                        client, summary, prompt, settings, control_rx, store, cancel, tx,
-                    );
-                } else {
-                    run_turn(summary, prompt, settings, control_rx, store, cancel, tx);
-                }
+                run_turn(summary, prompt, settings, control_rx, store, cancel, tx);
             })
             .detach();
         cx.spawn(async move |this, cx| {
@@ -1503,24 +1469,15 @@ impl Conversation {
                             this.status = "Waiting for your answer".into();
                         }
                         if finished {
-                            if this.is_remote() {
-                                this.settings.remote_action = None;
-                                this.remote_state.refreshing = false;
-                            }
                             this.summary.updated_at = monocode_core::time::now_ms();
                             this.busy = false;
                             this.stopping = false;
                             this.clear_background();
-                            if this.is_remote() {
-                                this.refresh_remote_snapshot(cx);
-                            }
                             this.preparing_worktree = false;
                             if !stopping && let Some(limit) = update.usage_limit {
                                 this.settings.usage_limit = Some(limit);
                             }
-                            if !this.is_remote() {
-                                this.detect_usage_limit(cx);
-                            }
+                            this.detect_usage_limit(cx);
                             this.review
                                 .update(cx, |review, cx| review.set_busy(false, cx));
                             this.follow_ups.ready = false;
@@ -1576,6 +1533,11 @@ impl Conversation {
                             cx.emit(SessionChanged);
                         }
                         this.pump_follow_ups(cx);
+                        if finished {
+                            // A turn that replaced the process, or ran while
+                            // Remote Control was switched, leaves it to ask.
+                            this.remote_control_ensure(cx);
+                        }
                         cx.notify();
                     })
                     .is_err()
@@ -1685,9 +1647,6 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         match request {
-            ResponseRequest::RemotePlan { id, text, build } => {
-                self.remote_plan_request(id, text, *build, cx)
-            }
             ResponseRequest::QuoteSelection { text } => self.mono_quote(text, window, cx),
             ResponseRequest::EditLastTurn { turn } => self.begin_edit_last_turn(*turn, window, cx),
             ResponseRequest::Draft { send } => self.draft_action(*send, cx),
@@ -1828,7 +1787,7 @@ impl Conversation {
     /// The review card follows the checkout and rereads its recorded turn.
     pub(crate) fn sync_review(&mut self, cx: &mut Context<Self>) {
         self.sync_tool_paths(cx);
-        if self.settings.mono.is_some() || self.is_remote() {
+        if self.settings.mono.is_some() {
             return;
         }
         self.collect_session_edits(cx);
@@ -1898,8 +1857,7 @@ impl Conversation {
         let store = self.store.clone();
         // Named before it is made, so the folder carries the same name as the branch;
         // a slow or unavailable model falls back to the prompt's first words.
-        let text = (!self.is_remote() && !prompt.trim().is_empty())
-            .then(|| self.background_text_model(cx));
+        let text = (!prompt.trim().is_empty()).then(|| self.background_text_model(cx));
         let work = cx.background_executor().spawn(async move {
             let name = text.and_then(|text| {
                 if cfg!(test) {
@@ -2066,32 +2024,15 @@ impl Conversation {
         self.catalog_epoch += 1;
         let epoch = self.catalog_epoch;
         let account = self.settings.account.clone();
-        let work = cx.background_executor().spawn({
-            let remote_project = self.is_remote().then(|| self.summary.cwd.clone());
-            async move {
-                if let Some(project) = remote_project {
-                    monocode_core::catalog::remote_models(&project, kind.id())
-                } else {
-                    catalog::models_for(kind, &account)
-                }
-            }
-        });
+        let work = cx
+            .background_executor()
+            .spawn(async move { catalog::models_for(kind, &account) });
         cx.spawn(async move |this, cx| {
             if let Ok(models) = work.await {
                 let _ = this.update(cx, |this, cx| {
                     if Kind::from_id(&this.summary.provider) == kind && this.catalog_epoch == epoch
                     {
                         this.catalog = models;
-                        if this.is_remote() && this.model.is_none() {
-                            this.model = this
-                                .catalog
-                                .iter()
-                                .find(|m| m.default)
-                                .or_else(|| this.catalog.first())
-                                .map(|m| m.id.clone());
-                            this.settings.model = this.model.clone();
-                            this.save_settings(cx);
-                        }
                         cx.emit(SessionChanged);
                         cx.notify();
                     }
@@ -2132,11 +2073,10 @@ impl Conversation {
         let store = self.store.clone();
         let id = self.summary.id;
         let provider = self.summary.provider.clone();
-        let remote = self.is_remote();
         let title = (!self.summary.has_messages).then(|| self.summary.title.clone());
         cx.background_executor()
             .spawn(async move {
-                let saved = locked(&store).and_then(|s| {
+                let _ = locked(&store).and_then(|s| {
                     s.configure_agent(id, &provider, &settings)?;
                     if let Some(title) = title
                         && s.agent_settings(id)?
@@ -2146,9 +2086,6 @@ impl Conversation {
                     }
                     Ok(())
                 });
-                if saved.is_ok() && remote {
-                    let _ = crate::runtime::remote::configure_saved(store, id);
-                }
             })
             .detach();
     }
@@ -2202,9 +2139,7 @@ impl Conversation {
             self.settings.model_settings.remove("serviceTier");
         } else if let Some(setting) = id.strip_prefix("model-setting:") {
             if let Ok((key, value)) = serde_json::from_str::<(String, String)>(setting) {
-                if is_effort_key(&key)
-                    && (!self.is_remote() || matches!(key.as_str(), "effort" | "reasoningEffort"))
-                {
+                if is_effort_key(&key) && (!matches!(key.as_str(), "effort" | "reasoningEffort")) {
                     self.set_effort_choice(&value, cx);
                 }
                 self.settings.model_settings.insert(key, value);
@@ -2706,12 +2641,10 @@ impl Conversation {
                             .icon_color(tint(YELLOW_300, 0.8))
                             .description("Review a plan before building"),
                         MenuAction::new("operator", "Operator")
-                            .disabled(self.is_remote())
                             .icon("cursor-magic")
                             .icon_color(tint(SKY_300, 0.8))
-                            .description("Give this thread access to MonoCode"),
+                            .description("Give this thread access to SOCode"),
                         MenuAction::new("orchestrator", "Orchestrator")
-                            .disabled(self.is_remote())
                             .icon("share")
                             .icon_color(tint(FUCHSIA_300, 0.65))
                             .badge("v1")
@@ -3044,11 +2977,12 @@ impl Conversation {
             .children(menu)
             .children(self.model_list_popover(cx))
             .children(self.orchestration_card(cx))
-            .children(if self.is_remote() { None } else { self.usage_notice(false, cx) })
+            .children(self.usage_notice(false, cx))
             .child(self.changes_shelf(window, cx))
             .child(self.background_shelf(window, cx))
             .child(self.message_queue(window, cx))
-            .children(if self.is_remote() { None } else { self.auth_notice(cx) })
+            .children(self.auth_notice(cx))
+            .children(self.remote_control_notice(cx))
             .children(self.worktree_notice_card(cx))
             .when(self.settings.worktree_removed,|d|d.child(div().mb_2().p_3().rounded_lg().border_1().border_color(content(0.1)).flex().items_center().gap_3().text_size(px(12.)).child(div().flex_1().child("Worktree deleted. Select a branch or worktree to continue this conversation.")).child(tool_pill("reattach-worktree","Select worktree").child("Select worktree").on_click(cx.listener(|this,_,window,cx|this.open_git(GitMode::Worktree,window,cx))))))
             .when_some(self.settings.handoff.clone(), |d, handoff| {
@@ -3271,7 +3205,6 @@ impl Conversation {
             .children(runner.map(|runner| {
                 runner.cached(crate::composer_runner::Runner::placement())
             }))
-            .children(self.remote_notice(cx))
             .child(self.workspace_bar(cx))
             .into_any_element()
     }
@@ -4066,10 +3999,6 @@ impl Render for Conversation {
             .relative()
             .capture_action(
                 cx.listener(|this, _: &crate::shell::DismissMenu, window, cx| {
-                    if this.close_remote_plan(cx) {
-                        cx.stop_propagation();
-                        return;
-                    }
                     // BtwSheet: Esc anywhere in this pane folds an open sheet away.
                     if let Some(btw) = this.btw.clone()
                         && btw.update(cx, |btw, cx| btw.dismiss(window, cx))
@@ -4170,7 +4099,6 @@ impl Render for Conversation {
                     ),
             )
             .when_some(self.btw.as_ref(), |d, sheet| d.child(sheet.clone()))
-            .children(self.remote_plan_reader(cx))
             .into_any()
     }
 }

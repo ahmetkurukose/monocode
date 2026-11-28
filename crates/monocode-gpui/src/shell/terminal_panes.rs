@@ -221,11 +221,8 @@ impl Shell {
             .or_else(|| self.project_session_for_terminal())
         else {
             // The empty workspace has no chat to lend a scope: make one.
-            if self.empty_workspace_showing(cx) && !self.workspace.project.starts_with("remote://")
-            {
-                self.with_pane_owner("a terminal", cx, |this, window, cx| {
-                    this.new_title_terminal(window, cx)
-                });
+            if self.empty_workspace_showing(cx) {
+                self.with_pane_owner(cx, |this, window, cx| this.new_title_terminal(window, cx));
             } else {
                 self.new_terminal(window, cx);
             }

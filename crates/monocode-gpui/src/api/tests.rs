@@ -1548,7 +1548,7 @@ fn the_tree_is_built_once_until_the_collection_changes(cx: &mut TestAppContext) 
         .unwrap();
 }
 
-// ---- from the rest of Monocode ----
+// ---- from the rest of SOCode ----
 
 #[gpui::test]
 fn a_curl_command_from_a_reply_becomes_an_open_request(cx: &mut TestAppContext) {

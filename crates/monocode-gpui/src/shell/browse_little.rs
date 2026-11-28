@@ -1,5 +1,5 @@
 //! The Little window (docs/native/modes.md §Little window), SOCode's quick
-//! lookup window: a link another app hands to Monocode, or one a routing
+//! lookup window: a link another app hands to SOCode, or one a routing
 //! rule sends there, opens in a small window of its own without the
 //! sidebar. Its compact header shows the site with Copy URL, the page's
 //! history buttons and **Open in Browser** (⌘O), which moves the page,

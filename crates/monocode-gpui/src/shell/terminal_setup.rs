@@ -50,9 +50,6 @@ impl Shell {
 
     /// What a terminal opened in `folder` of `project` is started with.
     pub(super) fn terminal_launch(&self, project: &str, folder: &str) -> Launch {
-        if project.starts_with("remote://") {
-            return Launch::default();
-        }
         self.project_terminal_setup(project)
             .map(|setup| setup.launch(std::path::Path::new(folder), std::path::Path::new(project)))
             .unwrap_or_default()

@@ -1,5 +1,5 @@
 //! Opening a project folder in an installed code editor, ported from
-//! src-tauri/src/external_editor.rs.
+//! As in the earlier desktop app.
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 

@@ -17,6 +17,12 @@ impl Conversation {
                 .update(cx, |completion, cx| completion.open_mcp(cx));
             return true;
         }
+        if text.eq_ignore_ascii_case("/rc") || text.eq_ignore_ascii_case("/remote-control") {
+            if !self.input.read(cx).is_composing() {
+                self.remote_control_command(cx);
+            }
+            return true;
+        }
         if self.git_action_command(&text, cx) {
             return true;
         }
@@ -49,7 +55,6 @@ impl Conversation {
             || self.attaching
             || self.account_switching
             || self.preparing_worktree
-            || self.is_remote()
             || self.settings.mono.is_some()
             || self.settings.worktree_removed
         {

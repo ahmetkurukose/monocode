@@ -12,6 +12,7 @@ mod arcade;
 mod assets;
 mod automations;
 mod branch_popup;
+mod browse_command;
 mod browser;
 mod change_tree;
 mod changes;
@@ -67,9 +68,7 @@ mod markdown_model;
 mod memory_log;
 #[cfg(all(test, target_os = "macos"))]
 mod metal_tests;
-mod mobile;
 mod modal;
-mod browse_command;
 mod modes;
 mod monos;
 mod notes;
@@ -143,11 +142,13 @@ use std::{
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+/// The app's version, as shown in About and Settings.
+pub(crate) fn version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 actions!(application, [Quit]);
 fn quit(cx: &mut App) {
-    if notifications::updater::defer_quit(cx) {
-        return;
-    }
     hide_while_shutting_down(cx);
     let shutdown = cx
         .background_executor()
@@ -230,7 +231,7 @@ fn plist_data_mode(plist: &str) -> Option<bool> {
     }
 }
 fn main() {
-    // A MonoCode started from another one's agent or terminal inherits that
+    // A SOCode started from another one's agent or terminal inherits that
     // app's marker. Anything this app starts without `process::isolate`
     // (terminals, runs, a CLI typed by hand) would otherwise carry it and
     // look like the other app's orphan to the launch reaper once that app
@@ -240,15 +241,12 @@ fn main() {
     // Before any thread: Chromium's start would set it later, and could
     // hang against a fork in another thread then.
     monocode_cef::runtime::prepare_process();
-    if let Some(code) = monocode_core::remote::ssh_askpass::maybe_run() {
-        std::process::exit(code);
-    }
     let cli_args: Vec<_> = std::env::args().skip(1).collect();
     if cli_args
         .first()
         .is_some_and(|arg| arg == "--version" || arg == "-V")
     {
-        println!("Monocode Native {}", notifications::updater::version());
+        println!("SOCode {}", version());
         return;
     }
     if cli_args.first().is_some_and(|a| a == "visual-mcp") {
@@ -344,7 +342,7 @@ fn main() {
             }
             "--help" | "-h" => {
                 println!(
-                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed MonoCode database.\n--dev-data opens an isolated development database using Monocode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
+                    "monocode-gpui [--cwd PATH] [--dev-data | --monocode-data | --monocode-db PATH]\nDevelopment builds use a separate database; release builds use the installed SOCode database.\n--dev-data opens an isolated development database using SOCode's existing schema.\n--monocode-data opens the existing desktop monocode.db directly.\n--monocode-db PATH opens a specific desktop database.\n--fixture, --chat-fixture and --visual-fixture add local samples to isolated development data only.\nvisual docs prints the native visual SDK reference.\nvisual check/show --input FILE validates or publishes native session visuals.\nvisual-mcp runs the session visual tool server over standard input/output.\n--check-data validates and lists the selected store read-only, then exits."
                 );
                 return;
             }
@@ -355,9 +353,7 @@ fn main() {
         }
     }
     if use_monocode && (fixture || chat_fixture || visual_fixture) {
-        eprintln!(
-            "Fixtures require --dev-data; they cannot be written into your Monocode database."
-        );
+        eprintln!("Fixtures require --dev-data; they cannot be written into your SOCode database.");
         std::process::exit(2);
     }
     let cwd = cwd
@@ -398,7 +394,7 @@ fn main() {
     if check_data {
         match db.sessions() {
             Ok(sessions) => eprintln!(
-                "Database: {}\n{} saved sessions; existing Monocode schema; no import or migration.",
+                "Database: {}\n{} saved sessions; existing SOCode schema; no import or migration.",
                 database.display(),
                 sessions.len()
             ),
@@ -513,139 +509,130 @@ fn main() {
     let platform = gpui_platform::current_platform(false);
     let title_raster = particle_text::GlyphRaster(platform.text_system());
     let app = gpui::Application::with_platform(platform).with_assets(assets::Assets);
-    // Web links other apps hand to Monocode, as their browser (link routing,
+    // Web links other apps hand to SOCode, as their browser (link routing,
     // docs/native/modes.md): they may come before the first window.
     let (opened_urls, urls) = async_channel::unbounded::<Vec<String>>();
     app.on_open_urls(move |list| {
         let _ = opened_urls.try_send(list);
     });
     app.run(move |cx: &mut App| {
-            cx.spawn(async move |cx| {
-                while let Ok(list) = urls.recv().await {
-                    let _ = cx.update(|cx| shell::browser_links::open_external(list, cx));
+        cx.spawn(async move |cx| {
+            while let Ok(list) = urls.recv().await {
+                let _ = cx.update(|cx| shell::browser_links::open_external(list, cx));
+            }
+        })
+        .detach();
+        #[cfg(debug_assertions)]
+        dev_reload::install(cx);
+        cx.set_global(title_raster);
+        image_memory::init(cx);
+        #[cfg(target_os = "macos")]
+        memory_log::start(cx);
+        frame_log::start(cx);
+        gpu_trim::start(cx);
+        #[cfg(target_os = "macos")]
+        hang_watchdog::start(database.with_file_name("gpui-hangs"), cx);
+        input::bind(cx);
+        image_lightbox::bind(cx);
+        composer_completion::bind(cx);
+        file_editor::bind(cx);
+        popover::bind(cx);
+        cx.set_prompt_builder(modal::prompt_builder);
+        explorer::bind(cx);
+        history::bind(cx);
+        diff_view::bind(cx);
+        fonts::init(cx);
+        terminal::bind(cx);
+        code_shell::register(cx);
+        let modifier = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        cx.bind_keys([KeyBinding::new(&format!("{modifier}-q"), Quit, None)]);
+        shell::bind_keys(cx);
+        app_menu::bind(cx);
+        usage_footer::bind(cx);
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                quit(cx)
+            }
+        })
+        .detach();
+        let bounds = workspace.window.bounds(cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(bounds),
+                window_min_size: Some(size(px(820.), px(520.))),
+                window_decorations: workspace
+                    .preferences
+                    .wayland_decorations(cx.compositor_name()),
+                // Linux desktops match this to the .desktop file's
+                // StartupWMClass to show the app icon.
+                app_id: Some("dev.usemono.gpui".into()),
+                window_background: theme::window_backdrop(true),
+                // GPUI owns the custom chrome. AppKit must not reinterpret
+                // its controls as native titlebar double-click/drag gestures.
+                app_owns_titlebar_drag: cfg!(target_os = "macos"),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("SOCode".into()),
+                    // Windows also drops its caption: the app's drag areas
+                    // hit-test as the caption and the frame still resizes.
+                    appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
+                    traffic_light_position: if cfg!(target_os = "macos") {
+                        // Original macOS chrome: 12 pt left inset, with
+                        // 14 pt native buttons centered in the 40 pt bar.
+                        Some(point(px(12.), px((theme::TITLE_BAR_HEIGHT - 14.) / 2.)))
+                    } else {
+                        None
+                    },
+                }),
+                ..Default::default()
+            },
+            |window, cx| {
+                // Install the menu one frame later, after the first frame presents.
+                window.on_next_frame(|window, _| {
+                    window.on_next_frame(|_, cx| app_menu::ready(cx));
+                });
+                // Off the launch path: it lists every conversation folder.
+                let cleanup = db.clone();
+                window.on_next_frame(move |_, cx| {
+                    cx.background_executor()
+                        .spawn(async move {
+                            let result = cleanup
+                                .lock()
+                                .map_err(|error| error.to_string())
+                                .and_then(|store| store.sweep_thread_dirs());
+                            if let Err(error) = result {
+                                eprintln!("Cannot clean up deleted conversations' files: {error}");
+                            }
+                        })
+                        .detach();
+                });
+                let shell = cx.new(|cx| {
+                    shell::Shell::new_with_metadata(db, sessions, cwd, saved, sidebar_metadata, cx)
+                });
+                code_agent::install(&shell, cx);
+                shell::browser_agent::start(cx);
+                shell.update(cx, |shell, cx| shell.focus_active(window, cx));
+                #[cfg(target_os = "macos")]
+                {
+                    traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT);
+                    // AppKit rebuilds the buttons on some titlebar changes.
+                    shell.update(cx, |_, cx| {
+                        cx.observe_window_activation(window, |_, window, _| {
+                            traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT)
+                        })
+                        .detach();
+                    });
                 }
-            })
-            .detach();
-            #[cfg(debug_assertions)]
-            dev_reload::install(cx);
-            cx.set_global(title_raster);
-            image_memory::init(cx);
-            #[cfg(target_os = "macos")]
-            memory_log::start(cx);
-            frame_log::start(cx);
-            gpu_trim::start(cx);
-            #[cfg(target_os = "macos")]
-            hang_watchdog::start(database.with_file_name("gpui-hangs"), cx);
-            input::bind(cx);
-            image_lightbox::bind(cx);
-            composer_completion::bind(cx);
-            file_editor::bind(cx);
-            popover::bind(cx);
-            cx.set_prompt_builder(modal::prompt_builder);
-            explorer::bind(cx);
-            history::bind(cx);
-            diff_view::bind(cx);
-            fonts::init(cx);
-            terminal::bind(cx);
-            code_shell::register(cx);
-            let modifier = if cfg!(target_os = "macos") {
-                "cmd"
-            } else {
-                "ctrl"
-            };
-            cx.bind_keys([KeyBinding::new(&format!("{modifier}-q"), Quit, None)]);
-            shell::bind_keys(cx);
-            app_menu::bind(cx);
-            usage_footer::bind(cx);
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    quit(cx)
-                }
-            })
-            .detach();
-            let bounds = workspace.window.bounds(cx);
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(bounds),
-                    window_min_size: Some(size(px(820.), px(520.))),
-                    window_decorations: workspace
-                        .preferences
-                        .wayland_decorations(cx.compositor_name()),
-                    // Linux desktops match this to the .desktop file's
-                    // StartupWMClass to show the app icon.
-                    app_id: Some("dev.usemono.gpui".into()),
-                    window_background: theme::window_backdrop(true),
-                    // GPUI owns the custom chrome. AppKit must not reinterpret
-                    // its controls as native titlebar double-click/drag gestures.
-                    app_owns_titlebar_drag: cfg!(target_os = "macos"),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some("Monocode Native".into()),
-                        // Windows also drops its caption: the app's drag areas
-                        // hit-test as the caption and the frame still resizes.
-                        appears_transparent: cfg!(any(target_os = "macos", target_os = "windows")),
-                        traffic_light_position: if cfg!(target_os = "macos") {
-                            // Original macOS chrome: 12 pt left inset, with
-                            // 14 pt native buttons centered in the 40 pt bar.
-                            Some(point(px(12.), px((theme::TITLE_BAR_HEIGHT - 14.) / 2.)))
-                        } else {
-                            None
-                        },
-                    }),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    // Install the menu one frame later, after the first frame presents.
-                    window.on_next_frame(|window, _| {
-                        window.on_next_frame(|_, cx| app_menu::ready(cx));
-                    });
-                    // Off the launch path: it lists every conversation folder.
-                    let cleanup = db.clone();
-                    window.on_next_frame(move |_, cx| {
-                        cx.background_executor()
-                            .spawn(async move {
-                                let result = cleanup
-                                    .lock()
-                                    .map_err(|error| error.to_string())
-                                    .and_then(|store| store.sweep_thread_dirs());
-                                if let Err(error) = result {
-                                    eprintln!(
-                                        "Cannot clean up deleted conversations' files: {error}"
-                                    );
-                                }
-                            })
-                            .detach();
-                    });
-                    let shell = cx.new(|cx| {
-                        shell::Shell::new_with_metadata(
-                            db,
-                            sessions,
-                            cwd,
-                            saved,
-                            sidebar_metadata,
-                            cx,
-                        )
-                    });
-                    code_agent::install(&shell, cx);
-                    shell::browser_agent::start(cx);
-                    shell.update(cx, |shell, cx| shell.focus_active(window, cx));
-                    #[cfg(target_os = "macos")]
-                    {
-                        traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT);
-                        // AppKit rebuilds the buttons on some titlebar changes.
-                        shell.update(cx, |_, cx| {
-                            cx.observe_window_activation(window, |_, window, _| {
-                                traffic_lights::pin(window, theme::TITLE_BAR_HEIGHT)
-                            })
-                            .detach();
-                        });
-                    }
-                    window.activate_window();
-                    shell
-                },
-            )
-            .expect("open GPUI window");
-            cx.activate(true);
-        });
+                window.activate_window();
+                shell
+            },
+        )
+        .expect("open GPUI window");
+        cx.activate(true);
+    });
 }
 
 #[cfg(test)]

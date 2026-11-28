@@ -237,8 +237,6 @@ pub(crate) struct Workspace {
     pub classic_sidebar_tabs: HashMap<String, String>,
     pub classic_sidebar_tab_order: Vec<String>,
     pub new_layout_prompt_dismissed: bool,
-    /// The rail stops asking for a GitHub star once dismissed.
-    pub github_star_prompt_dismissed: bool,
     pub preferences: crate::settings::Preferences,
     pub session_filters: monocode_core::session_filters::Filters,
     pub project_appearance: HashMap<String, monocode_core::project_appearance::ProjectAppearance>,
@@ -591,7 +589,6 @@ impl Default for Workspace {
             classic_sidebar_tabs: HashMap::new(),
             classic_sidebar_tab_order: Vec::new(),
             new_layout_prompt_dismissed: false,
-            github_star_prompt_dismissed: false,
             preferences: crate::settings::Preferences::default(),
             session_filters: Default::default(),
             project_appearance: Default::default(),
@@ -946,11 +943,24 @@ impl Workspace {
         }
         state.add_project(&state.project.clone());
         state.preferences.migrate();
-        // Only listed local projects can sleep; anything else would hide work.
+        // Folders on other machines, which an earlier build could open, are
+        // left out: nothing here can reach them.
+        state
+            .projects
+            .retain(|project| !project.starts_with("remote://"));
+        if state.project.starts_with("remote://") {
+            state.project = state
+                .projects
+                .first()
+                .cloned()
+                .unwrap_or_else(|| cwd.to_owned());
+            state.add_project(&state.project.clone());
+        }
+        // Only listed projects can sleep; anything else would hide work.
         let projects: HashSet<String> = state.projects.iter().cloned().collect();
         state
             .slept_projects
-            .retain(|project, _| projects.contains(project) && !project.starts_with("remote://"));
+            .retain(|project, _| projects.contains(project));
         state.project_terminal_setups.retain(|project, setup| {
             *setup = std::mem::take(setup).normalized();
             !project.trim().is_empty() && !setup.is_empty()
@@ -2906,7 +2916,7 @@ mod tests {
 
     #[test]
     fn a_page_saved_by_the_webkit_browser_reopens_in_chromium() {
-        // Workspaces saved while Monocode had its WebKit browser keep pages in
+        // Workspaces saved while SOCode had its WebKit browser keep pages in
         // `browser_panes`, with settings Chromium pages do not have, and start
         // pages in `project_browser_urls`. The page keeps its place, address
         // and title; the rest is dropped.

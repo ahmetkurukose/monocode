@@ -12,7 +12,7 @@ impl Protocol {
     ) -> Result<(), String> {
         let confirmation = mcp_confirmation(&request);
         let Some((title, content)) = confirmation else {
-            events.push(Event::Status("This MCP server requested a form or browser sign-in that MonoCode does not support yet. Complete it in the server's own interface.".into()));
+            events.push(Event::Status("This MCP server requested a form or browser sign-in that SOCode does not support yet. Complete it in the server's own interface.".into()));
             return write_json(
                 stdin,
                 json!({"id":wire,"result":{"action":"cancel","content":null,"_meta":null}}),
@@ -39,6 +39,11 @@ impl Protocol {
 
     pub(super) fn claude_prompt(&mut self, stdin: &mut impl Write) -> Result<(), String> {
         if self.claude_prompt_sent {
+            return Ok(());
+        }
+        if self.remote_skips_prompt() {
+            self.claude_prompt_sent = true;
+            self.follow_up_ready = true;
             return Ok(());
         }
         let prompt = if self.request.settings.effort.as_deref() == Some("ultrathink") {
@@ -76,6 +81,7 @@ impl Protocol {
             if !self.claude_prompt_sent && started.elapsed() >= Duration::from_secs(8) {
                 self.claude_prompt(stdin)?;
             }
+            events.extend(self.remote_sync(stdin)?);
             self.sync_background(&mut events);
             if self.claude_result_seen
                 && self.activities.claude_background.is_empty()

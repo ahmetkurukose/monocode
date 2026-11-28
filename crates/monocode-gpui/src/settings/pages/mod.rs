@@ -4,7 +4,6 @@ mod archive;
 mod browser;
 mod browser_import;
 mod chat;
-mod connections;
 mod extensions;
 mod general;
 mod inbox;
@@ -12,7 +11,6 @@ mod integrations;
 mod keybindings;
 mod link_routing;
 mod mcp;
-mod mobile;
 mod monos;
 mod passwords;
 mod providers;
@@ -24,12 +22,10 @@ mod worktrees;
 pub(super) use appearance::parse_hex;
 pub(crate) use appearance::{ACCENTS, swatch};
 pub(crate) use browser_import::ImportPanel;
-pub(super) use connections::ConnectionsState;
 pub(super) use extensions::ExtensionsState;
 pub(super) use integrations::IntegrationsState;
-pub(super) use link_routing::LinkDraft;
 pub(crate) use keybindings::{command_shortcut, shortcut_label};
-pub(super) use mobile::MobileState;
+pub(super) use link_routing::LinkDraft;
 pub(super) use passwords::PasswordsState;
 
 use super::{Section, SettingsView};
@@ -39,13 +35,6 @@ impl SettingsView {
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         match self.section {
             Section::General => self.general_page(cx),
-            Section::Connections => {
-                // As on the earlier desktop and in the phone app's copy:
-                // Settings → Connections holds both machines and phones.
-                let mut page = self.connections_page(cx);
-                page.extend(self.mobile_page(cx));
-                page
-            }
             Section::Integrations => self.integrations_page(cx),
             Section::Appearance => self.appearance_page(window, cx),
             Section::Terminal => self.terminal_page(cx),

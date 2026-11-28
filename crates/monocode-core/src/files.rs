@@ -1,4 +1,4 @@
-//! Explorer filesystem operations, ported from src-tauri/src/fs.rs, plus the
+//! Explorer filesystem operations, ported from the earlier desktop app, plus the
 //! pure name and path helpers from the files feature model.
 pub mod document;
 mod index;
@@ -10,8 +10,6 @@ pub use index::{
 pub(crate) use index::{git_output_capped, is_indexable_root};
 mod name;
 mod paths;
-pub mod remote;
-pub use remote::run_remote_command;
 
 use std::collections::HashSet;
 use std::io::{ErrorKind, Write};
@@ -41,9 +39,6 @@ pub struct DirEntry {
 
 /// Immediate children of `path` (project tree). Folders first, then natural name order.
 pub fn list_dir(path: &Path) -> Result<Vec<DirEntry>, String> {
-    if remote::is_remote(path) {
-        return remote::command("list_dir", serde_json::json!({"path":path}));
-    }
     let dir = expand_home(path);
     let reader = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
 
@@ -282,12 +277,6 @@ fn missing(path: &Path) -> String {
 /// Create a file or folder under `parent`. `name` may contain `/` or `\` to
 /// nest. Returns the created path.
 pub fn create_path(parent: &Path, name: &str, is_dir: bool) -> Result<String, String> {
-    if remote::is_remote(parent) {
-        return remote::command(
-            "create_path",
-            serde_json::json!({"parent":parent,"name":name,"isDir":is_dir}),
-        );
-    }
     let parent_dir = expand_home(parent);
     let dest = resolve_under(&parent_dir, name)?;
     let label = file_label(&dest, name);
@@ -316,9 +305,6 @@ pub fn create_path(parent: &Path, name: &str, is_dir: bool) -> Result<String, St
 
 /// Rename `path` to `name` (relative to the current parent; `/` nests).
 pub fn rename_path(path: &Path, name: &str) -> Result<String, String> {
-    if remote::is_remote(path) {
-        return remote::command("rename_path", serde_json::json!({"path":path,"name":name}));
-    }
     let from = expand_home(path);
     if !from.exists() {
         return Err(missing(&from));
@@ -362,9 +348,6 @@ pub fn rename_path(path: &Path, name: &str) -> Result<String, String> {
 
 /// Permanently delete a file or folder (not the trash).
 pub fn delete_path(path: &Path) -> Result<(), String> {
-    if remote::is_remote(path) {
-        return remote::command("delete_path", serde_json::json!({"path":path}));
-    }
     let path = expand_home(path);
     if !path.exists() {
         return Err(missing(&path));
@@ -379,12 +362,6 @@ pub fn delete_path(path: &Path) -> Result<(), String> {
 /// Copy `from` into `dest_parent`, naming collisions `name copy.ext`,
 /// `name copy 2.ext`, …. Returns the new path.
 pub fn copy_path(from: &Path, dest_parent: &Path) -> Result<String, String> {
-    if remote::is_remote(from) || remote::is_remote(dest_parent) {
-        return remote::command(
-            "copy_path",
-            serde_json::json!({"from":from,"destParent":dest_parent}),
-        );
-    }
     let from = expand_home(from);
     if !from.exists() {
         return Err(missing(&from));
@@ -407,12 +384,6 @@ pub fn copy_path(from: &Path, dest_parent: &Path) -> Result<String, String> {
 
 /// Move `from` into `dest_parent`, keeping its name. Returns the new path.
 pub fn move_path(from: &Path, dest_parent: &Path) -> Result<String, String> {
-    if remote::is_remote(from) || remote::is_remote(dest_parent) {
-        return remote::command(
-            "move_path",
-            serde_json::json!({"from":from,"destParent":dest_parent}),
-        );
-    }
     let from = expand_home(from);
     if !from.exists() {
         return Err(missing(&from));
@@ -438,9 +409,6 @@ pub fn move_path(from: &Path, dest_parent: &Path) -> Result<String, String> {
 
 /// Open a local file with its registered application. Run off the UI thread.
 pub fn open_path_with_default_app(path: &Path) -> Result<(), String> {
-    if remote::is_remote(path) {
-        return Err("This isn’t available for projects on another machine yet.".into());
-    }
     let path = expand_home(path);
     if !path.exists() {
         return Err(missing(&path));
@@ -473,9 +441,6 @@ pub fn open_path_with_default_app(path: &Path) -> Result<(), String> {
 /// Show `path` in Finder / Explorer, or open its folder elsewhere.
 /// Blocking on Linux, where `xdg-open` may wait for the file manager.
 pub fn reveal_path(path: &Path) -> Result<(), String> {
-    if remote::is_remote(path) {
-        return Err("This isn’t available for projects on another machine yet.".into());
-    }
     let path = expand_home(path);
     if !path.exists() {
         return Err(missing(&path));

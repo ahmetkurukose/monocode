@@ -263,7 +263,7 @@ fn spawn_child(
         ("TERM", "xterm-256color".to_owned()),
         ("COLORTERM", "truecolor".to_owned()),
         ("COLORFGBG", "15;0".to_owned()),
-        ("TERM_PROGRAM", "MonoCode".to_owned()),
+        ("TERM_PROGRAM", "SOCode".to_owned()),
         ("PATH", search_path),
         ("PWD", workdir.to_string_lossy().into_owned()),
     ] {

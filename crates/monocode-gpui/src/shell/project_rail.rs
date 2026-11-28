@@ -560,7 +560,6 @@ impl Shell {
             .when(!self.classic_titlebar_spans_window(cx), |d| d.child(header))
             .child(body)
             .children(self.live_agents_preview(cx))
-            .child(self.app_update_footer(cx))
             .child(self.project_rail_footer(compact, cx))
             .child(self.mode_swipe_catcher(cx))
             .into_any_element()
@@ -839,12 +838,6 @@ impl Shell {
             .pl(px(if compact { 8. } else { 6. }))
             .pr_2()
             .flex_shrink_0()
-            .when(!compact, |d| {
-                d.children(
-                    self.github_star_prompt(cx)
-                        .map(|prompt| div().mb_1().child(prompt)),
-                )
-            })
             .child(div().mb(px(6.)).child(self.mode_bar(compact, cx)))
             .child(
                 div()
@@ -1957,7 +1950,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Tauri's row buttons take keyboard focus on press. Keep Escape on the
+        // The earlier desktop app's row buttons take keyboard focus on press. Keep Escape on the
         // workspace while a native div row is being dragged as well.
         window.focus(&self.focus, cx);
         let now = std::time::Instant::now();

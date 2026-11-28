@@ -23,7 +23,7 @@ impl Conversation {
         cx: &mut Context<Self>,
         generate: impl FnOnce(&Path, Arc<AtomicBool>) -> Option<String> + Send + 'static,
     ) {
-        if self.is_remote() || self.worktree_name_cancel.is_some() {
+        if self.worktree_name_cancel.is_some() {
             return;
         }
         let Some(cwd) = self.settings.worktree_cwd.clone() else {

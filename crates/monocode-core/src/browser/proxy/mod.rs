@@ -41,16 +41,15 @@ use std::{
     net::{Ipv4Addr, Shutdown, TcpListener, TcpStream},
     rc::Rc,
     sync::{
-        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc,
+        mpsc, Arc, Mutex, PoisonError,
     },
     thread,
     time::{Duration, Instant},
 };
 
-use futures_util::{FutureExt as _, future::LocalBoxFuture};
-use serde_json::{Value, json};
+use futures_util::{future::LocalBoxFuture, FutureExt as _};
+use serde_json::{json, Value};
 
 use super::{Host, Job, Scope};
 
@@ -405,7 +404,7 @@ impl Server {
             .strip_suffix('/')
             .filter(|p| !p.is_empty())
             .unwrap_or(path);
-        let unavailable = (503, json!({"error": "Monocode did not answer"}).to_string());
+        let unavailable = (503, json!({"error": "SOCode did not answer"}).to_string());
         match path {
             "/json/version" => {
                 let Some(version) = self.ask(move |host| hub::version_of(host, scope)) else {
@@ -493,7 +492,7 @@ impl Server {
                     return;
                 }
                 None => {
-                    let _ = respond(&mut stream, 503, "text/plain", "Monocode did not answer");
+                    let _ = respond(&mut stream, 503, "text/plain", "SOCode did not answer");
                     return;
                 }
             }

@@ -1,4 +1,4 @@
-//! Skill discovery ported from the retired Tauri backend. No UI or transport dependencies.
+//! Skill discovery ported from the earlier desktop app's backend. No UI or transport dependencies.
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -759,7 +759,7 @@ mod tests {
         write_skill(
             &project.0.join(".agents/skills"),
             "ship",
-            "---\nname: ship\ndescription: MonoCode ship\n---\n",
+            "---\nname: ship\ndescription: SOCode ship\n---\n",
         );
         write_skill(
             &project.0.join(".claude/skills"),
@@ -779,7 +779,7 @@ mod tests {
 
         let skills = list_skills_from(&project.0, Some(&home.0), None);
         let ship = skills.iter().find(|s| s.name == "ship").unwrap();
-        assert_eq!(ship.description, "MonoCode ship");
+        assert_eq!(ship.description, "SOCode ship");
         assert_eq!(ship.source, "agents");
         assert_eq!(ship.scope, "project");
 

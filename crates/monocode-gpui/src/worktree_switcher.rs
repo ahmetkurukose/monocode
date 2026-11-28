@@ -175,9 +175,7 @@ impl WorktreeSwitcher {
         let db = store.clone();
         let work = cx.background_executor().spawn(async move {
             // Forget metadata of worktrees deleted outside the app.
-            if !folder.starts_with("remote://") {
-                let _ = monocode_core::worktree_callers::reconcile(Path::new(&folder), &db);
-            }
+            let _ = monocode_core::worktree_callers::reconcile(Path::new(&folder), &db);
             crate::git_cache::load(Path::new(&folder))
         });
         cx.spawn(async move |this, cx| {

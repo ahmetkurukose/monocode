@@ -1,5 +1,5 @@
 //! Git-backed recordings of workspace changes during a turn, ported from
-//! src-tauri/src/checkpoint/turn.rs. These snapshots record what changed.
+//! As in the earlier desktop app. These snapshots record what changed.
 //! A turn's baseline keeps the previous turn's pending files as they were
 //! before it, so the latest recording covers the session's outstanding work.
 //! Shared reviews require successful edit evidence for each displayed file,
@@ -45,7 +45,7 @@ enum FileState {
 }
 
 /// Per-session recordings under the app's data directory. Every operation
-/// runs under one lock, as the Tauri `CheckpointStore` did.
+/// runs under one lock, as the earlier desktop app's `CheckpointStore` did.
 #[derive(Clone)]
 pub struct Store {
     root: PathBuf,
@@ -964,9 +964,9 @@ fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
         checked_output(
             git_command(root, args)
                 .env("GIT_INDEX_FILE", &index.0)
-                .env("GIT_AUTHOR_NAME", "MonoCode")
+                .env("GIT_AUTHOR_NAME", "SOCode")
                 .env("GIT_AUTHOR_EMAIL", "checkpoint@monocode.local")
-                .env("GIT_COMMITTER_NAME", "MonoCode")
+                .env("GIT_COMMITTER_NAME", "SOCode")
                 .env("GIT_COMMITTER_EMAIL", "checkpoint@monocode.local"),
         )
     };
@@ -1022,7 +1022,7 @@ fn capture_workspace(root: &Path, reference: &str) -> Result<String, String> {
             "commit-tree",
             tree.trim(),
             "-m",
-            "MonoCode workspace checkpoint",
+            "SOCode workspace checkpoint",
         ],
     ]
     .concat())?)
@@ -1057,9 +1057,9 @@ fn overlay_baseline(
         checked_output(
             git_command(root, args)
                 .env("GIT_INDEX_FILE", &index.0)
-                .env("GIT_AUTHOR_NAME", "MonoCode")
+                .env("GIT_AUTHOR_NAME", "SOCode")
                 .env("GIT_AUTHOR_EMAIL", "checkpoint@monocode.local")
-                .env("GIT_COMMITTER_NAME", "MonoCode")
+                .env("GIT_COMMITTER_NAME", "SOCode")
                 .env("GIT_COMMITTER_EMAIL", "checkpoint@monocode.local"),
         )
     };
@@ -1089,7 +1089,7 @@ fn overlay_baseline(
             "commit-tree",
             tree.trim(),
             "-m",
-            "MonoCode workspace checkpoint",
+            "SOCode workspace checkpoint",
         ],
     ]
     .concat())?)

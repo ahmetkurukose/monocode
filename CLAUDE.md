@@ -1,14 +1,33 @@
-# Monocode
+# SOCode
 
-## Target the native app
+SOCode is a native Rust + GPUI app (`crates/monocode-gpui/`, shared services in
+`crates/monocode-core/`, Chromium in `crates/monocode-cef/`, browser logic in
+`crates/socode-browser/` and `crates/socode-ai/`). It began as a fork of
+MonoCode and goes its own way now: there is no web frontend, no updater and no
+release pipeline.
 
-New features and fixes go to the native Rust + GPUI app (`crates/monocode-gpui/`,
-shared services in `crates/monocode-core/`), not the React/Tauri app (`src/`,
-`src-tauri/`). The Tauri app does not use `monocode-core`, so Rust changes never
-reach it, and React-only changes never reach the native app.
+## Names
 
-Exception: the native editor runs the TS editor code from `src/features/files/editor/`
-as an embedded bundle for languages without a Tree-sitter grammar in
-`crates/monocode-gpui/src/editor_syntax.rs`. After changing that TS code, rebuild
-the bundle with `node scripts/native-editor/build.mjs` and commit
-`crates/monocode-gpui/assets/native-editor.js`, or the native app will not see it.
+What people see is "SOCode". Internal identifiers keep the earlier name on
+purpose, because data, keychain items and website sign-ins hang on them: crate
+and binary names (`monocode-gpui`), the bundle identifier (`dev.usemono.gpui`),
+`MONOCODE_*` environment variables, data directories, keychain services and
+the agents' MCP server names (`monocode_browser`, …). Do not rename those
+without a migration.
+
+## Build
+
+`scripts/build.sh` builds the app and, on macOS, `SOCode.app`;
+`scripts/dev.sh` runs it with a separate development database. Both need only
+Rust. Format only the files you touch (`rustfmt --edition 2024`, `--edition
+2021` in `crates/monocode-core`): `cargo fmt --all` rewrites files that were
+never formatted.
+
+## Embedded TypeScript
+
+The editor runs TypeScript from `scripts/native-editor/src/` as an embedded
+bundle for languages without a Tree-sitter grammar in
+`crates/monocode-gpui/src/editor_syntax.rs`, and the settings arcade comes from
+`scripts/native-settings/src/`. After changing either, run `npm run build` in
+`scripts/native-editor` and commit the bundles under
+`crates/monocode-gpui/assets/`, or the app will not see the change.

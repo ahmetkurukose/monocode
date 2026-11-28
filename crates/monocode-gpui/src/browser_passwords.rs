@@ -463,7 +463,7 @@ impl BrowserPage {
             );
         };
         if !vaults::password_manager_enabled(cx) {
-            return Err("the user turned Monocode's password manager off".into());
+            return Err("the user turned SOCode's password manager off".into());
         }
         let Some(origin) = origin_of(&self.url) else {
             return Ok(Vec::new());

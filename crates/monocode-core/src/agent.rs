@@ -85,12 +85,38 @@ impl AccessMode {
         }
     }
 }
+/// What a conversation asks of Claude Code's Remote Control.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteControl {
+    /// The session's name on claude.ai and the phone.
+    pub name: String,
+    /// The Remote Control session a replaced process had, to keep the phone
+    /// on the same one.
+    pub reattach: Option<String>,
+}
+
+/// A turn that sends no prompt of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RemoteTurn {
+    #[default]
+    None,
+    /// Only bring Remote Control in line with `Settings::remote_control`.
+    Sync,
+    /// Follow a turn somebody started over Remote Control.
+    Attach,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Native remote control invocation, never saved as provider configuration.
+    /// Claude Code's Remote Control, wanted for this conversation's process
+    /// (claude.ai and the Claude phone app). Never saved: it lives as long as
+    /// the app keeps the process.
     #[serde(skip)]
-    pub remote_action: Option<serde_json::Value>,
+    pub remote_control: Option<RemoteControl>,
+    /// A turn that sends no prompt of its own.
+    #[serde(skip)]
+    pub remote_turn: RemoteTurn,
     pub account: crate::accounts::Profile,
     pub usage_limit: Option<crate::usage::Limit>,
     /// Isolated background text jobs; never persisted as conversation settings.

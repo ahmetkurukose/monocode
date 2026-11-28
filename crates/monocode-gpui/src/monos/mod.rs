@@ -11,7 +11,6 @@ mod floating;
 mod host;
 mod html;
 mod memory_ui;
-mod mobile;
 mod notifications;
 mod overview;
 mod panel_stack;
@@ -54,7 +53,7 @@ use std::{
 pub(crate) struct Changed;
 pub(crate) struct TabOpened(pub String);
 pub(crate) struct ShowDetails(pub String);
-pub(crate) use notifications::{NotificationChanged, NotificationFinished, NotificationPosted};
+pub(crate) use notifications::{NotificationChanged, NotificationFinished};
 #[derive(Clone, PartialEq)]
 pub(crate) struct OverviewChrome {
     active: Option<String>,
@@ -224,7 +223,7 @@ impl Monos {
                         crate::quit(cx);
                     } else if id == "composer" {
                         // The composer is its own panel: the workspace window
-                        // stays where it is, as in the Tauri menu.
+                        // stays where it is, as in the earlier desktop app's menu.
                         if let Some(handle) = this.parent_window {
                             let owner = this.owner.clone();
                             let app: &mut App = cx;
@@ -518,15 +517,6 @@ impl Monos {
     pub(crate) fn open_chat(&self, id: &str) -> Option<Entity<Conversation>> {
         self.chats.get(id).cloned()
     }
-    /// A Mono's chat for a paired phone, opening it in the background when
-    /// it is not open yet.
-    pub(crate) fn mobile_chat(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Conversation>> {
-        self.pane_chat(id, cx)
-    }
     /// A Mono's chat for a split pane, loading it when it is not open yet.
     pub(crate) fn pane_chat(
         &mut self,
@@ -535,21 +525,6 @@ impl Monos {
     ) -> Option<Entity<Conversation>> {
         self.ensure_chat(id, cx);
         self.chats.get(id).cloned()
-    }
-    /// A phone's message to a Mono, queued as one typed in its chat.
-    pub(crate) fn mobile_send(
-        &mut self,
-        id: &str,
-        text: String,
-        attachments: Vec<String>,
-        cx: &mut Context<Self>,
-    ) -> Result<(), String> {
-        if self.roster.get(id).is_none() {
-            return Err("Mono is no longer available".into());
-        }
-        self.ensure_chat(id, cx);
-        self.enqueue(id, text, attachments, false, cx);
-        Ok(())
     }
     pub(crate) fn account_changed(
         &mut self,
@@ -958,19 +933,10 @@ impl Monos {
                         .strip_prefix("mono-card:")
                         .map(|s| ("mono-card", s.to_string()))
                         .unwrap_or_else(|| ("assistant", report.clone()));
-                    let body = (role == "assistant").then(|| {
-                        text.strip_prefix("**Habit report**")
-                            .unwrap_or(&text)
-                            .trim()
-                            .to_owned()
-                    });
                     if let Err(error) = view.update(cx, |v, cx| v.mono_post(role, text, cx)) {
                         self.error = Some(error);
                         self.failed_reports.insert(id.into());
                         failed.push(report);
-                    } else if let Some(body) = body {
-                        let session = view.read(cx).summary.id;
-                        cx.emit(NotificationPosted { session, body });
                     }
                 }
                 if let Some(mono) = self.roster.get_mut(id) {

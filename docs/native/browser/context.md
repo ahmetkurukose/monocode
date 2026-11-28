@@ -17,7 +17,7 @@ Araştırma raporları `research/` altında (İngilizce):
 
 ## 1. İş tanımı
 
-Monocode native uygulamasına (Rust + GPUI, `crates/monocode-gpui`, ortak servisler
+SOCode native uygulamasına (Rust + GPUI, `crates/monocode-gpui`, ortak servisler
 `crates/monocode-core`) **Chromium tabanlı, tam özellikli bir browser** gelecek.
 
 - Mevcut WebKit tabanlı browser **tamamen kaldırılır**. Tasarımda ona referans verilmez,
@@ -26,7 +26,7 @@ Monocode native uygulamasına (Rust + GPUI, `crates/monocode-gpui`, ortak servis
   repo `45aa8730`). Orca'nın browser'ındaki özellikler fazlar hâlinde kopyalanır.
 - Önce **geliştirici browser'ı** (localhost, DevTools, agent'ın test etmesi), sonra
   **tam fonksiyonlu browser** (şifreler, eklentiler, profiller, import).
-- İlk hedef: Monocode içinde **aşırı performanslı** bir Chromium sekmesi açmak
+- İlk hedef: SOCode içinde **aşırı performanslı** bir Chromium sekmesi açmak
   (Chrome ile aynı kare hızı ve input gecikmesi, 120 Hz ProMotion).
 
 ## 2. Karar listesi
@@ -51,7 +51,7 @@ Monocode native uygulamasına (Rust + GPUI, `crates/monocode-gpui`, ortak servis
 | K16 | Overlay | Sayfayı örten menü/modal/bildirim varken sayfanın **son karesi** (CDP `Page.captureScreenshot`) GPUI'de çizilir; native view gizlenmez, pencerenin dışına taşınır (gizlenen view'da Chromium çizimi durdurur ve görüntü alınamaz). Kalıcı çözüm OSR ile Faz 3'te. |
 | K17 | Kısayollar | Sayfa odaktayken uygulamanın ⌘/⌃ kısayolları kazanır; **düzenleme kısayolları (⌘C/V/X/A/Z, ⇧⌘Z) sayfada kalır**. ⌘F bizim sayfada bul, ⌘R sayfa yenile, ⌘L adres çubuğu, ⌘+/−/0 sayfa zoom'u. |
 | K18 | DevTools | **Revize (Faz 1):** ayrı pencere. Yapışık hâli denendi; CEF macOS'ta DevTools'u Alloy style açamıyor ("Alloy style is not supported for this browser") ve Chrome style bir host view'un içine konamıyor: `ShowDevTools` child view ile CHECK'te durup uygulamayı kapattı. **Revize (Faz 2):** yapışık DevTools geldi (K28); ayrı pencere yalnız yedek yol. |
-| K19 | Link yönlendirme | localhost ve proje portları Monocode browser'ında, diğerleri sistem tarayıcısında açılır; ayarla "her şey Monocode'da" seçilebilir; **⇧ ile tıklama diğer tarafı** açar. |
+| K19 | Link yönlendirme | localhost ve proje portları SOCode browser'ında, diğerleri sistem tarayıcısında açılır; ayarla "her şey SOCode'da" seçilebilir; **⇧ ile tıklama diğer tarafı** açar. |
 | K20 | Restore | Önceki oturumun sekmeleri **görünür olunca** yüklenir (lazy). Discard edilen sekme aynı yolla yüklenir (K64). |
 | K21 | Agent kapsamı (Faz 2) | Agent **oturumun projesindeki** browser sekmelerini ve **kendi açtıklarını** görür ve sürer; başka projelerin sekmeleri görünmez. |
 | K22 | Agent profili | Agent'ın açtığı sekme varsayılan olarak **projenin profilini** kullanır (login'ler dahil); `isolated: true` ile **bellekte geçici profil** (boş `cache_path`, kapanınca silinir). |
@@ -59,7 +59,7 @@ Monocode native uygulamasına (Rust + GPUI, `crates/monocode-gpui`, ortak servis
 | K24 | Faz 2 araç seti | tabs (list/open/close/show), goto/back/forward/reload, wait (text/url/selector/load), snapshot (interactive/selector/depth), click/fill/type/press/scroll, screenshot, eval, console, network, **dialog**. Geri kalanı Faz 3 (dış CDP uç noktasıyla Playwright zaten yapabilir). |
 | K25 | Onay | Allow list'te olmayan, kullanıcı onayı isteyen araç: **`browser_eval`** (ve ileride cookie/storage yazma). Gerisi serbest (`db_execute` modeli). |
 | K26 | Dış CDP uç noktası | **Profil başına, browser seviyesinde** uç nokta: birden çok target, `Target.createTarget` yeni sekme açar (Playwright `connectOverCDP`, dev-browser `browser.newPage()`). Her zaman bizim proxy'miz; CEF `remote_debugging_port` kapalı. Loopback, rastgele token, `Origin` başlıklı istek red, Host kontrolü. |
-| K27 | Uç noktanın dağıtımı | Ayarlardan açılıp kapanır; **varsayılan açık** (2026-11-22, kullanıcı kararı; ilk sürümde kapalıydı, kayıtlı ayarlar bir kez açığa geçirilir). Monocode'un başlattığı agent oturumlarına env (`MONOCODE_BROWSER_CDP`) ile verilir, argv'ye yazılmaz; ayrıca ayarlarda **kopyala** düğmesi. Sabit port (9222) yok. |
+| K27 | Uç noktanın dağıtımı | Ayarlardan açılıp kapanır; **varsayılan açık** (2026-11-22, kullanıcı kararı; ilk sürümde kapalıydı, kayıtlı ayarlar bir kez açığa geçirilir). SOCode'un başlattığı agent oturumlarına env (`MONOCODE_BROWSER_CDP`) ile verilir, argv'ye yazılmaz; ayrıca ayarlarda **kopyala** düğmesi. Sabit port (9222) yok. |
 | K28 | Yapışık DevTools | **Yapıldı (Faz 2):** DevTools frontend'i (`devtools://devtools/bundled/devtools_app.html?ws=…`) sayfanın altında kendi Alloy view'unda, proxy'nin sayfa uç noktasına **iç token** ile bağlı (yalnız `devtools://devtools` origin'i; dış CDP ayarı kapalıyken de çalışır). Ayrı pencere yedek. |
 | K29 | Faz 1 artıkları | Agent işiyle **paralel**, ayrı hatta: `cef::shutdown`, `window.opener`, sahipsiz popup, ölçüm. Diyaloğa odak agent hattında (dialog aracıyla birlikte). |
 | K30 | Test | Birim (snapshot fixture, proxy guard) + GPUI testleri + **gerçek CEF ile uçtan uca**: yerel test sayfası, MCP araçlarıyla senaryo, Playwright `connectOverCDP` smoke testi. |
@@ -211,13 +211,13 @@ paylaşımı yok; browser MCP sunucusu yok (CLI + skill).
 
 ### 4.3 Süreç ve dosya yerleşimi (macOS)
 ```
-Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI thread = main thread)
+SOCode.app (GPUI, Rust)               ← CEF browser process burada (UI thread = main thread)
  └─ Contents/Frameworks/
-     ├─ Monocode Helper.app             (utility/network)
-     ├─ Monocode Helper (GPU).app       (allow-jit)
-     ├─ Monocode Helper (Renderer).app  (allow-jit)
-     ├─ Monocode Helper (Plugin).app
-     └─ Monocode Helper (Alerts).app
+     ├─ SOCode Helper.app             (utility/network)
+     ├─ SOCode Helper (GPU).app       (allow-jit)
+     ├─ SOCode Helper (Renderer).app  (allow-jit)
+     ├─ SOCode Helper (Plugin).app
+     └─ SOCode Helper (Alerts).app
    Helper'lar = tek küçük Rust binary (`monocode-cef-helper`, ~560 KB): sandbox'ı başlatır,
    framework'ü yükler, `cef::execute_process`. Helper adları uygulamanın görünen adını
    taşır (`<App> Helper (Renderer).app`); Chromium varyantları ana helper adından türetir.
@@ -254,7 +254,7 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
 - Windows/Linux'ta `multi_threaded_message_loop = 1` (CEF kendi UI thread'inde) tercih edilir.
 
 ### 4.5 Sekme, pane ve sayfa modeli
-- Browser, Monocode'un pane sisteminde bir pane'dir: bir sekme grubunun sekmesi, chat/dosya/
+- Browser, SOCode'un pane sisteminde bir pane'dir: bir sekme grubunun sekmesi, chat/dosya/
   terminal ile aynı grupta ya da yanında split (`docs/native/tab-groups.md`). Çoklu sayfa
   pane içinde ayrı şerit değil, grubun kendi şeridindeki sekmelerdir.
 - Her sekme bir `CefBrowser`; durum (URL, başlık, favicon, yükleniyor, geçmiş, can_go_back/
@@ -270,7 +270,7 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
 ### 4.6 Input, odak, kısayollar, overlay
 - **Child view**: AppKit olayları doğrudan Chromium'un view'una gider (scroll fazları,
   momentum, IME dahil).
-- **Kısayollar**: `CefKeyboardHandler::OnPreKeyEvent`; tuş Monocode keybinding'iyle eşleşirse
+- **Kısayollar**: `CefKeyboardHandler::OnPreKeyEvent`; tuş SOCode keybinding'iyle eşleşirse
   `true` dönüp GPUI'ye dispatch edilir, değilse sayfaya gider. `OnKeyEvent` sayfanın
   tüketmediği tuşlar için.
 - **Odak**: GPUI ↔ sayfa geçişi `CefBrowserHost::SetFocus` + `makeFirstResponder:`.
@@ -299,7 +299,7 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
 ## 5. CEF dağıtımı ve güncelleme
 
 - Framework uygulama paketinin içinde gelir (K7). Kaynak: `cef-dll-sys`'in build için
-  indirdiği SDK; `scripts/bundle-native-macos.sh` sürümü `Cargo.lock`'tan, mimariyi
+  indirdiği SDK; `scripts/bundle-macos.sh` sürümü `Cargo.lock`'tan, mimariyi
   binary'den okuyup `Contents/Frameworks`'e kopyalar. Framework yalnızca kaynağı veya imza
   kimliği değiştiğinde yeniden kopyalanır ve imzalanır (dev döngüsünde ~2,5 s → ~7 s ilk).
 - Sürüm: uygulama tek CEF sürümüne kilitli (K10); yükseltme `cef`/`cef-dll-sys` crate
@@ -313,11 +313,11 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
   uygulama. Framework de bizim kimliğimizle imzalandığı için
   `disable-library-validation` **gerekmez**.
 - **Lokal build** (ad-hoc veya `MONOCODE_NATIVE_LOCAL_SIGNING`): hardened runtime yok.
-- **Sabit yerel imza (K59, 2026-11-23):** `scripts/bundle-native-macos.sh`,
+- **Sabit yerel imza (K59, 2026-11-23):** `scripts/bundle-macos.sh`,
   `MONOCODE_NATIVE_SIGNING_IDENTITY` verilmemişse anahtarlıkta "Monocode Local Signing"
   (`MONOCODE_NATIVE_LOCAL_IDENTITY`) kimliğini arar ve bulursa onunla (SHA-1 hash'iyle) imzalar;
   yoksa ad-hoc imzalar ve TCC izinlerinin ve "Always Allow"un her build'de düştüğünü yazar.
-  Sertifikayı bir kez `scripts/native-dev-signing-cert.sh` yapar (kendinden imzalı, 10 yıl,
+  Sertifikayı bir kez `scripts/signing-cert.sh` yapar (kendinden imzalı, 10 yıl,
   yalnız codeSign; `security add-trusted-cert -p codeSign` için macOS şifre sorar). TCC kaydı
   designated requirement'a (`identifier "dev.usemono.gpui" and certificate leaf = H"…"`) bağlanır,
   build'den build'e değişmez. Takım kimliği olmadığı için anahtarlık hâlâ `use-mock-keychain`.
@@ -325,7 +325,7 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
   uygulamaya* yazılır: tccd günlüğünde dev build'lerin bütün mikrofon/kamera sorguları
   `responsible=/Applications/SOCode.app` idi (bundle id aynı, `dev.usemono.gpui`). İzin testleri
   Finder/`open` ile açılan bundle'da yapılmalı. Aynı bundle id'yi taşıyan bütün kopyalar
-  (kurulu `SOCode.app`, `MonoCode.app`, dev build'leri) TCC'de **tek kayıt** paylaşır: biri
+  (kurulu `SOCode.app`, `SOCode.app`, dev build'leri) TCC'de **tek kayıt** paylaşır: biri
   ad-hoc kaldıkça ("designated => cdhash H…") her geçişte tccd "Failed to match existing code
   requirement" der ve izin yeniden sorulur. Hepsi aynı yerel sertifikayla imzalanmalı.
 - Helper'ların TCC'si: Chromium'un helper süreçleri (ses servisi dahil) TCC'de ana uygulamaya
@@ -338,7 +338,7 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
   `crates/monocode-cef/macos/Helper.entitlements` (`allow-jit`,
   `allow-unsigned-executable-memory`).
 - **Anahtarlık (2026-11-22):** Chromium cookie/depolama anahtarını kendi kaydımızda tutar
-  (`keychain_service_name` = "Monocode Browser Safe Storage"); CEF'in varsayılanı
+  (`keychain_service_name` = "SOCode Browser Safe Storage"); CEF'in varsayılanı
   "Chromium Safe Storage" kullanıcının kurulu Chromium'unun kaydıdır, kullanılmaz. Takım
   kimliği olmayan (ad-hoc) imzalı build'lerde anahtarlık hiç kullanılmaz (`use-mock-keychain`):
   izin imzanın hash'ine bağlı olduğundan her build login şifresi sorup sayfayı bekletiyordu.
@@ -352,8 +352,8 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
 
 ## 6. Agent katmanı
 
-### 6.1 Yerel araçlar (Monocode içindeki agent'ların varsayılanı)
-- Monocode'un MCP sunucusu üzerinden; Claude, Codex ve ACP sağlayıcılarının hepsine kurulum
+### 6.1 Yerel araçlar (SOCode içindeki agent'ların varsayılanı)
+- SOCode'un MCP sunucusu üzerinden; Claude, Codex ve ACP sağlayıcılarının hepsine kurulum
   gerektirmeden açılır. Araç seti Orca'nın komut setine göre **sıfırdan** (3.2):
   sekmeler, navigasyon, bekleme, snapshot (interactive/delta/selector/depth), screenshot,
   element aksiyonları (ref ile), koordinat mouse, klavye, eval, dialog, viewport/device,
@@ -375,7 +375,7 @@ Monocode.app (GPUI, Rust)               ← CEF browser process burada (UI threa
   chrome-devtools-mcp değişiklik yapmadan çalışsın. Uç noktayı açma kullanıcı ayarıdır.
 
 ### 6.3 Araç karşılaştırması (karar gerekçesi)
-| | agent-browser | dev-browser | Monocode yerel araçlar |
+| | agent-browser | dev-browser | SOCode yerel araçlar |
 |---|---|---|---|
 | Model | Ayrı komutlar, a11y snapshot + `@eN` ref | Agent Playwright script'i yazar (QuickJS sandbox), isimli kalıcı sayfalar | Ayrı araçlar + ref + delta + etkiler |
 | Güçlü yanı | Token tasarrufu, adım adım doğrulama | Çok adımlı akış tek turda, Playwright gücü | UI ile bütünleşik (varlık, odak, grab), kurulum yok, tüm sağlayıcılar |
@@ -442,7 +442,7 @@ Tam liste `research/01-orca-features.md` (181 özellik). Gruplar:
 | Battery Saver | **Çözüldü (K52, Faz 4'te revize):** Chromium'unki kapalı, arka plan sekmeleri düşük pilde donuyor. Ölçüm: Chromium'un Battery Saver'ı zorlanınca (`state` 3) görünen ve agent sekmesi 30,3 fps; kapalıyken 120 fps. Pil %7'deyken arka plan sekmesinin 1 sn'lik `setInterval`'ı 65 sn durdu (donma), görünen sekme 119,6 fps. Geliştirici kancaları: `MONOCODE_BROWSER_DISCARD_AFTER_SECS`, `MONOCODE_BROWSER_BATTERY_LOW=1`, `MONOCODE_BROWSER_CHROMIUM_BATTERY_SAVER=<0-3>`. |
 | Memory Saver | Ölçüm (K64): 10 sekme (görünen + 7 Wikipedia + form + yerel sayfa), helper'lar 1507 MB / 14 süreç; 8'i discard edilince 461 MB / 6 süreç. Ana süreç 245 → 249 MB. |
 | Passkey QR (hybrid) | **Faz 4b teşhisi (2026-11-23):** BLE taraması Chromium'un *browser* sürecinde (ana uygulama, `device/bluetooth` CoreBluetooth `CBCentralManager`); TCC öznesi ve Info.plist anahtarı ana uygulamanınki, helper'larınki değil. Hybrid için API anahtarı veya özellik bayrağı gerekmez (tünel `cable.ua5v.com`/`cable.auth.com`, telefon seçer). Chromium `v2_discovery.cc`: istek başladığında izin "belirsiz" ise tarama başlamaz; kullanıcı telefonu seçince izin istenir, verilse bile o istekte tarama, klasik Bluetooth gücü değişmediği için hiç başlamaz → QR görünür, telefon okur, bağlanmaz. Ad-hoc imzada izin her build'de (tccd: "Failed to match existing code requirement for subject dev.usemono.gpui") belirsize döndüğü için bu ilk istek hep böyle. Çare: sabit imza (K59) + izin verildikten sonra yeniden denemek. Kaynakta doğrulandı (Chromium main, 2026-11-23): `device/fido/cable/v2_discovery.cc` `OnGetAdapter` izin `kAllowed` değilse taramayı başlatmaz, sonra yalnız `AdapterPoweredChanged` başlatır; macOS'ta o da yalnız klasik Bluetooth gücü değişince gelir (`bluetooth_adapter_mac.mm` `PollAdapter`), izin değişince gelmez. İmzasız (`SecTaskCopySigningIdentifier` yok) süreçte izin "var" sayılır; ad-hoc imzalı bundle imzalı sayılır. Tünel sunucusu sabit (`v2_constants.h` `kTunnelServer`), API anahtarı gerekmez. Bant/agent: `browser_passkeys.rs` (izin yok/kapalı: "Open Settings"; henüz sorulmamış: "izin ver, sonra yeniden dene"), `passkeys.rs`; tanı için `MONOCODE_BROWSER_FIDO_LOG=1` (Chromium'un device-log'u `chromium.log`'a). |
-| Mikrofon "takılması" | **Faz 4b teşhisi (2026-11-23):** `getUserMedia({audio})` önce Chromium'un ses servisini (helper) mikrofona dokundurur (cihaz listesi/girdi parametreleri, izin sorulmadan önce: `MediaStreamManager::DevicesEnumerated` → `PostRequestToUI`); macOS izni belirsizse `coreaudiod` TCC sorusunu *o an* açar (tccd: `AUTHREQ_PROMPTING service=kTCCServiceMicrophone`, requester coreaudiod, sorumlu süreç ana uygulama) ve ses servisi soru cevaplanana kadar CoreAudio içinde bekler: CEF'in izin callback'i (`permissions.rs`) hiç çağrılmaz, sayfanın sonraki kamera isteği de (renderer `getUserMedia`'ları sırayla işler) bekler. TCC soruları da sırayla gösterilir: tccd günlüğünde mikrofon sorusu, cevapsız bir Bluetooth sorusunun arkasında ~1 dk bekledi. **Düzeltme:** `monocode_core::browser::media` sayfanın ana dünyasında `getUserMedia`'yı tutar; uygulama (`browser_sites.rs` `on_media_ask`) macOS kararı yoksa soruyu kendisi sorar (ana süreç, `AVCaptureDevice requestAccess`), bu sırada araç çubuğunun altındaki bant "macOS asks whether Monocode may use the microphone" der, cevaptan sonra çağrı sürer ve Chromium'un ses servisi artık TCC'de beklemez. Agent'ın kullanıcıya görünmeyen sekmesinde macOS'a sorulmaz, istek reddedilir (`denied_background`, K63). 60 sn cevapsız kalırsa çağrı eskisi gibi sürer. Ayrıca `tcc::consent` artık AVFoundation'ı kendisi yükler (yüklü değilse eskiden sormadan "izin var" diyordu). Ad-hoc imzada her build'de yeniden sorulur; sabit imza (K59) ile bir kez. |
+| Mikrofon "takılması" | **Faz 4b teşhisi (2026-11-23):** `getUserMedia({audio})` önce Chromium'un ses servisini (helper) mikrofona dokundurur (cihaz listesi/girdi parametreleri, izin sorulmadan önce: `MediaStreamManager::DevicesEnumerated` → `PostRequestToUI`); macOS izni belirsizse `coreaudiod` TCC sorusunu *o an* açar (tccd: `AUTHREQ_PROMPTING service=kTCCServiceMicrophone`, requester coreaudiod, sorumlu süreç ana uygulama) ve ses servisi soru cevaplanana kadar CoreAudio içinde bekler: CEF'in izin callback'i (`permissions.rs`) hiç çağrılmaz, sayfanın sonraki kamera isteği de (renderer `getUserMedia`'ları sırayla işler) bekler. TCC soruları da sırayla gösterilir: tccd günlüğünde mikrofon sorusu, cevapsız bir Bluetooth sorusunun arkasında ~1 dk bekledi. **Düzeltme:** `monocode_core::browser::media` sayfanın ana dünyasında `getUserMedia`'yı tutar; uygulama (`browser_sites.rs` `on_media_ask`) macOS kararı yoksa soruyu kendisi sorar (ana süreç, `AVCaptureDevice requestAccess`), bu sırada araç çubuğunun altındaki bant "macOS asks whether SOCode may use the microphone" der, cevaptan sonra çağrı sürer ve Chromium'un ses servisi artık TCC'de beklemez. Agent'ın kullanıcıya görünmeyen sekmesinde macOS'a sorulmaz, istek reddedilir (`denied_background`, K63). 60 sn cevapsız kalırsa çağrı eskisi gibi sürer. Ayrıca `tcc::consent` artık AVFoundation'ı kendisi yükler (yüklü değilse eskiden sormadan "izin var" diyordu). Ad-hoc imzada her build'de yeniden sorulur; sabit imza (K59) ile bir kez. |
 | Aynı bundle id | `/Applications/SOCode.app` ad-hoc imzalı ve `dev.usemono.gpui` taşıyor: SOCode, MonoCode ve dev build'leri TCC'de tek kaydı paylaşıp birbirinin Bluetooth/mikrofon iznini geçersiz kılıyor. Sabit imza (K59) hepsine uygulanmalı ya da kimlikler ayrılmalı. |
 | Platform passkey | Apple'ın tarayıcı entitlement'ı olmadan Touch ID / iCloud Keychain ve macOS sistem passkey sağlayıcıları (1Password dahil) kullanılamaz; kapsam dışı. |
 | Başlangıç kilitlenmesi | **Çözüldü (Faz 3):** `setlocale` ↔ `fork()` kilit sırası çakışması; `main`'in başında tek thread'liyken `setlocale`. |

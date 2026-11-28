@@ -253,7 +253,7 @@ mod platform {
 
     fn assert(kind: &str) -> Option<u32> {
         let kind = CfString::new(kind)?;
-        let name = CfString::new("MonoCode: Keep computer awake")?;
+        let name = CfString::new("SOCode: Keep computer awake")?;
         let mut id = 0;
         let result = unsafe { IOPMAssertionCreateWithName(kind.0, LEVEL_ON, name.0, &mut id) };
         (result == 0).then_some(id)

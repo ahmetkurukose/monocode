@@ -214,20 +214,6 @@ impl Store {
     pub fn read_monocode(path: &Path) -> Result<Self, String> {
         Self::open_shared(path, true, None)
     }
-    #[cfg(test)]
-    pub(crate) fn read_monocode_with_preferences_for_test(
-        path: &Path,
-        preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
-    ) -> Result<Self, String> {
-        Self::open_shared(path, true, Some(preferences))
-    }
-    #[cfg(test)]
-    pub(crate) fn open_monocode_with_preferences_for_test(
-        path: &Path,
-        preferences: std::sync::Arc<crate::desktop_preferences::DesktopPreferences>,
-    ) -> Result<Self, String> {
-        Self::open_shared(path, false, Some(preferences))
-    }
     fn open_shared(
         path: &Path,
         read_only: bool,
@@ -273,7 +259,7 @@ impl Store {
         ] {
             if !columns.contains(required) {
                 return Err(format!(
-                    "Unsupported Monocode database: missing sessions.{required}. No schema changes were made."
+                    "Unsupported SOCode database: missing sessions.{required}. No schema changes were made."
                 ));
             }
         }
@@ -361,15 +347,6 @@ impl Store {
     }
     /// UI handles are stable hashes; the database always retains its original IDs.
     pub fn persisted_session_id(&self, id: i64) -> Result<String, String> {
-        if id < 0 {
-            if let Some(remote) = self.remote_session(id)? {
-                return Ok(format!(
-                    "remote:{}:{}",
-                    remote.project.environment_id,
-                    remote.session_id.unwrap_or_else(|| id.to_string())
-                ));
-            }
-        }
         if let Some(shared) = &self.shared {
             shared
                 .ids
@@ -412,7 +389,7 @@ impl Store {
     }
     pub(super) fn shared_writable(&self) -> Result<(), String> {
         if self.shared.as_ref().unwrap().read_only {
-            Err("This Monocode store is read-only".into())
+            Err("This SOCode store is read-only".into())
         } else {
             Ok(())
         }

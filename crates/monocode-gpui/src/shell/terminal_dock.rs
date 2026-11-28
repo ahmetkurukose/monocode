@@ -185,13 +185,13 @@ impl Shell {
             .is_some_and(|d| d.open && !d.terminals.is_empty())
     }
     /// Terminals open as their own title bar tabs; the dock stays for
-    /// actions, the footer button and remote projects.
+    /// actions and the footer button.
     pub(super) fn terminal_in_title(&self) -> bool {
         #[cfg(test)]
         if self.terminals_in_dock {
             return false;
         }
-        !self.workspace.project.starts_with("remote://")
+        true
     }
     /// A shell that ended (`exit`, `logout`, a crash) takes its tab with it, in
     /// the dock or on the title strip, instead of leaving a dead prompt.

@@ -54,7 +54,7 @@ tree-sitter-yaml = "0.7"
 tree-sitter-toml-ng = "0.7"
 tree-sitter-ruby = "0.23"
 tree-sitter-zig = "1.1"
-# Settings → Mobile draws the pairing code from the module matrix.
+# The Remote Control dialog draws its link code from the module matrix.
 qrcode = { version = "0.14", default-features = false }
 
 [features]
@@ -84,7 +84,7 @@ signal-hook = "0.4"
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9" }
 # Only named so that the self-test can turn on the window's render-to-image.
 gpui_macos = { package = "gpui-pre-macos", version = "=0.3.9", optional = true, features = ["test-support"] }
-# Pins the native traffic lights to the Tauri app's spacing.
+# Pins the native traffic lights to the earlier desktop app's spacing.
 objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSApplication", "NSDockTile", "NSButton", "NSControl", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSMenu", "NSMenuItem", "NSImage", "NSGraphicsContext", "NSBitmapImageRep", "NSImageRep", "NSAlert", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSTextField", "NSSecureTextField", "NSText"] }
@@ -100,7 +100,7 @@ mimalloc = { version = "0.1", default-features = false, features = ["v2"] }
 gpui_apple = { package = "gpui-pre-apple", version = "=0.3.9", features = ["test-support", "runtime_shaders"] }
 parking_lot = "0.12"
 
-# Experimental native builds resolve separately from the production Tauri app.
+# The app's crates resolve as one workspace.
 [workspace]
 resolver = "2"
 members = [".", "../monocode-core", "../monocode-cef", "../socode-browser", "../socode-ai"]

@@ -654,7 +654,7 @@ fn apply_run_summary(automation: &mut Automation, run: &AutomationRun) {
     }
 }
 
-/// Access to the same tables and JSON used by the Tauri application.
+/// Access to the same tables and JSON used by the earlier desktop app.
 /// Open with the session database path to preserve existing definitions and history.
 pub struct Service {
     conn: Connection,
@@ -792,7 +792,7 @@ impl Service {
             if run.status == "running" {
                 run.status = "cancelled".into();
                 run.completed_at = Some(now);
-                run.error = Some("Interrupted when MonoCode last stopped.".into());
+                run.error = Some("Interrupted when SOCode last stopped.".into());
                 apply_run_summary(&mut automation, &run);
                 write_run(&tx, &run)?;
                 write_automation(&tx, &automation)?;

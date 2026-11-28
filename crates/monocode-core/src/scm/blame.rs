@@ -50,9 +50,6 @@ const ALIGN_BUDGET: Duration = Duration::from_millis(300);
 /// The repository and repository path of a file. Run from the file's own
 /// folder, so a nested checkout or one outside the project still answers.
 fn locate(path: &Path) -> Result<(PathBuf, String), String> {
-    if remote_workspace::is_remote(path) {
-        return Err("Git is not available here for remote projects.".into());
-    }
     let path = expand_home(path);
     let dir = path.parent().ok_or("Not a git repository")?;
     let name = path
@@ -577,9 +574,6 @@ pub struct LocalRepo {
 /// Whether `path` is inside a Git checkout, and its remote, from the files
 /// in its Git folder.
 pub fn local_repo(path: &Path) -> Option<LocalRepo> {
-    if remote_workspace::is_remote(path) {
-        return None;
-    }
     let (own, common) = git_dirs_of(&expand_home(path))?;
     let config = std::fs::read_to_string(common.join("config")).unwrap_or_default();
     let branch = std::fs::read_to_string(own.join("HEAD"))

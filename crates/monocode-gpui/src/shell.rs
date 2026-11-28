@@ -30,22 +30,19 @@ mod code_shell;
 #[cfg(test)]
 mod code_shell_tests;
 mod command_bar;
-mod overlay_window;
 mod database_footer;
-mod harness_footer;
 mod database_send;
 mod empty_workspace;
 mod everywhere;
 mod file_panes;
-mod github_star;
 mod group_strip;
+mod harness_footer;
 mod idle_agents;
 #[cfg(test)]
 mod image_lightbox_tests;
 mod keep_awake;
 mod layout;
 mod live_agents;
-mod mobile_host;
 pub(crate) mod modes;
 mod modes_ui;
 mod mono_panes;
@@ -55,6 +52,7 @@ mod new_chat_choice;
 mod new_chat_choice_tests;
 mod notifications;
 mod orchestration;
+mod overlay_window;
 mod picker_preferences;
 mod pinned_tabs;
 mod project_rail;
@@ -66,8 +64,7 @@ mod project_settings;
 mod project_sleep;
 mod quick_composer;
 mod rails;
-mod remote_projects;
-mod remote_sessions;
+mod remote_control;
 mod search;
 mod session_close;
 mod session_filters;
@@ -202,7 +199,6 @@ actions!(
         GitBranches,
         GitStash,
         GitUnstash,
-        CheckForUpdates,
         MinimizeWindow,
         ZoomWindow,
         ZoomIn,
@@ -682,7 +678,6 @@ pub(crate) struct Shell {
     next_session_draft: Option<String>,
     image_lightbox: Option<(Entity<crate::image_lightbox::ImageLightbox>, Subscription)>,
     app_bridge: Option<monocode_core::mono::bridge::Server>,
-    mobile: mobile_host::Mobile,
     app_results: HashMap<(i64, String), (String, Result<serde_json::Value, String>)>,
     app_pending: HashSet<(i64, String)>,
     orchestrations: HashMap<i64, orchestration::Run>,
@@ -727,11 +722,6 @@ pub(crate) struct Shell {
     #[cfg(target_os = "linux")]
     client_decorations: bool,
     store: Database,
-    remote: Arc<monocode_core::remote::Connections>,
-    remote_project_picker: Option<remote_projects::Open>,
-    remote_refreshing: bool,
-    remote_marks: HashMap<i64, (bool, bool)>,
-    _remote_clock: gpui::Task<()>,
     sessions: HashMap<i64, Entity<Conversation>>,
     /// Lightweight history index; only opened or previewed chats own GPUI entities.
     session_summaries: HashMap<i64, Session>,
@@ -755,7 +745,6 @@ pub(crate) struct Shell {
     live_next_change: u64,
     busy_sessions: HashSet<i64>,
     notification_state: notifications::State,
-    github_star: github_star::State,
     quick: crate::quick_composer::Controller,
     unseen_finished: HashSet<i64>,
     /// The question a session tab's close asks, while it is open.
@@ -1016,35 +1005,6 @@ impl Shell {
         #[cfg(test)]
         monocode_core::worktree::layout::isolate_for_tests();
         crate::accounts::install(store.clone(), cx);
-        let remote_dir = locked(&store)
-            .ok()
-            .and_then(|store| store.data_dir().map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| {
-                std::env::temp_dir().join(format!("monocode-remote-{}", std::process::id()))
-            });
-        let remote = Arc::new(monocode_core::remote::Connections::new(remote_dir));
-        monocode_core::remote::set_default_connections(remote.clone());
-        let quit_remote = remote.clone();
-        cx.on_app_quit(move |_, cx| {
-            let remote = quit_remote.clone();
-            cx.background_executor().spawn(async move {
-                remote.shutdown();
-            })
-        })
-        .detach();
-        let remote_clock = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(std::time::Duration::from_secs(3))
-                    .await;
-                if this
-                    .update(cx, |this, cx| this.refresh_remote_projects(cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
         let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
         let mut workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
         monocode_core::cli::initialize(&workspace.preferences.binary_paths);
@@ -1142,7 +1102,7 @@ impl Shell {
         });
         let worktree_focus = workspace.worktree_focus.clone();
         let session_worktrees = sidebar_metadata.worktrees;
-        let notification_state = notifications::State::new(&workspace, store.clone(), cx);
+        let notification_state = notifications::State::new(&workspace, cx);
         let classic_session_search = classic_sidebar::session_search(cx);
         let classic_search_subscription =
             classic_sidebar::bind_session_search(&classic_session_search, cx);
@@ -1161,7 +1121,6 @@ impl Shell {
             next_session_draft: None,
             image_lightbox: None,
             app_bridge: None,
-            mobile: mobile_host::Mobile::default(),
             app_results: HashMap::new(),
             app_pending: HashSet::new(),
             orchestrations: HashMap::new(),
@@ -1194,11 +1153,6 @@ impl Shell {
             #[cfg(target_os = "linux")]
             client_decorations: false,
             store,
-            remote,
-            remote_project_picker: None,
-            remote_refreshing: false,
-            remote_marks: HashMap::new(),
-            _remote_clock: remote_clock,
             sessions: HashMap::new(),
             session_summaries: HashMap::new(),
             draft_sessions: sidebar_metadata.drafts,
@@ -1214,7 +1168,6 @@ impl Shell {
             live_next_change: 1000,
             busy_sessions: HashSet::new(),
             notification_state,
-            github_star: Default::default(),
             quick: Default::default(),
             unseen_finished: HashSet::new(),
             close_dialog: None,
@@ -1485,7 +1438,7 @@ impl Shell {
         this.migrate_view_tabs(cx);
         // A Mono tab restored in front shows its page.
         this.sync_mono_focus(cx);
-        this.init_mobile_host(cx);
+        this.init_remote_control(cx);
         if let Some(id) = this.workspace.active {
             this.ensure_session(this.workspace.session_for_pane(id), cx);
             this.record_worktree_session(id, cx);
@@ -2101,7 +2054,7 @@ impl Shell {
     /// The branch button in the footer: where this checkout stands, and how to
     /// change it, whatever the right panel is showing.
     pub(super) fn git_branch_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.workspace.project.is_empty() || self.workspace.project.starts_with("remote://") {
+        if self.workspace.project.is_empty() {
             return None;
         }
         let git = self.git.read(cx);
@@ -2451,7 +2404,7 @@ impl Shell {
         };
         let answer = window.prompt(
             gpui::PromptLevel::Warning,
-            "Reload Monocode Native?",
+            "Reload SOCode?",
             Some(detail),
             &["Reload", "Cancel"],
             cx,
@@ -3244,7 +3197,7 @@ impl Shell {
     }
     /// A restored dock reopens its tabs as fresh shells once it is shown.
     fn ensure_terminals(&mut self, project: &str, cx: &mut Context<Self>) {
-        if project.starts_with("remote://") || self.project_asleep(project) {
+        if self.project_asleep(project) {
             return;
         }
         let Some(dock) = self.workspace.docks.get(project) else {
@@ -3297,11 +3250,6 @@ impl Shell {
     /// Terminal: New (cmd-`): another terminal in the project's dock, which
     /// opens if it was hidden.
     fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.project.starts_with("remote://") {
-            self.error = Some("Terminals are not available on remote projects.".into());
-            cx.notify();
-            return;
-        }
         if self.refuse_terminal_in_removed_worktree(&self.terminal_cwd(cx), cx) {
             return;
         }
@@ -3332,11 +3280,6 @@ impl Shell {
     }
     /// Terminal: Toggle (cmd-j).
     fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workspace.project.starts_with("remote://") {
-            self.error = Some("Terminals are not available on remote projects.".into());
-            cx.notify();
-            return;
-        }
         let project = self.workspace.project.clone();
         self.wake_project(&project, cx);
         let project = self.workspace.project.clone();
@@ -5661,7 +5604,9 @@ impl Shell {
     }
     /// The open menu, at its anchor.
     pub(super) fn menu_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        self.menu.as_ref().map(|open| {
+        self.menu
+            .as_ref()
+            .map(|open| {
                 let point = matches!(open.anchor, Anchor::Point(_));
                 let beside = matches!(open.target, MenuTarget::Project { .. });
                 // Context menus open at the pointer, as ExplorerMenu
@@ -5702,7 +5647,8 @@ impl Shell {
                     .when(matches!(open.target, MenuTarget::FooterChip(_)), |p| {
                         p.side(Side::Top).align(crate::popover::Align::End)
                     })
-            }).map(|popover| popover.into_any_element())
+            })
+            .map(|popover| popover.into_any_element())
     }
     pub(crate) fn open_menu(
         &mut self,
@@ -5916,9 +5862,6 @@ impl Shell {
                     MenuAction::new("open-project", "Open folder…")
                         .icon("folder-add")
                         .into(),
-                    MenuAction::new("open-remote-project", "Open folder on a machine…")
-                        .icon("globe")
-                        .into(),
                 ],
                 230.,
                 MenuStyle::Explorer,
@@ -5947,7 +5890,6 @@ impl Shell {
                 let picker = cx.new(|cx| {
                     ProjectPicker::new(&self.workspace.projects, &self.workspace.project, cx)
                         .appearance(self.workspace.project_appearance.clone())
-                        .allow_remote()
                         .monos(monos, active, cx)
                 });
                 events.push(cx.subscribe_in(
@@ -5965,10 +5907,6 @@ impl Shell {
                                 }
                             }
                             ProjectPicked::New => this.open_project(cx),
-                            ProjectPicked::Remote => {
-                                this.open_remote_project(window, cx);
-                                return;
-                            }
                         }
                         this.focus_active(window, cx);
                         this.invalidate_chrome(cx);
@@ -5988,7 +5926,6 @@ impl Shell {
                 let picker = cx.new(|cx| {
                     ProjectPicker::new(&self.workspace.projects, &self.workspace.project, cx)
                         .appearance(self.workspace.project_appearance.clone())
-                        .allow_remote()
                 });
                 events.push(cx.subscribe_in(
                     &picker,
@@ -6001,10 +5938,6 @@ impl Shell {
                             }
                             ProjectPicked::Project(_) | ProjectPicked::Mono(_) => {}
                             ProjectPicked::New => this.open_project(cx),
-                            ProjectPicked::Remote => {
-                                this.open_remote_project(window, cx);
-                                return;
-                            }
                         }
                         this.focus_active(window, cx);
                         this.invalidate_chrome(cx);
@@ -6048,9 +5981,6 @@ impl Shell {
                         MenuAction::new("project-settings", "Project settings")
                             .icon("sliders")
                             .flyout(self.project_settings_flyout(events, window, cx))
-                            .into(),
-                        MenuAction::new("open-remote-project", "Open folder on a machine…")
-                            .icon("globe")
                             .into(),
                         MenuAction::new("settings", "Settings")
                             .icon("settings")
@@ -6170,7 +6100,7 @@ impl Shell {
                     MenuAction::new("reveal", REVEAL_LABEL)
                         .icon("folder-open")
                         .into(),
-                    self.external_editor_menu(path).into(),
+                    self.external_editor_menu().into(),
                     MenuItem::Separator,
                     self.project_notification_menu(path).into(),
                     self.browser_profile_menu(path).into(),
@@ -6233,7 +6163,6 @@ impl Shell {
             MenuTarget::Folder(folder) => self.run_folder_menu(folder, action, window, cx),
             MenuTarget::ProjectRailAdd => match action {
                 "open-project" => self.open_project(cx),
-                "open-remote-project" => self.open_remote_project(window, cx),
                 _ => {}
             },
             MenuTarget::CompactProjectPicker => {}
@@ -6263,8 +6192,6 @@ impl Shell {
                 // "Project settings" opens the project's menu beside its row.
                 if action == "settings" {
                     self.open_settings(crate::settings::Section::General, window, cx);
-                } else if action == "open-remote-project" {
-                    self.open_remote_project(window, cx);
                 } else if action == "project-settings" {
                     let at = row
                         .map_or_else(Point::default, |r| Point::new(r.right(), r.top() - px(8.)));
@@ -6301,12 +6228,7 @@ impl Shell {
                         self.project_order_changed(&path, cx);
                     }
                 } else if action == "reveal" {
-                    if path.starts_with("remote://") {
-                        self.error = Some("Remote folders stay on their host machine.".into());
-                        cx.notify();
-                    } else {
-                        cx.reveal_path(std::path::Path::new(&path));
-                    }
+                    cx.reveal_path(std::path::Path::new(&path));
                 } else if action == "new-worktree" {
                     self.open_create_worktree_dialog(
                         path,
@@ -7332,15 +7254,7 @@ impl Shell {
                                 ),
                         )
                         .child(self.virtual_sidebar(cx))
-                        .children(live_agents)
-                        .child(self.app_update_footer(cx))
-                        // The Focused layout has no project rail footer to hold it.
-                        .when(!self.workspace.classic_layout, |d| {
-                            d.children(
-                                self.github_star_prompt(cx)
-                                    .map(|prompt| div().mx_2().my_2().child(prompt)),
-                            )
-                        }),
+                        .children(live_agents),
                 ),
             )
             .when(!self.workspace.classic_layout, |d| {
@@ -7837,7 +7751,7 @@ impl Render for Shell {
             });
         }
         // A link clicked in this window's views (a terminal, a reply) that
-        // opens in Monocode's browser.
+        // opens in SOCode's browser.
         if browser_links::pending(cx) {
             let this = cx.entity();
             window.defer(cx, move |window, cx| {
@@ -8043,7 +7957,6 @@ impl Render for Shell {
                     this.window_activation_changed(window.is_window_active(), cx);
                 }));
             self.start_native_notifications(cx);
-            self.check_github_star(false, cx);
             let shell = cx.entity().downgrade();
             window.on_window_should_close(cx, move |window, cx| {
                 shell
@@ -8076,7 +7989,6 @@ impl Render for Shell {
                         this.close_preview(cx);
                     } else {
                         this.resume_git(cx);
-                        this.check_github_star(true, cx);
                         if let Some(center) = crate::accounts::get(cx) {
                             center.update(cx, |center, cx| center.app_reactivated(cx));
                         }
@@ -8167,7 +8079,7 @@ impl Render for Shell {
             .id("monocode-workspace")
             .relative()
             .role(Role::Application)
-            .aria_label("Monocode Native")
+            .aria_label("SOCode")
             .key_context(if browser_mode {
                 "Workspace BrowserMode"
             } else {
@@ -8237,8 +8149,7 @@ impl Render for Shell {
                     // project, not in its root: look for it before giving up.
                     // Chips in a reply arrive already joined to the project
                     // root, so what counts is a missing path inside it.
-                    let loose = !cwd.starts_with("remote://")
-                        && std::path::Path::new(&path).starts_with(&cwd)
+                    let loose = std::path::Path::new(&path).starts_with(&cwd)
                         && !std::path::Path::new(&path).exists();
                     if loose {
                         this.open_loose_reference(event.0.clone(), cwd, window, cx);
@@ -8339,11 +8250,6 @@ impl Render for Shell {
                     changes.toggle_branch_picker(crate::changes::BranchPlace::Modal, window, cx)
                 })
             }))
-            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
-                this.notification_state
-                    .updater
-                    .update(cx, |updater, cx| updater.check(true, cx));
-            }))
             .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
                 this.step_ui_scale(1, cx);
@@ -8364,10 +8270,10 @@ impl Render for Shell {
                 this.open_settings(crate::settings::Section::Appearance, window, cx)
             }))
             .on_action(|_: &About, window, cx| {
-                let detail = format!("Version {}", crate::notifications::updater::version());
+                let detail = format!("Version {}", crate::version());
                 drop(window.prompt(
                     gpui::PromptLevel::Info,
-                    "Monocode Native",
+                    "SOCode",
                     Some(&detail),
                     &["OK"],
                     cx,
@@ -8516,10 +8422,6 @@ impl Render for Shell {
                     return;
                 }
                 if this.cancel_classic_sidebar_tab(cx) {
-                    return;
-                }
-                if this.remote_project_picker.is_some() {
-                    this.close_remote_project(window, cx);
                     return;
                 }
                 if this.palette.is_some() {
@@ -8737,7 +8639,11 @@ impl Render for Shell {
             .children(self.peek_watch(window, cx))
             .child(self.notices_overlay(cx))
             // In Browser mode the menu draws in the child window.
-            .children((!self.browse_overlay_wanted()).then(|| self.menu_layer(cx)).flatten())
+            .children(
+                (!self.browse_overlay_wanted())
+                    .then(|| self.menu_layer(cx))
+                    .flatten(),
+            )
             .children(self.drag_ghost(cx))
             .children(self.background_modal(window, cx))
             .children((self.file_history.as_ref()).map(|(dialog, _)| {
@@ -8751,17 +8657,10 @@ impl Render for Shell {
             .children(self.browser_history_modal(window, cx))
             .children(self.git_overlays(window, cx))
             .children(self.search_modal(window, cx))
-            .children(self.remote_project_modal(window, cx))
-            .children(self.notice_modals(window, cx))
             .children(self.close_session_modal(window, cx))
             .children(self.worktree_modals(window, cx))
             .children(self.folder_picker_popover(window, cx))
             .children(crate::accounts::get(cx))
-            .children(
-                self.settings
-                    .clone()
-                    .and_then(|view| view.update(cx, |view, cx| view.mobile_overlay(window, cx))),
-            )
             .children(
                 self.image_lightbox
                     .as_ref()
@@ -10274,7 +10173,7 @@ mod tests {
             .unwrap();
         cx.run_until_parked();
         // Pin → Rename → Copy session ID, open it, then skip the harness ID
-        // (this session has none) for the MonoCode one.
+        // (this session has none) for the SOCode one.
         cx.simulate_keystrokes(window.into(), "down down right down enter");
         cx.run_until_parked();
         window

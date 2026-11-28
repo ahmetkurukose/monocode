@@ -345,11 +345,11 @@ fn providers_are_handed_the_stdio_server() {
         (ENV_ENDPOINT.to_owned(), "127.0.0.1:9".to_owned()),
         (ENV_TOKEN.to_owned(), "secret".to_owned()),
         (ENV_SESSION.to_owned(), "7".to_owned()),
-        (ENV_EXECUTABLE.to_owned(), "/Apps/Monocode".to_owned()),
+        (ENV_EXECUTABLE.to_owned(), "/Apps/SOCode".to_owned()),
     ]);
     assert_eq!(
         mcp_server(&environment).unwrap(),
-        json!({"type":"stdio","command":"/Apps/Monocode","args":["browser-mcp"]})
+        json!({"type":"stdio","command":"/Apps/SOCode","args":["browser-mcp"]})
     );
     let acp = acp_server(&environment).unwrap();
     assert_eq!(acp["name"], SERVER_NAME);
@@ -408,7 +408,7 @@ fn the_stdio_server_speaks_one_json_frame_per_line() {
     assert_eq!(frames[4]["result"]["isError"], true);
     assert_eq!(
         frames[4]["result"]["content"][0]["text"],
-        "The browser tools are only available inside a Monocode session"
+        "The browser tools are only available inside a SOCode session"
     );
     // A frame cut off before its line end, or longer than a frame may be,
     // ends the server rather than being guessed at.

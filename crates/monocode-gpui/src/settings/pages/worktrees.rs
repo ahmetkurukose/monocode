@@ -314,7 +314,7 @@ impl SettingsView {
             Some("worktree-show-external"),
             false,
             "Show other worktrees",
-            Some("List worktrees made outside Monocode with this project's.".into()),
+            Some("List worktrees made outside SOCode with this project's.".into()),
             vec![toggle],
         ));
         Some(self.group(

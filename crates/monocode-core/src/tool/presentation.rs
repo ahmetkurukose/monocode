@@ -338,7 +338,7 @@ pub(super) fn present(call: &ToolCall, fallback_cwd: Option<&str>) -> ToolPresen
     shown.target = shown.target.lines().next().unwrap_or("").into();
     shown
 }
-/// A step of Monocode's own visual tools.
+/// A step of SOCode's own visual tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VisualStep {
     Docs,
@@ -346,7 +346,7 @@ pub enum VisualStep {
     Show,
 }
 
-/// Recognizes Monocode's visual tools however a provider names an MCP tool:
+/// Recognizes SOCode's visual tools however a provider names an MCP tool:
 /// `visual_show`, `monocode_visual:visual_show`,
 /// `mcp__monocode_visual__visual_show` or `monocode_visual.visual_show`.
 pub fn visual_tool(name: &str) -> Option<VisualStep> {
@@ -376,7 +376,7 @@ pub fn app_tool(name: &str) -> bool {
 }
 
 /// The action of a Mono's app CLI call in a shell command:
-/// `'/Applications/Monocode.app/…/monocode-gpui' app memory.add --json …`.
+/// `'/Applications/SOCode.app/…/monocode-gpui' app memory.add --json …`.
 pub fn app_cli_action(command: &str) -> Option<&str> {
     let words: Vec<&str> = command.split_whitespace().collect();
     words.windows(3).find_map(|w| {
@@ -852,7 +852,7 @@ mod tests {
         assert!(!app_tool("mcp__monocode_visual__visual_show"));
         assert_eq!(
             app_cli_action(
-                r#"'/Applications/Monocode.app/Contents/MacOS/monocode-gpui' app memory.add --json '{"fact":"x"}'"#
+                r#"'/Applications/SOCode.app/Contents/MacOS/monocode-gpui' app memory.add --json '{"fact":"x"}'"#
             ),
             Some("memory.add")
         );

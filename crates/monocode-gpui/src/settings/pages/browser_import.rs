@@ -195,7 +195,7 @@ impl SettingsView {
                 }
                 if summary.cookies_google > 0 {
                     notes.push(
-                        "Google and YouTube cookies were left out: sign in to Google in Monocode directly."
+                        "Google and YouTube cookies were left out: sign in to Google in SOCode directly."
                             .into(),
                     );
                 }
@@ -208,7 +208,7 @@ impl SettingsView {
             {
                 set(
                     ImportStatus::Running(format!(
-                        "Saving {} passwords… macOS may ask to allow Monocode to use its Keychain item.",
+                        "Saving {} passwords… macOS may ask to allow SOCode to use its Keychain item.",
                         read.logins.len()
                     )),
                     cx,
@@ -245,7 +245,7 @@ impl SettingsView {
             Some("browser-import"),
             first,
             "Import from another browser",
-            Some("Cookies and saved passwords from Chrome, Arc or Brave, once; importing again merges, and the newer password wins. Passwords go to Saved passwords below. Google sign-ins stay behind: sign in to Google in Monocode directly.".into()),
+            Some("Cookies and saved passwords from Chrome, Arc or Brave, once; importing again merges, and the newer password wins. Passwords go to Saved passwords below. Google sign-ins stay behind: sign in to Google in SOCode directly.".into()),
             vec![
                 secondary_button("browser-import-open", "Import…", false, false)
                     .child(if open { "Close" } else { "Import…" })

@@ -116,7 +116,7 @@ pub(crate) struct Changes {
     pr_branch: Option<String>,
     pr_request: u64,
     /// A PR on a branch named for a monday.com item, waiting for the team to
-    /// say whether Monocode may update the item.
+    /// say whether SOCode may update the item.
     tracker_ask: Option<TrackerAsk>,
     /// Write-backs that failed this run, not retried until the app restarts.
     tracker_failed: std::collections::HashSet<String>,
@@ -528,7 +528,7 @@ impl Changes {
     fn fail(error: String, window: &mut Window, cx: &mut App) {
         drop(window.prompt(PromptLevel::Critical, &error, None, &["OK"], cx));
     }
-    /// confirmNative: Tauri's `ask` with the OK label it was given.
+    /// confirmNative: the earlier desktop app's `ask` with the OK label it was given.
     fn confirm(
         message: String,
         ok: &'static str,
@@ -1576,37 +1576,6 @@ pub(crate) fn generate_commit_message(
             format!("Could not generate a commit message. Model replied: {snippet}")
         }
     })
-}
-
-/// generatePrContent, falling back to the commits, then `gh pr create`; the
-/// new pull request's URL. Blocking.
-pub(crate) fn create_pr_blocking(
-    harness: Option<TextHarness>,
-    cwd: &std::path::Path,
-) -> Result<String, String> {
-    let range = scm::range_context(cwd)?;
-    let parsed = harness.and_then(|harness| {
-        let output = text_prompt(
-            harness,
-            cwd.to_path_buf(),
-            scm::pr_content_prompt(&range),
-            Arc::new(AtomicBool::new(false)),
-        )
-        .ok()?;
-        scm::parse_pr_content(&output)
-    });
-    let first = range.commit_summary.lines().next().unwrap_or("").trim();
-    let title = parsed
-        .as_ref()
-        .map(|(t, _)| t.clone())
-        .filter(|t| !t.is_empty())
-        .or_else(|| (!first.is_empty()).then(|| first.to_owned()))
-        .unwrap_or_else(|| format!("Update {}", range.head));
-    let body = parsed
-        .map(|(_, b)| b)
-        .filter(|b| !b.is_empty())
-        .unwrap_or_else(|| range.commit_summary.trim().to_owned());
-    scm::pr_create(cwd, &title, &body, &range.base, &range.head)
 }
 
 /// A one-shot text turn on the bounded background path session titles use:

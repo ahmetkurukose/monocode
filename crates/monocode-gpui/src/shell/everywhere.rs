@@ -287,11 +287,8 @@ impl Shell {
         add("App", "Settings", "sliders", || Box::new(OpenSettings));
         add("App", "Open Inbox", "inbox-hi", || Box::new(OpenInbox));
         add("App", "Open Notes", "sticky-note", || Box::new(OpenNotes));
-        add("App", "Check for Updates", "arrow-down-circle", || {
-            Box::new(CheckForUpdates)
-        });
         add("App", "Reload", "refresh-cw", || Box::new(Reload));
-        add("App", "About Monocode", "sparkles", || Box::new(About));
+        add("App", "About SOCode", "sparkles", || Box::new(About));
         add("Window", "Minimize", "minus-sign", || {
             Box::new(MinimizeWindow)
         });

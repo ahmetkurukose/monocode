@@ -133,11 +133,10 @@ fn ordinal(path: &str) -> usize {
 
 impl Shell {
     /// Read `project`'s worktrees in the background unless they are known and fresh
-    /// or already being read. Remote projects have no worktree rows.
+    /// or already being read.
     pub(super) fn ensure_rail_worktrees(&mut self, project: &str, cx: &mut Context<Self>) {
         let cache = &self.rail_worktrees;
-        if monocode_core::files::remote::is_remote(Path::new(project))
-            || cache.loading.contains_key(project)
+        if cache.loading.contains_key(project)
             || (cache.lists.contains_key(project) && !cache.stale.contains(project))
         {
             return;

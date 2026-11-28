@@ -222,7 +222,6 @@ pub(crate) fn origin_branch_exists(cwd: &Path, branch: &str) -> bool {
 /// Whether `name` is usable as a new branch (`git check-ref-format --branch`, no leading
 /// `-`/`@`), for live validation in the UI.
 pub fn validate_branch(cwd: &Path, name: &str) -> Result<(), String> {
-    super::ensure_local(cwd)?;
     crate::git::valid_branch(cwd, name)
 }
 

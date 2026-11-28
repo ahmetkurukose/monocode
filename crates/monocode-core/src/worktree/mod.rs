@@ -1,8 +1,7 @@
 //! Orca-style worktrees: first-class checkouts owned by a project, created under a
 //! central root (`~/monocode/workspaces/<repo>/<slug>`). Git is the source of truth for
-//! structure; Monocode only stores overlay metadata in the native settings table.
-//! See `docs/native/worktrees.md`. Local projects only: every entry point that touches
-//! a repository returns [`REMOTE_UNAVAILABLE`] for `remote://` paths.
+//! structure; SOCode only stores overlay metadata in the native settings table.
+//! See `docs/native/worktrees.md`.
 //!
 //! Public API (all errors are user-facing `String`s):
 //!
@@ -92,8 +91,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Error returned for `remote://` projects; callers keep the old path for those.
-pub const REMOTE_UNAVAILABLE: &str = "Worktrees are not available for remote projects yet.";
 
 /// Creation progress, reported in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,14 +100,6 @@ pub enum Phase {
     CheckingOut { percent: Option<u8> },
     CopyingFiles,
     Done,
-}
-
-pub(crate) fn ensure_local(path: &Path) -> Result<(), String> {
-    if crate::files::remote::is_remote(path) {
-        Err(REMOTE_UNAVAILABLE.into())
-    } else {
-        Ok(())
-    }
 }
 
 pub(crate) fn lock(
@@ -142,7 +131,6 @@ fn failure(out: &std::process::Output) -> String {
 
 /// Run Git and return stdout, or stderr as the error.
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    ensure_local(cwd)?;
     let out = crate::process::output(&mut command(cwd, args))
         .map_err(|e| format!("Could not run Git: {e}"))?;
     if !out.status.success() {
@@ -153,18 +141,16 @@ pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Whether Git exits successfully (used for `--quiet`/`--verify` probes).
 pub(crate) fn git_ok(cwd: &Path, args: &[&str]) -> bool {
-    !crate::files::remote::is_remote(cwd)
-        && crate::process::status(
-            command(cwd, args)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null()),
-        )
-        .is_ok_and(|s| s.success())
+    crate::process::status(
+        command(cwd, args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .is_ok_and(|s| s.success())
 }
 
 /// Run Git with `input` on stdin; returns `(exit code, stdout)`.
 pub(crate) fn git_input(cwd: &Path, args: &[&str], input: &[u8]) -> Result<(i32, String), String> {
-    ensure_local(cwd)?;
     let mut child = crate::process::spawn(
         command(cwd, args)
             .stdin(Stdio::piped())
@@ -238,7 +224,6 @@ pub(crate) fn git_live(
     timeout: Option<Duration>,
     on_stderr: &mut dyn FnMut(&str),
 ) -> Result<String, String> {
-    ensure_local(cwd)?;
     let mut command = command(cwd, args);
     #[cfg(unix)]
     {

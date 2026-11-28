@@ -30,11 +30,11 @@ impl SettingsView {
             self.row(
                 Some("browser-all-links"),
                 true,
-                "Open all links in Monocode",
+                "Open all links in SOCode",
                 Some("Web links in replies and terminals open in a browser tab. Off, only local addresses such as a dev server's do, and the rest open in your browser. ⇧-click a link to open it in the other one.".into()),
                 vec![self.toggle(
                     "browser-all-links",
-                    "Open all links in Monocode",
+                    "Open all links in SOCode",
                     p.browser_all_links,
                     false,
                     cx,
@@ -98,7 +98,7 @@ impl SettingsView {
         p: &crate::settings::Preferences,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut description = "Tools outside Monocode, such as Playwright or dev-browser, may drive this project's pages through a private local address. Sessions Monocode starts get it on their own.".to_owned();
+        let mut description = "Tools outside SOCode, such as Playwright or dev-browser, may drive this project's pages through a private local address. Sessions SOCode starts get it on their own.".to_owned();
         match &self.browser_endpoint {
             Some(Ok(())) => description.push_str(" Endpoint copied."),
             Some(Err(error)) => description.push_str(&format!(" {error}.")),

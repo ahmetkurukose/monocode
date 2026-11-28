@@ -3,8 +3,8 @@
 //! runs [`send::send`] on a background thread.
 //!
 //! The Postman file is the format. It is read and written in place
-//! ([`collection`]), so a collection round-trips through Monocode without
-//! losing the parts Monocode does not use.
+//! ([`collection`]), so a collection round-trips through SOCode without
+//! losing the parts SOCode does not use.
 
 pub mod agent;
 pub mod collection;

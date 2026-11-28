@@ -68,7 +68,7 @@ Durum: bitti. Kararlar `context.md`'de (K54–K68). Kod `browser/cef-spike`'ta v
   - Bluetooth izni ve güç durumu kontrol ediliyor; sorun varsa bant çıkıyor.
   - Agent `passkeyRequest`'i görüyor ve `browser_dialog dismiss` ile iptal edebiliyor.
   - Dev bundle'ı, varsa "Monocode Local Signing" sertifikasıyla imzalanıyor
-    (`scripts/native-dev-signing-cert.sh`).
+    (`scripts/signing-cert.sh`).
   - Dağıtım entitlement'larına `com.apple.security.device.bluetooth` eklendi.
 - **Mikrofon.** Sayfanın `getUserMedia`'sı, macOS kararı yoksa uygulama soruyu önce kendisi
   sorana kadar tutuluyor (`browser::media`).

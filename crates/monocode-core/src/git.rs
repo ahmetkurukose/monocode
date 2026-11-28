@@ -1,7 +1,6 @@
 //! Working-copy operations used by the native composer. Git protects dirty files;
 //! these operations never force a checkout, stash, or discard changes.
 pub mod naming;
-mod remote;
 pub mod report;
 use serde::Deserialize;
 use std::{
@@ -33,9 +32,6 @@ pub struct Snapshot {
     pub worktrees: Vec<Worktree>,
 }
 pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    if crate::files::remote::is_remote(cwd) {
-        return Err("This isn’t available for projects on another machine yet.".into());
-    }
     let mut command = Command::new("git");
     command
         .current_dir(cwd)
@@ -175,9 +171,6 @@ pub fn commit_files(cwd: &Path, commit: &str) -> Result<Vec<CommitFile>, String>
         .collect())
 }
 pub fn snapshot(cwd: &Path) -> Result<Snapshot, String> {
-    if crate::files::remote::is_remote(cwd) {
-        return remote::snapshot(cwd);
-    }
     let root = git(cwd, &["rev-parse", "--show-toplevel"])?;
     let current = git(cwd, &["symbolic-ref", "--short", "HEAD"])
         .ok()
@@ -231,9 +224,6 @@ pub fn snapshot(cwd: &Path) -> Result<Snapshot, String> {
 
 /// Listing working copies does not require reading every local/remote branch.
 pub fn worktrees(cwd: &Path) -> Result<Vec<Worktree>, String> {
-    if crate::files::remote::is_remote(cwd) {
-        return remote::worktrees(cwd);
-    }
     let mut trees = Vec::new();
     let mut tree = Worktree::default();
     for field in git(cwd, &["worktree", "list", "--porcelain", "-z"])?.split('\0') {
@@ -260,9 +250,6 @@ pub(crate) fn valid_branch(cwd: &Path, name: &str) -> Result<(), String> {
     git(cwd, &["check-ref-format", "--branch", name]).map(|_| ())
 }
 pub fn checkout(cwd: &Path, branch: &Branch) -> Result<(), String> {
-    if crate::files::remote::is_remote(cwd) {
-        return remote::checkout(cwd, branch);
-    }
     valid_branch(cwd, &branch.name)?;
     if let Some(remote) = &branch.remote {
         // A remote branch whose local twin exists just switches to the twin;
@@ -316,9 +303,6 @@ fn parse_track(track: &str) -> (i64, i64) {
 }
 /// Branches with upstream and drift, the default branch and recent checkouts.
 pub fn branch_info(cwd: &Path) -> Result<BranchInfo, String> {
-    if crate::files::remote::is_remote(cwd) {
-        return Err("This isn’t available for projects on another machine yet.".into());
-    }
     git(cwd, &["rev-parse", "--show-toplevel"])?;
     let current = git(cwd, &["symbolic-ref", "--short", "HEAD"])
         .ok()
@@ -402,9 +386,6 @@ pub fn branch_info(cwd: &Path) -> Result<BranchInfo, String> {
 }
 /// A new branch from `base` (the current commit when `None`), checked out.
 pub fn create_branch_from(cwd: &Path, name: &str, base: Option<&str>) -> Result<(), String> {
-    if crate::files::remote::is_remote(cwd) {
-        return remote::create_branch(cwd, name);
-    }
     valid_branch(cwd, name)?;
     let mut args = vec!["switch", "-c", name];
     if let Some(base) = base {
@@ -437,27 +418,11 @@ pub fn delete_branch(cwd: &Path, name: &str, force: bool) -> Result<(), String> 
     Ok(())
 }
 pub fn create_branch(cwd: &Path, name: &str) -> Result<(), String> {
-    if crate::files::remote::is_remote(cwd) {
-        return remote::create_branch(cwd, name);
-    }
     valid_branch(cwd, name)?;
     git(cwd, &["switch", "-c", name])?;
     Ok(())
 }
 pub fn create_worktree(cwd: &Path, base: &str, session: i64) -> Result<PathBuf, String> {
-    if crate::files::remote::is_remote(cwd) {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis();
-        return remote::create_worktree(
-            cwd,
-            &format!("mc/native-{session}-{stamp}"),
-            Some(base),
-            false,
-        )
-        .map(|tree| PathBuf::from(tree.path));
-    }
     let state = snapshot(cwd)?;
     let main = state.worktrees.first().ok_or("No working copies found")?;
     let main = Path::new(&main.path);
@@ -509,9 +474,6 @@ pub fn create_project_worktree(
     base: Option<&str>,
     existing: bool,
 ) -> Result<Worktree, String> {
-    if crate::files::remote::is_remote(cwd) {
-        return remote::create_worktree(cwd, branch.trim(), base, existing);
-    }
     let branch = branch.trim();
     valid_branch(cwd, branch)?;
     let state = snapshot(cwd)?;

@@ -319,13 +319,13 @@ impl SettingsView {
                     })
                     .when(!l.unsupported.is_empty(), |d| {
                         d.child(small(
-                            format!("Not available in Monocode's browser: {}.", l.unsupported.join(", ")),
+                            format!("Not available in SOCode's browser: {}.", l.unsupported.join(", ")),
                             0.5,
                         ))
                     })
                     .when(l.id == PROTON_PASS_ID && l.enabled, |d| {
                         d.child(small(
-                            "While it is on, Monocode's own password manager neither saves nor fills; Proton Pass does.".into(),
+                            "While it is on, SOCode's own password manager neither saves nor fills; Proton Pass does.".into(),
                             0.5,
                         ))
                     })

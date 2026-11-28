@@ -310,7 +310,7 @@ fn integrations_hosts_the_trackers_and_inbox_keeps_its_notifications(cx: &mut Te
         .iter()
         .position(|s| *s == Section::Integrations)
         .unwrap();
-    assert_eq!(app[at - 1], Section::Connections, "right after Connections");
+    assert_eq!(app[at - 1], Section::General, "right after General");
     assert_eq!(Section::Integrations.id(), "integrations");
     for query in ["monday", "jira", "linear", "gitlab"] {
         assert!(

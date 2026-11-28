@@ -1,4 +1,4 @@
-//! Child policy extracted from src-tauri/src/background_work.rs.
+//! Child policy extracted from the earlier desktop app.
 //!
 //! Every child must start through `posix_spawn`, never `fork`: this process
 //! hosts Chromium, and a forked child can hang before `exec` on a lock
@@ -407,7 +407,7 @@ impl Drop for Registration {
 pub fn shutdown_all() {
     QUITTING.store(true, Ordering::SeqCst);
     // Cancel first so providers can abort their remote turn (OpenCode's managed
-    // service outlives MonoCode) and workers can settle their rows.
+    // service outlives SOCode) and workers can settle their rows.
     cancel_turns();
     // Most providers stop well within this; a slower one is killed below.
     drain_turns(std::time::Duration::from_millis(750));
@@ -416,7 +416,7 @@ pub fn shutdown_all() {
 }
 
 /// The note on a tool a quit cut short. It is an interruption, not a failure.
-pub const INTERRUPTED_BY_QUIT: &str = "Interrupted when MonoCode quit.";
+pub const INTERRUPTED_BY_QUIT: &str = "Interrupted when SOCode quit.";
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
 /// Set under the `active` lock when the quit takes its final list of children.

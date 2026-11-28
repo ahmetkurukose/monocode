@@ -16,7 +16,6 @@ mod outline;
 mod perf_scroll;
 pub(crate) mod phases;
 mod provider_switch;
-mod remote_plans;
 pub(crate) mod selection;
 pub(crate) mod subagents;
 pub(crate) mod tasks;
@@ -143,7 +142,6 @@ struct RenderedBlock {
 }
 #[derive(Clone)]
 enum Body {
-    RemotePlan(crate::conversation::remote_plans::Plan),
     SavedDraft,
     Markdown(Arc<MarkdownRow>),
     /// A dithered break between text replies in one Mono turn.
@@ -2869,7 +2867,7 @@ impl TranscriptView {
         crate::notifications::delivery::clip_body(&text)
     }
 
-    /// Tauri's appendUser: paint the prompt and working receipt in the send
+    /// The earlier desktop app's appendUser: paint the prompt and working receipt in the send
     /// handler. The worker replaces these same rows after saving them. Build
     /// the attachment manifest without touching the filesystem on the UI thread.
     pub(crate) fn submit_prompt(
@@ -3485,19 +3483,6 @@ impl TranscriptView {
                     self.rows.push(UiRow {
                         key: (0, 0),
                         body: Body::Interjection(note),
-                        message,
-                        first: false,
-                        last: false,
-                        work: false,
-                        work_tail: false,
-                        thought_phase: None,
-                    });
-                }
-            } else if role == "remote-plan" {
-                if let Ok(plan) = serde_json::from_str(&text) {
-                    self.rows.push(UiRow {
-                        key: (0, 0),
-                        body: Body::RemotePlan(plan),
                         message,
                         first: false,
                         last: false,
@@ -4919,7 +4904,6 @@ impl TranscriptView {
         );
         let body = match row.body {
             Body::GitAction(card) => self.git_card_row(&card, message_start, cx),
-            Body::RemotePlan(plan) => self.remote_plan_card(&plan, cx),
             Body::Visual(document) => self.visual_row(message_start, document, cx),
             Body::Interjection(ref note) => {
                 let open = self.expanded.contains(&message_start);
@@ -6239,9 +6223,9 @@ mod mono_status_tests {
         assert_eq!(
             label(vec![
                 prompt.clone(),
-                row("reasoning", "**Finding the Monocode repo**\n\nLooking…")
+                row("reasoning", "**Finding the SOCode repo**\n\nLooking…")
             ]),
-            "Finding the Monocode repo…"
+            "Finding the SOCode repo…"
         );
         // Raw thinking prose has no heading, so it stays generic.
         assert_eq!(
@@ -7060,7 +7044,7 @@ mod scroll_tests {
         let start = serde_json::to_string(&ToolCall {
             id: "t".into(),
             name: "exec_command".into(),
-            input: r#"{"cmd":"'/Applications/Monocode Native.app/Contents/MacOS/monocode-gpui' app sessions.start --json '{}'"}"#.into(),
+            input: r#"{"cmd":"'/Applications/SOCode.app/Contents/MacOS/monocode-gpui' app sessions.start --json '{}'"}"#.into(),
             output: r#"{"ok":true,"result":{"sessionId":776,"accepted":true}}"#.into(),
             state: ToolState::Completed,
             panel: None,

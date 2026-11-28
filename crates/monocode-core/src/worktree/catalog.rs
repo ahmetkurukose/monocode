@@ -85,7 +85,6 @@ pub(crate) fn inside(path: &Path, dir: &Path) -> bool {
 
 /// The repository's worktrees with ownership, from already-loaded metas.
 pub fn list_with(cwd: &Path, metas: &[WorktreeMeta]) -> Result<Vec<Entry>, String> {
-    super::ensure_local(cwd)?;
     let trees = registered(cwd)?;
     let Some(main) = trees.first().map(|t| PathBuf::from(&t.path)) else {
         return Ok(Vec::new());
@@ -147,7 +146,6 @@ pub fn list_in(cwd: &Path, store: &Mutex<Store>) -> Result<Vec<Entry>, String> {
 
 /// `(main checkout key, registered worktree keys)`, or `None` without any worktree.
 fn live_keys(cwd: &Path) -> Result<Option<(String, HashSet<String>)>, String> {
-    super::ensure_local(cwd)?;
     let trees = registered(cwd)?;
     let Some(main) = trees.first() else {
         return Ok(None);
@@ -369,7 +367,5 @@ mod tests {
         let s = store.try_lock().expect("not left locked");
         assert!(meta::load(&s, &created.path).unwrap().is_some());
         drop(s);
-        assert!(list_in(Path::new("remote://env/x"), &store).is_err());
-        assert!(reconcile_in(Path::new("remote://env/x"), &store).is_err());
     }
 }

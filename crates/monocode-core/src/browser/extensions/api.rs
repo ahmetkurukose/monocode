@@ -68,7 +68,7 @@ pub fn missing_permission(api: &str, permission: &str) -> String {
 
 /// A method the layer knows of but does not run.
 pub fn unsupported(api: &str) -> String {
-    format!("{api} is not supported in Monocode's browser.")
+    format!("{api} is not supported in SOCode's browser.")
 }
 
 #[cfg(test)]

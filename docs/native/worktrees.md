@@ -1,10 +1,7 @@
 # Worktrees (GPUI) — Orca-style model
 
 Status: implemented (core, every create caller, Create/Delete dialogs, Settings, rail
-tree rows). Scope: the native GPUI app only (`crates/monocode-core`,
-`crates/monocode-gpui`). Tauri/React and `host/` are untouched. Remote (SSH) projects keep
-the old `git::create_project_worktree` → `git::remote` path from a reduced Create dialog
-(branch, start from, existing branch); everything below is local-only. User-facing summary:
+tree rows). Scope: `crates/monocode-core` and `crates/monocode-gpui`. User-facing summary:
 [README › Worktrees](README.md#worktrees).
 
 ## 0. Decisions (from the user)
@@ -21,7 +18,7 @@ the old `git::create_project_worktree` → `git::remote` path from a reduced Cre
 
 A worktree is a first-class object owned by a project (the main checkout), not a
 session setting. Git is the source of truth for structure (`git worktree list
---porcelain -z`); Monocode stores only overlay metadata.
+--porcelain -z`); SOCode stores only overlay metadata.
 
 - **id / key**: `files::path_key(canonical path)`.
 - **WorktreeMeta** (native settings, key `worktree:<path_key>`, JSON):
@@ -164,8 +161,7 @@ call just created, delete meta; never touch pre-existing branches.
    Setup: Run / Skip (shown only when a script exists; shows the script if not yet approved).
    The "Start from" placeholder names the saved default base only while it still resolves,
    else the detected one. Entry points: worktree switcher "New worktree…", rail project
-   context menu "New worktree…" (both also for remote Git projects, which get the reduced
-   form), Settings → Worktrees "Create". Submit closes the dialog; creation runs in the
+   context menu "New worktree…", Settings → Worktrees "Create". Submit closes the dialog; creation runs in the
    background.
 2. **Pending creation**: a row under the project in the rail tree and in the switcher with the
    phase text / percent; failure → toast with Retry. Success → the worktree becomes the

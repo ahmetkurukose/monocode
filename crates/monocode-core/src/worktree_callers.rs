@@ -1,5 +1,4 @@
-//! The app's create entry points on top of [`crate::worktree`]: local projects go
-//! through `worktree::create`, `remote://` projects keep the old `git` path. Also
+//! The app's create entry points on top of [`crate::worktree`], and
 //! listing/reconciling without holding the database lock while Git runs.
 use crate::{
     git,
@@ -41,7 +40,7 @@ pub struct SessionWorktree {
 /// A session's first-send worktree (composer "New worktree", automations, API
 /// `workspaceMode: worktree`). Local: named from the first prompt, branched from
 /// `base`, else `HEAD` for the API, automations and the phone, else the repository's
-/// default base. Remote: the old temporary branch.
+/// default base.
 pub fn for_session(
     cwd: &Path,
     base_ref: Option<&str>,
@@ -61,18 +60,11 @@ pub fn for_session_named(
     base_ref: Option<&str>,
     prompt: &str,
     name: Option<&str>,
-    session: i64,
+    // Which conversation asks; nothing depends on it now.
+    _session: i64,
     created_by: CreatedBy,
     store: &Mutex<Store>,
 ) -> Result<SessionWorktree, String> {
-    if crate::files::remote::is_remote(cwd) {
-        return git::create_worktree(cwd, base_ref.unwrap_or("HEAD"), session).map(|path| {
-            SessionWorktree {
-                path,
-                warnings: Vec::new(),
-            }
-        });
-    }
     let request = CreateRequest {
         base: base_for(created_by, base_ref),
         created_by,
@@ -103,9 +95,6 @@ pub fn named(
     store: &Mutex<Store>,
 ) -> Result<git::Worktree, String> {
     let name = name.trim();
-    if crate::files::remote::is_remote(cwd) {
-        return git::create_project_worktree(cwd, name, base_ref, existing);
-    }
     if created_by == CreatedBy::Api {
         git::valid_branch(cwd, name)?;
     }

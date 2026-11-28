@@ -185,8 +185,8 @@ impl WorktreesPane {
             self.rows = None;
             self.project = project.clone();
         }
-        if project.is_empty() || monocode_core::files::remote::is_remote(Path::new(&project)) {
-            self.rows = Some(Err(worktree::REMOTE_UNAVAILABLE.into()));
+        if project.is_empty() {
+            self.rows = Some(Err("Open a project to see its worktrees.".into()));
             cx.notify();
             return;
         }

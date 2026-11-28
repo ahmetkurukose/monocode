@@ -51,7 +51,6 @@ pub fn repo_dir(root: &Path, main: &Path) -> PathBuf {
 
 /// The primary checkout of the repository containing `cwd`.
 pub fn main_checkout(cwd: &Path) -> Result<PathBuf, String> {
-    super::ensure_local(cwd)?;
     let trees = crate::git::worktrees(cwd)?;
     let main = trees.first().ok_or("No working copies found")?;
     Ok(super::canonical(Path::new(&main.path)))

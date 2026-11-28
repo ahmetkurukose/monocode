@@ -155,7 +155,7 @@ fn imported(
 #[test]
 fn imported_logins_merge_by_site_and_user_and_the_newer_password_wins() {
     let vault = Vault::in_memory(key()).unwrap();
-    // Saved here at 1000 (Monocode's own sign-ins: changed then).
+    // Saved here at 1000 (SOCode's own sign-ins: changed then).
     let alice = vault.save("https://a.test/", "alice", "one", 1000).unwrap();
     let bob = vault.save("https://b.test/", "bob", "mine", 1000).unwrap();
     let carol = vault

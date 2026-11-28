@@ -1,5 +1,5 @@
-//! Provider trees a previous MonoCode left running after a crash, force-quit
-//! or a quit that skipped `process::shutdown_all`. Ported from the Tauri
+//! Provider trees a previous SOCode left running after a crash, force-quit
+//! or a quit that skipped `process::shutdown_all`. Ported from the earlier desktop app
 //! harness reaper. Every provider child carries `MONOCODE_HARNESS_PARENT`, so
 //! only agent CLIs whose recorded parent is gone are killed.
 

@@ -718,7 +718,7 @@ impl Client {
             "initialize",
             json!({
                 "processId": std::process::id(),
-                "clientInfo": { "name": "Monocode" },
+                "clientInfo": { "name": "SOCode" },
                 "rootPath": options.root.to_string_lossy(),
                 "rootUri": uri,
                 "workspaceFolders": [{ "uri": uri, "name": folder_name(&options.root) }],

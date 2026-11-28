@@ -2,7 +2,7 @@
 //! display link restarts through the `log` crate, and without a logger those
 //! reports were dropped, so a window that stopped repainting left no trace.
 //! Warnings from every crate, plus the macOS window's info lines, go to
-//! `~/Library/Logs/Monocode Native/gpui.log`. A run with a data folder of
+//! `~/Library/Logs/SOCode/gpui.log`. A run with a data folder of
 //! its own (`MONOCODE_NATIVE_DATA_DIR`, tests and development runs) logs
 //! into `<that folder>/Logs` instead, and `MONOCODE_NATIVE_LOG_DIR` names
 //! the folder outright: such runs never write the user's log.
@@ -37,7 +37,7 @@ fn directory() -> Option<PathBuf> {
     if let Some(data) = std::env::var_os("MONOCODE_NATIVE_DATA_DIR").filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(data).join("Logs"));
     }
-    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/Monocode Native"))
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Logs/SOCode"))
 }
 
 pub(crate) fn init() {

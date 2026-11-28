@@ -374,19 +374,13 @@ impl Shell {
                 ),
             )
             .children(live_agents)
-            .when(!self.workspace.project_rail_open, |d| {
-                d.child(self.app_update_footer(cx))
-            })
             .children(self.classic_worktree_popover(cx))
             .children(self.classic_session_preview(cx))
             .into_any()
     }
 
     fn classic_workspace_picker(&self, cx: &Context<Self>) -> AnyElement {
-        if self.workspace.project.is_empty()
-            || self.workspace.project == "~"
-            || self.workspace.project.starts_with("remote://")
-        {
+        if self.workspace.project.is_empty() || self.workspace.project == "~" {
             return div()
                 .flex_1()
                 .min_w_0()

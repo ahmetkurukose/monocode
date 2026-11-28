@@ -711,9 +711,9 @@ impl Shell {
                 let pre = &info.preflight;
                 needs_force = pre.needs_force();
                 let owner = match info.ownership {
-                    Ownership::Managed => "Managed by Monocode",
-                    Ownership::Legacy => "Legacy Monocode worktree",
-                    Ownership::External => "Made outside Monocode",
+                    Ownership::Managed => "Managed by SOCode",
+                    Ownership::Legacy => "Legacy SOCode worktree",
+                    Ownership::External => "Made outside SOCode",
                     Ownership::Main => "Main checkout",
                 };
                 details = details.child(line(

@@ -1,5 +1,5 @@
 //! QuickComposer.tsx: the Spotlight-style panel opened by the global shortcut
-//! and the menu bar. It floats over other apps without activating MonoCode,
+//! and the menu bar. It floats over other apps without activating SOCode,
 //! keeps its draft across a dismiss, and opens its pickers below the toolbar
 //! so the prompt never moves.
 use crate::{
@@ -43,7 +43,7 @@ const COMMANDS: [(Command, &str); 4] = [
     ),
     (
         Command::Operator,
-        "Give this thread access to MonoCode sessions, folders, and notes.",
+        "Give this thread access to SOCode sessions, folders, and notes.",
     ),
     (Command::Orchestrator, "Plan and coordinate agent work."),
     (
@@ -338,7 +338,7 @@ impl QuickComposer {
     }
     fn update_placeholder(&mut self, cx: &mut Context<Self>) {
         let text = if self.cwd.is_empty() {
-            "Open a project in MonoCode first".to_owned()
+            "Open a project in SOCode first".to_owned()
         } else {
             format!(
                 "Start a {} session in {}…",
@@ -541,7 +541,7 @@ impl QuickComposer {
                 self.picker_events =
                     Some(
                         cx.subscribe_in(&list, window, |this, _, picked: &ModelPicked, _, cx| {
-                            // As Tauri's selector: picking keeps it open, so the
+                            // As the earlier desktop app's selector: picking keeps it open, so the
                             // effort beneath can follow the new model.
                             this.set_model(picked.0, picked.1.clone(), cx);
                             if let Some(list) = this.models.clone() {

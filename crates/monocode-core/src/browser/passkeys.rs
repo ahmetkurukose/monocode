@@ -152,7 +152,7 @@ impl PasskeyNote {
         let meaning = match (self.pending, self.reason) {
             (false, _) => "the passkey request ended (signed in, failed or cancelled)",
             (true, Some(PasskeyBlock::BluetoothDenied)) => {
-                "the page waits for a passkey, but macOS does not let Monocode use Bluetooth, which signing in with a phone needs; the user can allow it in System Settings (the page shows a bar), or cancel the request with browser_dialog dismiss"
+                "the page waits for a passkey, but macOS does not let SOCode use Bluetooth, which signing in with a phone needs; the user can allow it in System Settings (the page shows a bar), or cancel the request with browser_dialog dismiss"
             }
             (true, Some(PasskeyBlock::BluetoothOff)) => {
                 "the page waits for a passkey, but Bluetooth is off, which signing in with a phone needs; ask the user to turn it on, or cancel the request with browser_dialog dismiss"

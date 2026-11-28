@@ -121,7 +121,7 @@ pub async fn client_options(
         options.tls = Some(Tls::Enabled(TlsOptions::default()));
     }
     options.app_name = Some(if source.application_name.is_empty() {
-        "Monocode".to_owned()
+        "SOCode".to_owned()
     } else {
         source.application_name.clone()
     });

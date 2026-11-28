@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Section {
     #[default]
+    // A saved "connections" page, which is gone, opens this one.
+    #[serde(alias = "connections")]
     General,
-    Connections,
     Integrations,
     Appearance,
     Terminal,
@@ -28,7 +29,6 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
         "App",
         &[
             Section::General,
-            Section::Connections,
             Section::Integrations,
             Section::Appearance,
             Section::Terminal,
@@ -53,9 +53,8 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 15] = [
+    pub(crate) const ALL: [Section; 14] = [
         Section::General,
-        Section::Connections,
         Section::Integrations,
         Section::Appearance,
         Section::Terminal,
@@ -73,7 +72,6 @@ impl Section {
     pub(crate) fn id(self) -> &'static str {
         match self {
             Section::General => "general",
-            Section::Connections => "connections",
             Section::Integrations => "integrations",
             Section::Appearance => "appearance",
             Section::Terminal => "terminal",
@@ -92,7 +90,6 @@ impl Section {
     pub(crate) fn label(self) -> &'static str {
         match self {
             Section::General => "General",
-            Section::Connections => "Connections",
             Section::Integrations => "Integrations",
             Section::Appearance => "Appearance",
             Section::Terminal => "Terminal",
@@ -111,9 +108,8 @@ impl Section {
     pub(crate) fn description(self) -> &'static str {
         match self {
             Section::General => {
-                "The build you are running, how MonoCode reaches you, and the panels it shows."
+                "The build you are running, how SOCode reaches you, and the panels it shows."
             }
-            Section::Connections => "Connect your machines and run agents remotely through SSH.",
             Section::Integrations => {
                 "Work trackers and code hosts the Inbox reads, and the board each project works from."
             }
@@ -133,7 +129,7 @@ impl Section {
                 "How transcripts read, what the composer does with a follow-up, how files save, and how diffs open."
             }
             Section::Providers => {
-                "Provider accounts, agent CLIs MonoCode can drive, and the model new sessions start with."
+                "Provider accounts, agent CLIs SOCode can drive, and the model new sessions start with."
             }
             Section::Mcp => "Find MCP servers across providers and manage their connections.",
             Section::Skills => {
@@ -148,7 +144,6 @@ impl Section {
     fn keywords(self) -> &'static str {
         match self {
             Section::General => "version update sounds notifications notes rail",
-            Section::Connections => "ssh remote host machine server environment always on",
             Section::Integrations => {
                 "monday tracker board item github gitlab linear jira atlassian azure devops connect token integration"
             }
@@ -180,7 +175,6 @@ impl Section {
     pub(crate) fn icon(self) -> &'static str {
         match self {
             Section::General => "sliders",
-            Section::Connections => "internet",
             Section::Integrations => "kanban",
             Section::Appearance => "palette",
             Section::Terminal => "terminal",
@@ -217,24 +211,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         Section::Terminal,
         "Copy on select",
         "selection clipboard copy highlight iterm",
-    ),
-    (
-        "remote-machines",
-        Section::Connections,
-        "Your machines",
-        "ssh remote connect host server environment",
-    ),
-    (
-        "mobile-access",
-        Section::Connections,
-        "Your phones",
-        "phone iphone android mobile app pair qr code device revoke remove testflight",
-    ),
-    (
-        "mobile-remote",
-        Section::Connections,
-        "Connect away from home",
-        "router port upnp nat remote address public hostname vpn wifi",
     ),
     (
         "mcp-servers",
@@ -335,7 +311,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "browser-all-links",
         Section::Browser,
-        "Open all links in Monocode",
+        "Open all links in SOCode",
         "browser web links localhost dev server system default chromium shift click",
     ),
     (
@@ -618,7 +594,7 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
     (
         "claude-entrypoint",
         Section::Providers,
-        "Identify as Monocode to Claude",
+        "Identify as SOCode to Claude",
         "entrypoint sdk-cli label usage limit 5-hour window rate experimental",
     ),
     (

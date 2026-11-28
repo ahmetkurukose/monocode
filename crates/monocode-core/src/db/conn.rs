@@ -119,7 +119,7 @@ pub fn config(source: &DataSource, password: Option<&str>) -> Config {
         .user(&source.user)
         .connect_timeout(Duration::from_secs(10))
         .application_name(if source.application_name.is_empty() {
-            "Monocode"
+            "SOCode"
         } else {
             &source.application_name
         });

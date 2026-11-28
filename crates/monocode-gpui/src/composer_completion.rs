@@ -325,7 +325,7 @@ impl Completion {
         commands
     }
     /// A skill or provider command already named `/{name}`, which wins over
-    /// MonoCode's own command of the same name.
+    /// SOCode's own command of the same name.
     pub(crate) fn has_user_command(&self, name: &str) -> bool {
         self.skills
             .iter()
@@ -345,9 +345,6 @@ impl Completion {
         cx.notify();
     }
     pub(crate) fn prepare_prompt(&self, text: &str) -> String {
-        if self.cwd.starts_with("remote://") {
-            return text.to_owned();
-        }
         let text = self.expand_mentions(text);
         let text = monocode_core::provider::native_prompt(self.provider, &text);
         let text = self
@@ -425,14 +422,6 @@ impl Completion {
         cx.notify();
     }
     fn sync(&mut self, cx: &mut Context<Self>) {
-        if self.cwd.starts_with("remote://") {
-            self.choices.clear();
-            self.token = None;
-            self.input.update(cx, |input, cx| {
-                input.highlight_composer_tokens(Vec::new(), cx)
-            });
-            return;
-        }
         let disabled = cx
             .try_global::<crate::settings::Preferences>()
             .map(|p| p.disabled_skill_paths.clone())
@@ -712,11 +701,7 @@ impl Completion {
                     "Orchestrator",
                     "Plan and coordinate agent work",
                 ),
-                (
-                    "operator",
-                    "Operator",
-                    "Give this thread access to MonoCode",
-                ),
+                ("operator", "Operator", "Give this thread access to SOCode"),
                 ("plan", "Plan mode", "Review a plan before building"),
                 (
                     "btw",
@@ -745,11 +730,19 @@ impl Completion {
                     "Visualize",
                     "Create an inline visual of this topic or a specific request",
                 ),
+                (
+                    "rc",
+                    "Remote Control",
+                    "Continue this conversation on claude.ai or in the Claude phone app",
+                ),
             ]
             .into_iter()
             .enumerate()
             {
                 if matches!(id, "stage" | "commit") && self.has_user_command(id) {
+                    continue;
+                }
+                if id == "rc" && self.provider != monocode_core::provider::Kind::Claude {
                     continue;
                 }
                 if id == "btw"
@@ -778,7 +771,7 @@ impl Completion {
                             builtin: Some(id),
                             mode: (!matches!(
                                 id,
-                                "compact" | "btw" | "stage" | "commit" | "visualize"
+                                "compact" | "btw" | "stage" | "commit" | "visualize" | "rc"
                             ))
                             .then_some(id),
                             file: false,

@@ -244,21 +244,13 @@ impl Shell {
 
     /// Runs `then` once the project has a session to own a pane: right away
     /// when the project has one, else after a blank one is created, unopened,
-    /// in the background. `what` names the pane for the remote project case.
+    /// in the background.
     pub(super) fn with_pane_owner(
         &mut self,
-        what: &str,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let cwd = self.workspace.project.clone();
-        if cwd.starts_with("remote://") {
-            self.error = Some(format!(
-                "Open a session in this project before opening {what}"
-            ));
-            cx.notify();
-            return;
-        }
         // A second request while the first session is being made waits for
         // its own turn instead of creating another.
         let key = format!("owner\0{cwd}");

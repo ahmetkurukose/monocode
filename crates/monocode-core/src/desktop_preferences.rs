@@ -17,22 +17,6 @@ pub struct DesktopPreferences {
 }
 
 impl DesktopPreferences {
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.values
-            .iter()
-            .map(|(key, value)| (key.as_str(), value.as_str()))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_values(values: &[(&str, Value)]) -> Self {
-        Self {
-            values: values
-                .iter()
-                .map(|(key, value)| ((*key).into(), value.to_string()))
-                .collect(),
-            available: true,
-        }
-    }
     /// Only the actual desktop data directory may read the desktop webview.
     /// Isolated development databases and copies never inherit personal settings.
     /// Read committed SQLite/WAL data once when opening a store. The store owns
@@ -541,7 +525,7 @@ mod tests {
     fn reads_webkit_utf16_and_excludes_development_origins() {
         let root = tempfile::tempdir().unwrap();
         for (name, scheme, label) in [
-            ("production", "tauri", "Monocode 🦀"),
+            ("production", "tauri", "SOCode 🦀"),
             ("development", "http", "Stale name"),
         ] {
             let path = root.path().join(name).join(name);
@@ -558,7 +542,7 @@ mod tests {
             .unwrap();
         }
         let preferences = DesktopPreferences::load_webkit(root.path());
-        assert_eq!(preferences.get("monocode.test"), Some("Monocode 🦀"));
+        assert_eq!(preferences.get("monocode.test"), Some("SOCode 🦀"));
         assert!(!desktop_origin(&origin("http", "localhost")));
         assert!(desktop_origin(&origin("https", "tauri.localhost")));
         assert!(!desktop_origin(b"tauri localhost"));
@@ -586,7 +570,7 @@ mod tests {
             ),
             (
                 "monocode:tab-group:labels",
-                json!({"/code/agent-terminal":"Monocode"}),
+                json!({"/code/agent-terminal":"SOCode"}),
             ),
             (
                 "monocode:tab-group:logos",
@@ -604,7 +588,7 @@ mod tests {
         assert!(workspace["active"].is_null());
         assert_eq!(
             workspace["project_appearance"]["/code/agent-terminal"]["name"],
-            "Monocode"
+            "SOCode"
         );
         assert_eq!(
             workspace["project_appearance"]["/code/agent-terminal"]["logo"],
@@ -757,8 +741,9 @@ mod tests {
         );
         assert!(
             preferences
-                .entries()
-                .any(|(key, _)| key.starts_with("monocode")),
+                .values
+                .keys()
+                .any(|key| key.starts_with("monocode")),
             "desktop webview storage had no monocode keys"
         );
     }

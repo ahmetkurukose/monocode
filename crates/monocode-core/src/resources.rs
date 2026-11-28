@@ -1,5 +1,5 @@
-//! System pressure and the processes MonoCode owns, extracted from
-//! src-tauri/src/resources.rs and resourcePressure.ts.
+//! System pressure and the processes SOCode owns, extracted from
+//! resourcePressure.ts.
 use crate::process::{self, Agent};
 use std::collections::{HashMap, HashSet};
 use std::process::Command;
@@ -276,7 +276,7 @@ fn validate_tool<'a>(
     processes: &HashMap<u32, Process>,
     roots: &'a [Agent],
 ) -> Result<&'a Agent, String> {
-    let root = owner(pid, processes, roots).ok_or("This process is no longer owned by MonoCode")?;
+    let root = owner(pid, processes, roots).ok_or("This process is no longer owned by SOCode")?;
     if identity(root.pid) != root.identity {
         return Err("The owning agent has exited or changed".into());
     }
@@ -287,7 +287,7 @@ fn validate_tool<'a>(
         return Err("This process has exited or changed; refresh the list".into());
     }
     if !live_descendant(pid, root.pid, root.identity.as_deref().unwrap_or_default()) {
-        return Err("This process is no longer owned by MonoCode".into());
+        return Err("This process is no longer owned by SOCode".into());
     }
     Ok(root)
 }

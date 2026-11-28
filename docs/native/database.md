@@ -1,6 +1,6 @@
 # Database (PostgreSQL) — uygulama planı
 
-Monocode Native'e, sol menüdeki Inbox / Notes / Automations ile aynı kalıpta
+SOCode'e, sol menüdeki Inbox / Notes / Automations ile aynı kalıpta
 bir **Database** görünümü. Yalnızca PostgreSQL. Arayüz düzeni IntelliJ'in
 Database aracından (openidea'nın da aldığı yerden): solda veri kaynağı ağacı,
 sağ üstte SQL konsolu, sağ altta sonuç grid'i.
@@ -12,7 +12,7 @@ Durum: uygulandı (PostgreSQL, MongoDB, tüneller, footer, `monocode_db` MCP). B
 | Karar | Seçim | Neden |
 |---|---|---|
 | Sürücü | `tokio-postgres` (`NoTls` ile başla) | `simple_query` her değeri metin getirir, tip bazlı decode yok; `CancelToken` ile sunucu tarafı iptal; sqlx'e göre çok daha hafif derleme. |
-| Bağlantı kaynağı | Monocode'un kendi listesi; tüneli de kendisi açar (§14) | dbports ve SOCket'in işi Rust ile içeri alındı: tünel tanımı veri kaynağının parçası, harici bir araca bağımlılık yok. Var olan dbports / SOCket / shell tanımları içe aktarılır. |
+| Bağlantı kaynağı | SOCode'un kendi listesi; tüneli de kendisi açar (§14) | dbports ve SOCket'in işi Rust ile içeri alındı: tünel tanımı veri kaynağının parçası, harici bir araca bağımlılık yok. Var olan dbports / SOCket / shell tanımları içe aktarılır. |
 | openidea'dan alınanlar | model (`source.rs`), `split.rs`, introspection SQL'leri, `QueryResult` şekli, arayüz düzeni | UI (React) ve sürücü katmanı (`conn.rs`, sqlx çok-sürücülü) alınmaz. Referans commit: openidea `f665beb1`. |
 | Şifre | işletim sistemi anahtarlığı (`keyring`, zaten bağımlılıkta) | openidea ile aynı; dosyada düz metin yok. |
 | Saklama | global (uygulama verisi dizini) | DB'ler projeden bağımsız kullanılıyor. Proje etiketi ileride. |
@@ -94,7 +94,7 @@ pub struct DataSource {
     pub read_only: bool,       // default_transaction_read_only=on
     pub color: Option<DbColor>,// sekme/rozet rengi (prod kırmızı gibi)
     pub comment: String,
-    pub application_name: String, // varsayılan "Monocode"
+    pub application_name: String, // varsayılan "SOCode"
     pub statement_timeout_ms: Option<u32>,
     pub search_path: Option<String>,
 }
@@ -295,7 +295,7 @@ LocalDBPortManager (dbports) ile SOCket'in veritabanı tarafı Rust ile içeri a
 ### Tünel (`monocode-core/src/db/tunnel.rs`)
 - `DataSource.tunnel: Option<Tunnel>` — `alloydb` | `cloudsql` | `kubectl` (port-forward) | `custom` (`sh -c`).
   Yerel port kaynağın `port`'u, host loopback. Aynı portu paylaşan kaynaklar aynı tüneli kullanır; durum porta göre tutulur.
-- Proxy bağımsız oturumda başlar (setsid), Monocode kapansa da açık kalır. Durum tek `lsof` çağrısıyla:
+- Proxy bağımsız oturumda başlar (setsid), SOCode kapansa da açık kalır. Durum tek `lsof` çağrısıyla:
   çalışıyor / açılıyor / başarısız (logun son satırı, gcloud oturum ipuçlarıyla) / port başkasında.
 - `Connection::connect` port dinlemiyorsa önce tüneli açar (`conn::set_tunnel_dir`): konsol, ağaç, Test Connection
   ve ajanlar aynı yoldan geçer. Aynı tüneli iki kez açmamak için port başına kilit dosyası.

@@ -1488,9 +1488,6 @@ fn read_preview(path: &str, line: u32, query: String, flags: ContentFlags) -> Pr
         flags,
         error: Some(error.to_owned().into()),
     };
-    if path.starts_with("remote://") {
-        return fail("No preview for remote files");
-    }
     let image = std::path::Path::new(path)
         .extension()
         .and_then(|e| e.to_str())

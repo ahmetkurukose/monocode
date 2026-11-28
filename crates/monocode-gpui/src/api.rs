@@ -1932,7 +1932,7 @@ impl ApiView {
         self.tabs.iter().map(|t| t.draft.name.clone()).collect()
     }
 
-    // ---- from the rest of Monocode ----
+    // ---- from the rest of SOCode ----
 
     /// Makes a request of a cURL command (from a reply) in the project's
     /// collection and opens it.

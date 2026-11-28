@@ -173,11 +173,11 @@ impl BrowserPage {
         let privacy = "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth";
         let (text, settings) = match bar {
             Bar::NotAsked => (
-                "To sign in with your phone, Monocode needs Bluetooth. If macOS asks, allow it, then cancel and start signing in again: this attempt cannot reach your phone.",
+                "To sign in with your phone, SOCode needs Bluetooth. If macOS asks, allow it, then cancel and start signing in again: this attempt cannot reach your phone.",
                 privacy,
             ),
             Bar::Blocked(PasskeyBlock::BluetoothDenied) => (
-                "To sign in with your phone, Monocode needs Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth, then try again (macOS may ask you to reopen Monocode).",
+                "To sign in with your phone, SOCode needs Bluetooth. Allow it in System Settings → Privacy & Security → Bluetooth, then try again (macOS may ask you to reopen SOCode).",
                 privacy,
             ),
             Bar::Blocked(PasskeyBlock::BluetoothOff) => (

@@ -193,7 +193,7 @@ pub(crate) fn pick(id: &str, window: &mut Window, cx: &mut App) {
             );
         }
         "open" => {
-            // A dev server's address is local, so it opens in Monocode
+            // A dev server's address is local, so it opens in SOCode
             // unless ⇧ is held or the run announced some other host.
             if let Some(url) = &info.url {
                 crate::shell::browser_links::open_link(url, window.modifiers().shift, window, cx);

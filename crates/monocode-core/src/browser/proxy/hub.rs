@@ -25,15 +25,15 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     rc::{Rc, Weak},
-    sync::{Mutex, PoisonError, mpsc},
+    sync::{mpsc, Mutex, PoisonError},
     time::Duration,
 };
 
 use futures_util::{
-    FutureExt as _,
     future::{self, Either, LocalBoxFuture},
+    FutureExt as _,
 };
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 
 use super::Input;
 use crate::browser::{
@@ -1230,7 +1230,7 @@ fn browser_command(client: &Rc<Client>, request: Request) -> Option<LocalBoxFutu
         ),
         "Browser.close" | "Browser.crash" | "Browser.crashGpuProcess" => {
             let refusal =
-                failed("Monocode's browser is not closed over CDP; close its pages instead");
+                failed("SOCode's browser is not closed over CDP; close its pages instead");
             client.reply(&request, Err(refusal));
             None
         }
@@ -1245,7 +1245,7 @@ fn browser_command(client: &Rc<Client>, request: Request) -> Option<LocalBoxFutu
         }
         "Target.createBrowserContext" | "Target.disposeBrowserContext" => {
             let refusal = failed(
-                "Monocode's browser has one browser context per project; new ones are not supported",
+                "SOCode's browser has one browser context per project; new ones are not supported",
             );
             client.reply(&request, Err(refusal));
             None
@@ -1628,7 +1628,7 @@ fn tab_command(client: &Rc<Client>, request: Request) -> Option<LocalBoxFuture<'
 fn refusal(method: &str, params: &Value, children: &RefCell<HashSet<String>>) -> Option<Failure> {
     if REFUSED_ON_PAGES.contains(&method) {
         return Some(failed(format!(
-            "'{method}' is not allowed on Monocode's pages"
+            "'{method}' is not allowed on SOCode's pages"
         )));
     }
     if !method.starts_with("Target.") || method == "Target.activateTarget" {

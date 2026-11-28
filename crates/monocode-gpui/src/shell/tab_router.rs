@@ -290,7 +290,7 @@ impl Shell {
         let Some(owner) = self.file_owner() else {
             // No chat to own it yet: the project gets a blank one first.
             if self.empty_workspace_showing(cx) {
-                self.with_pane_owner("a file", cx, move |this, window, cx| {
+                self.with_pane_owner(cx, move |this, window, cx| {
                     this.open_review_tab(tab, how, window, cx)
                 });
             }

@@ -61,7 +61,7 @@ impl DbKind {
     }
 }
 
-/// What agents in Monocode sessions may do with a data source through the
+/// What agents in SOCode sessions may do with a data source through the
 /// built-in `monocode_db` MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -215,7 +215,7 @@ impl Default for DataSource {
             read_only: true,
             color: None,
             comment: String::new(),
-            application_name: "Monocode".into(),
+            application_name: "SOCode".into(),
             statement_timeout_ms: None,
             search_path: None,
             projects: Vec::new(),

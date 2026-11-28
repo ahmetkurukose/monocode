@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// Tauri's application-data location, keyed by its bundle identifier.
+/// The earlier desktop app's application-data location, keyed by its bundle identifier.
 pub fn monocode_database() -> PathBuf {
     #[cfg(target_os = "macos")]
     let base = crate::accounts::home()
@@ -87,7 +87,7 @@ fn import_sessions(
     ] {
         if !columns.contains(required) {
             return Err(invalid(format!(
-                "Not a Monocode session database (missing {required})"
+                "Not a SOCode session database (missing {required})"
             )));
         }
     }
@@ -574,7 +574,7 @@ mod tests {
         let error = store
             .import_monocode(&dir.path().join("native.sqlite3"))
             .unwrap_err();
-        assert!(error.contains("Not a Monocode session database"));
+        assert!(error.contains("Not a SOCode session database"));
     }
 
     #[test]

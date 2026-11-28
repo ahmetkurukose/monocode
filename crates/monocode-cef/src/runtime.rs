@@ -20,7 +20,7 @@ pub const FRAMEWORK_SWITCH: &str = "monocode-cef-framework";
 /// The keychain item Chromium keeps its cookie and storage key in (macOS).
 /// Our own: CEF's default, "Chromium Safe Storage", is the item of the
 /// Chromium browser the user may have installed.
-pub const KEYCHAIN_SERVICE: &str = "Monocode Browser Safe Storage";
+pub const KEYCHAIN_SERVICE: &str = "SOCode Browser Safe Storage";
 pub const KEYCHAIN_ACCOUNT: &str = "Monocode";
 
 /// Whether the keychain can keep the app's access across builds: true when
@@ -40,7 +40,7 @@ pub struct RuntimeConfig {
     /// `Chromium Embedded Framework.framework`, in the app bundle.
     pub framework_dir: PathBuf,
     /// The helper executable for child processes. On macOS the main helper,
-    /// `…/Monocode Helper.app/Contents/MacOS/Monocode Helper`; the GPU,
+    /// `…/SOCode Helper.app/Contents/MacOS/SOCode Helper`; the GPU,
     /// Renderer, Plugin and Alerts variants sit beside it.
     pub helper: PathBuf,
     /// Root of all browser profiles (`root_cache_path`).

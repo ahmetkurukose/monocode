@@ -267,7 +267,7 @@ the main window instead.
 
 ### Little window
 
-A link another app hands to Monocode, or one a routing rule sends there,
+A link another app hands to SOCode, or one a routing rule sends there,
 opens in the Little window, as SOCode's (Arc's Little Arc): a 1000×760
 window of its own, without the sidebar (`shell/browse_little.rs`). Its
 46-point header holds the traffic lights, Back, Forward and Reload, the
@@ -284,7 +284,7 @@ agents' browser tools do not see it. While Chromium has the keyboard, a key
 monitor of the window's own hands ⌘O, ⌘W, ⇧⌘C, ⌘R, ⌘[ and ⌘] to it.
 
 For other apps' links to arrive, the bundle declares the `http` and
-`https` schemes (`scripts/bundle-native-macos.sh`), so Monocode can be
+`https` schemes (`scripts/bundle-macos.sh`), so SOCode can be
 picked as the default browser; `main.rs` passes what macOS opens to
 `browser_links::open_external`.
 
@@ -305,12 +305,12 @@ without its subdomains). It sends the link to:
 | Little window | A new Little window |
 | System browser | The user's own browser |
 
-Without a rule, a link clicked in Monocode follows K19 (a local address in
-Monocode, the rest in the system browser; "Open all links in Monocode"
-sends every one to Monocode), and a link from another app opens in the
+Without a rule, a link clicked in SOCode follows K19 (a local address in
+SOCode, the rest in the system browser; "Open all links in SOCode"
+sends every one to SOCode), and a link from another app opens in the
 Little window. ⇧-click opens what would go to the system browser in
-Monocode, and anything else in the system browser. A link from another app
-never goes back to the system browser (Monocode may be it): there the Little
+SOCode, and anything else in the system browser. A link from another app
+never goes back to the system browser (SOCode may be it): there the Little
 window stands in. Links that are not web pages always go to the system.
 
 Rules are saved with the preferences (`Preferences::browser_link_routes`).

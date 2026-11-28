@@ -285,6 +285,34 @@ mod tests {
     }
 
     #[test]
+    fn a_turn_that_only_sets_up_remote_control_says_nothing_in_the_conversation() {
+        let (store, id, history) = conversation();
+        let mut summary = locked(&store).unwrap().sessions().unwrap().pop().unwrap();
+        // Stopped before a provider launches; an unknown one could not anyway.
+        summary.provider = "invalid-test-provider".into();
+        let (tx, rx) = async_channel::bounded(8);
+        let (_control, controls) = std::sync::mpsc::channel();
+        run_turn(
+            summary,
+            String::new(),
+            Settings {
+                remote_turn: monocode_core::agent::RemoteTurn::Sync,
+                ..Default::default()
+            },
+            controls,
+            store.clone(),
+            Arc::new(AtomicBool::new(true)),
+            tx,
+        );
+        let result = rx.try_recv().unwrap();
+        assert!(result.finished);
+        assert_eq!(result.status, "Ready");
+        assert!(result.rows.is_empty(), "no prompt and no reply are shown");
+        assert_eq!(locked(&store).unwrap().load(id).unwrap().rows, history.rows);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn rejected_preflight_preserves_existing_history_without_a_provider_launch() {
         let (store, id, transcript) = conversation();
         let summary = locked(&store).unwrap().sessions().unwrap().pop().unwrap();

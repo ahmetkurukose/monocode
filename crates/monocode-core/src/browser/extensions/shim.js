@@ -1,5 +1,5 @@
 // The `chrome.*` API of one extension (docs/native/browser/context.md K69),
-// bridged to Monocode. It runs first in every context of the extension,
+// bridged to SOCode. It runs first in every context of the extension,
 // configured by `globalThis.__MCEXT_CFG` (see scripts.rs):
 //
 // - mode "page": extension pages (popup, options, tabs, iframes in web
@@ -182,7 +182,7 @@
   /// A method answered by the app as `api`, its arguments mapped by `prep`.
   const remote = (api, prep) => asyncMethod((...a) => call(api, prep ? prep(a) : a));
   /// Known, not run here: fails the Chrome way.
-  const unsupported = (api) => asyncMethod(() => { throw ERR(api + " is not supported in Monocode's browser."); });
+  const unsupported = (api) => asyncMethod(() => { throw ERR(api + " is not supported in SOCode's browser."); });
 
   // ---- events ----
   const listeners = new Map();

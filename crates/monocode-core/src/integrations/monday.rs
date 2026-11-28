@@ -35,7 +35,7 @@ impl Transport for Http {
             .set("Authorization", token)
             .set("API-Version", API_VERSION)
             .set("Content-Type", "application/json")
-            .set("User-Agent", "Monocode")
+            .set("User-Agent", "SOCode")
             .send_string(&body.to_string())
         {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,

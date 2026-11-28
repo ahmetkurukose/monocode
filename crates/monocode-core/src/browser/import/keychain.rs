@@ -1,6 +1,6 @@
 //! The browser's Safe Storage password, from the user's login Keychain.
 //!
-//! Reading another app's item makes macOS ask once ("Monocode wants to use
+//! Reading another app's item makes macOS ask once ("SOCode wants to use
 //! your confidential information stored in "Chrome Safe Storage""); the
 //! import asks once per browser and keeps nothing.
 

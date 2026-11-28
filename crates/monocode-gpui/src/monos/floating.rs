@@ -1,5 +1,5 @@
 //! FloatingMonoChat.tsx: the menu bar's chat panel. It floats over other
-//! apps without activating MonoCode, and its rail moves between Monos without
+//! apps without activating SOCode, and its rail moves between Monos without
 //! touching the workspace window's selection.
 use super::*;
 use gpui::{Bounds, WindowBounds, WindowKind, WindowOptions, point, size};
@@ -22,7 +22,7 @@ fn hide(window: &mut Window) {
     #[cfg(any(not(target_os = "macos"), test))]
     window.remove_window();
 }
-/// Blank chrome moves the panel, as `data-tauri-drag-region` does.
+/// Blank chrome moves the panel, as a drag region does.
 fn drag(window: &mut Window) {
     #[cfg(target_os = "macos")]
     window.start_window_move();
@@ -199,7 +199,7 @@ impl Floating {
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
                         // Shown here in place of the chat that asked, as in
-                        // Tauri; the workspace keeps its own selection.
+                        // the earlier desktop app; the workspace keeps its own selection.
                         let id = this.owner.update(cx, |owner, cx| {
                             let projects = owner
                                 .roster
@@ -277,12 +277,12 @@ impl Floating {
                 )
             })
             .child(
-                header_button("floating-reveal", "Open in MonoCode", "external-link").on_click(
+                header_button("floating-reveal", "Open in SOCode", "external-link").on_click(
                     cx.listener(|this, _, window, cx| {
                         let id = this.selected.clone();
                         let owner = this.owner.clone();
                         let parent = owner.read(cx).parent_window;
-                        // As Tauri's reveal: the workspace takes the chat over,
+                        // As the earlier desktop app's reveal: the workspace takes the chat over,
                         // so this panel steps aside.
                         this.close(window, cx);
                         let app: &mut App = cx;
@@ -483,7 +483,7 @@ impl Monos {
         }
         cx.notify();
     }
-    /// Tauri's floating `create`: add a Mono without opening it in the
+    /// The earlier desktop app's floating `create`: add a Mono without opening it in the
     /// workspace, so the panel that asked can show it.
     pub(super) fn create_floating(
         &mut self,
@@ -546,7 +546,7 @@ impl Monos {
             Some(display) => {
                 let area = display.visible_bounds();
                 let height = px(HEIGHT).min(area.size.height - px(2. * MARGIN));
-                // Each further panel steps down and left, as Tauri's do.
+                // Each further panel steps down and left, as the earlier desktop app's do.
                 let offset = px((shown % 8) as f32 * 28.);
                 Bounds {
                     origin: point(

@@ -5,7 +5,7 @@ contract the parts are built against; each part's section is filled in by whoeve
 
 ## 1. Goal
 
-Monocode is an agent development environment, not an IDE. This adds the three things that
+SOCode is an agent development environment, not an IDE. This adds the three things that
 most often send its user to an IDE, and no more:
 
 1. **Run**: run configurations per project, "run this file / this test", output in the dock.
@@ -748,7 +748,7 @@ larger repository is its own checkout. It also applies the setting below and reg
 `shutdown` for quit.
 
 **The server.** `code::bridge`, built like `db_bridge.rs`: a listener on `127.0.0.1`,
-a random token per agent session, and the stdio subcommand `code-mcp` of the Monocode
+a random token per agent session, and the stdio subcommand `code-mcp` of the SOCode
 binary, which each provider is handed when a session starts (Claude `--mcp-config`, Codex
 `mcp_servers.monocode_code.*`, ACP `mcpServers`) and which forwards every `tools/call` as
 one JSON line `{session, token, tool, arguments}`. Server name `monocode_code`. A call
@@ -867,7 +867,7 @@ started (it lists them by the sample project's path, so it leaves other work alo
 
 - The code exists only with the cargo feature `selftest` of `monocode-gpui` (off by
   default: the ordinary and release builds compile none of it and gain no dependency).
-  The feature turns on GPUI's `test-support` for `Window::debug_bounds` (a Monocode
+  The feature turns on GPUI's `test-support` for `Window::debug_bounds` (a SOCode
   addition to the vendored GPUI, listed in `NOTICE`) and `Window::render_to_image`.
   The probes (`code_insight/probe.rs`, `run_ui/probe.rs`, `debug_ui/probe.rs`) are
   read-only accessors it uses to observe each feature.

@@ -670,7 +670,7 @@ impl PasswordLookup {
         source::saved_password_checked(&self.id).map_err(|error| DbError {
             message: format!(
                 "The saved password could not be read from the keychain ({error}). \
-                 Allow Monocode access when macOS asks, then connect again."
+                 Allow SOCode access when macOS asks, then connect again."
             ),
             ..DbError::default()
         })

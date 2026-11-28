@@ -1,4 +1,4 @@
-//! The Tauri editor's CodeMirror/Lezer analysis, without a web view. The bundled
+//! The earlier desktop app's editor CodeMirror/Lezer analysis, without a web view. The bundled
 //! parsers and editorLint.ts run in a bounded interpreter on a background worker.
 //! Languages with a Tree-sitter grammar are analysed natively by editor_syntax.
 use gpui::SharedString;
@@ -551,7 +551,16 @@ mod parity_tests {
     }
     #[test]
     fn large_tsx_analysis_highlights_the_end_of_the_current_and_original_file() {
-        let source = include_str!("../../../src/app/App.tsx");
+        // Half a megabyte of TSX, as long as the largest files people open.
+        let source = (0..4000)
+            .map(|i| {
+                format!(
+                    "export function Row{i}({{ label }}: {{ label: string }}) {{\n  const title = \"row {i}\";\n  return <li className=\"row\" title={{title}}>{{label}}</li>;\n}}\n"
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let source = source.as_str();
         let original = format!("{source}\nexport const previousHighlightTail = \"tail\";\n");
         let analysis = analyze("App.tsx", source, Some(&original)).unwrap();
         let last = analysis

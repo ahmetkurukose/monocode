@@ -528,7 +528,7 @@ impl BrowserPage {
                 bar()
                     .child(icon("alert-circle", 14.).text_color(content(0.6)))
                     .child(div().flex_1().min_w_0().text_size(px(12.)).child(format!(
-                        "macOS asks whether Monocode may use the {what}: answer its dialog. The page waits until then."
+                        "macOS asks whether SOCode may use the {what}: answer its dialog. The page waits until then."
                     )))
                     .into_any_element(),
             );
@@ -544,7 +544,7 @@ impl BrowserPage {
                 .child(icon("alert-circle", 14.).text_color(crate::modal::danger(1.)))
                 .child(
                     div().flex_1().min_w_0().text_size(px(12.)).child(format!(
-                        "macOS does not let Monocode use the {what}. Allow it in System Settings → Privacy & Security, then reload the page."
+                        "macOS does not let SOCode use the {what}. Allow it in System Settings → Privacy & Security, then reload the page."
                     )),
                 )
                 .child(
@@ -773,7 +773,7 @@ impl BrowserPage {
         let dir = profile_dir(&self.profiles, &profile);
         let remembered = store(&self.profiles, &profile).borrow().site(&origin);
         let connection = if insecure(&self.url) || self.sites.cert.is_some() {
-            "Not secure: this site's certificate is not trusted. You chose to go on, or it is a local address; this lasts until Monocode quits."
+            "Not secure: this site's certificate is not trusted. You chose to go on, or it is a local address; this lasts until SOCode quits."
         } else if self.url.starts_with("https:") {
             "Connection is secure."
         } else if sites::is_local_host(&self.url) {

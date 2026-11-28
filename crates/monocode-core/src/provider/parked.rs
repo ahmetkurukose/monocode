@@ -41,6 +41,8 @@ pub(super) struct Wire {
     pub stdin: Input,
     pub rx: mpsc::Receiver<Result<Vec<u8>, String>>,
     pub tail: Arc<Mutex<Vec<u8>>>,
+    /// The conversation whose Remote Control session this process holds.
+    pub remote_owner: Option<i64>,
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<()>>,
     writer: Option<thread::JoinHandle<()>>,
@@ -81,7 +83,7 @@ impl Wire {
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        // Tauri's JSON-RPC transport has a 15s write deadline. A wedged child
+        // The earlier desktop app's JSON-RPC transport has a 15s write deadline. A wedged child
         // must not leave a worker stuck forever in a full stdin pipe.
         let (writes, requests) = mpsc::channel::<WriteRequest>();
         let writer = thread::spawn(move || {
@@ -99,7 +101,7 @@ impl Wire {
             let mut reader = BufReader::new(stdout);
             loop {
                 let mut bytes = Vec::new();
-                // Match the Tauri transport: history and tool snapshots can be
+                // Match the earlier desktop app's transport: history and tool snapshots can be
                 // large, so read each complete JSON line without a size cap.
                 match reader.read_until(b'\n', &mut bytes) {
                     Ok(0) => break,
@@ -137,6 +139,7 @@ impl Wire {
             },
             rx,
             tail,
+            remote_owner: None,
             reader: Some(reader),
             stderr_reader: Some(stderr_reader),
             writer: Some(writer),
@@ -151,6 +154,9 @@ impl Drop for Wire {
     /// sign Claude out. Pool locks and turn completion never wait on this.
     #[cfg(unix)]
     fn drop(&mut self) {
+        if let Some(owner) = self.remote_owner.take() {
+            remote_control::closed(owner, self.child.id(), true);
+        }
         self.stdin.sender.take();
         // Disconnect before joining so a bounded stdout sender cannot deadlock.
         let (_, empty) = mpsc::channel();
@@ -173,6 +179,9 @@ impl Drop for Wire {
     }
     #[cfg(not(unix))]
     fn drop(&mut self) {
+        if let Some(owner) = self.remote_owner.take() {
+            remote_control::closed(owner, self.child.id(), true);
+        }
         process::terminate(&mut self.child);
         self.stdin.sender.take();
         if let Some(writer) = self.writer.take() {
@@ -193,8 +202,18 @@ pub(super) struct Parked {
     pub wire: Wire,
     pub protocol: Protocol,
     pub key: String,
+    /// What a Remote Control process wrote since it was parked.
+    pub backlog: remote_control::Backlog,
     at: Instant,
     owner: Option<i64>,
+}
+impl Parked {
+    /// A process reachable over Remote Control stays until it is turned off
+    /// or its conversation is retired: it neither expires nor counts against
+    /// the idle budget.
+    fn remote(&self) -> bool {
+        self.protocol.remote.is_some()
+    }
 }
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
 fn selected_sessions() -> &'static Mutex<std::collections::HashSet<i64>> {
@@ -261,6 +280,7 @@ pub(super) fn enforce_idle_limit() {
         .lock()
         .unwrap()
         .iter()
+        .filter(|entry| !entry.remote())
         .map(|entry| (entry.wire.child.id(), entry.at, entry.owner))
         .collect();
     entries.extend(opencode::idle_entries());
@@ -370,24 +390,54 @@ pub(super) fn key(request: &Request) -> String {
     .to_string()
 }
 pub(super) fn take(key: &str) -> Option<Parked> {
-    if LIMIT.load(Ordering::Relaxed) == 0 {
-        return None;
-    }
     let mut pool = idle_pool().lock().unwrap();
     let ix = pool.iter().position(|p| p.key == key)?;
+    if LIMIT.load(Ordering::Relaxed) == 0 && !pool[ix].remote() {
+        return None;
+    }
     let mut parked = pool.remove(ix);
-    if parked.at.elapsed() >= Duration::from_secs(180)
+    drop(pool);
+    if (!parked.remote() && parked.at.elapsed() >= Duration::from_secs(180))
         || parked.wire.child.try_wait().ok().flatten().is_some()
     {
         return None;
     }
+    drain(&mut parked);
     process::mark_idle(parked.wire.child.id(), false);
     Some(parked)
 }
+/// The calling conversation's Remote Control process, to follow the turn
+/// somebody started in it.
+pub(super) fn take_remote() -> Option<Parked> {
+    let owner = process::owner()?;
+    let mut pool = idle_pool().lock().unwrap();
+    let ix = pool
+        .iter()
+        .position(|p| p.remote() && p.owner == Some(owner))?;
+    let mut parked = pool.remove(ix);
+    drop(pool);
+    if parked.wire.child.try_wait().ok().flatten().is_some() {
+        return None;
+    }
+    drain(&mut parked);
+    process::mark_idle(parked.wire.child.id(), false);
+    Some(parked)
+}
+/// Move what a parked process wrote from its pipe to its backlog, so the
+/// pipe never fills while nobody runs a turn.
+fn drain(parked: &mut Parked) {
+    while let Ok(Ok(line)) = parked.wire.rx.try_recv() {
+        parked.backlog.push(line);
+    }
+}
 pub(super) fn put(wire: Wire, mut protocol: Protocol) {
-    if LIMIT.load(Ordering::Relaxed) == 0 || protocol.request.provider_id.is_none() {
+    if (LIMIT.load(Ordering::Relaxed) == 0 && protocol.remote.is_none())
+        || protocol.request.provider_id.is_none()
+    {
         return;
     }
+    // The next turn decides what kind it is.
+    protocol.request.settings.remote_turn = Default::default();
     let key = key(&protocol.request);
     protocol.emitted.clear();
     protocol.tools.clear();
@@ -402,6 +452,7 @@ pub(super) fn put(wire: Wire, mut protocol: Protocol) {
         wire,
         protocol,
         key,
+        backlog: Default::default(),
         at: Instant::now(),
         owner: process::owner(),
     });
@@ -413,18 +464,31 @@ pub(super) fn put(wire: Wire, mut protocol: Protocol) {
             thread::sleep(Duration::from_secs(1));
             let mut pool = idle_pool().lock().unwrap();
             let limit = LIMIT.load(Ordering::Relaxed);
+            let mut turns = Vec::new();
+            let mut gone = Vec::new();
             let mut ix = 0;
             while ix < pool.len() {
-                if limit == 0
-                    || pool[ix].at.elapsed() >= Duration::from_secs(180)
+                let remote = pool[ix].remote();
+                if (!remote && (limit == 0 || pool[ix].at.elapsed() >= Duration::from_secs(180)))
                     || pool[ix].wire.child.try_wait().ok().flatten().is_some()
                 {
-                    pool.remove(ix);
-                } else {
-                    ix += 1;
+                    gone.push(pool.remove(ix));
+                    continue;
                 }
+                if remote {
+                    drain(&mut pool[ix]);
+                    if let (Some(owner), Some(prompt)) = (pool[ix].owner, pool[ix].backlog.due()) {
+                        turns.push(remote_control::RemoteEvent::Turn { owner, prompt });
+                    }
+                }
+                ix += 1;
             }
             drop(pool);
+            // Neither a listener nor a process's end runs under the pool's lock.
+            drop(gone);
+            for turn in turns {
+                remote_control::announce(turn);
+            }
             enforce_idle_limit();
         });
     });

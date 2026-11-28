@@ -25,9 +25,6 @@ impl Global for Setups {}
 /// What an agent working in `folder` of `project` is given: the project's
 /// variables and its virtual environment, when the setup includes agents.
 pub(crate) fn agent_environment(project: &str, folder: &str, cx: &App) -> Vec<(String, String)> {
-    if project.starts_with("remote://") {
-        return Vec::new();
-    }
     let Some(setup) = cx
         .try_global::<Setups>()
         .and_then(|setups| setups.0.get(&path_key(project)))

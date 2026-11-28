@@ -1,5 +1,5 @@
 //! Work trackers (monday.com now; Jira and ClickUp later) behind one model:
-//! accounts, boards, items and four statuses Monocode cares about. The UI and
+//! accounts, boards, items and four statuses SOCode cares about. The UI and
 //! agents talk to [`Tracker`]; each provider maps its own shapes onto it.
 //!
 //! Sign-in is a personal API token kept in the OS credential store. OAuth is
@@ -48,7 +48,7 @@ impl Provider {
     }
 }
 
-/// The statuses Monocode moves an item through. Each board maps them onto
+/// The statuses SOCode moves an item through. Each board maps them onto
 /// its own labels ([`MondayBinding::status_map`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -381,7 +381,7 @@ pub trait Tracker: Send + Sync {
 
 /// The saved token. `Err` means the credential store could not be read.
 pub fn token(provider: Provider) -> Result<Option<String>, String> {
-    // One credential store item holds every Monocode secret, so macOS asks
+    // One credential store item holds every SOCode secret, so macOS asks
     // for access once, not once per kind of secret.
     crate::db::source::saved_password_checked(&provider.credential_id())
 }

@@ -32,14 +32,7 @@ pub struct StashOutcome {
     pub dropped: bool,
 }
 
-fn unavailable() -> String {
-    "Stash isn't available on remote workspaces yet".into()
-}
-
 fn work_tree(cwd: &Path) -> Result<PathBuf, String> {
-    if remote_workspace::is_remote(cwd) {
-        return Err(unavailable());
-    }
     let root = expand_home(cwd);
     if !git_is_work_tree(&root) {
         return Err("Not a git repository".into());

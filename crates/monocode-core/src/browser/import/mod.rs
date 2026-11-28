@@ -2,7 +2,7 @@
 //! (docs/native/browser/context.md K61, §3.3).
 //!
 //! Manual and one-shot: the user picks a browser and one of its profiles,
-//! and what to bring. Nothing here writes into Monocode: [`read_profile`]
+//! and what to bring. Nothing here writes into SOCode: [`read_profile`]
 //! returns what it read, and the app writes the cookies into a Chromium
 //! profile and hands the logins to the password vault. Importing again
 //! merges ([`merge`]).
@@ -39,7 +39,7 @@ pub use keychain::{Keychain, KeychainError, SafeStorage};
 pub use logins::{ImportedLogin, LoginRead};
 pub use merge::{merge_cookies, merge_logins, LoginMerge};
 
-/// A browser Monocode imports from.
+/// A browser SOCode imports from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SourceBrowser {
     Chrome,
@@ -267,7 +267,7 @@ pub struct ImportSummary {
     /// Cookies written into the profile.
     pub cookies_imported: usize,
     /// Cookies left behind: app-bound (`v20`), expired, Google's, and ones
-    /// Monocode cannot set (partitioned, malformed).
+    /// SOCode cannot set (partitioned, malformed).
     pub cookies_app_bound: usize,
     pub cookies_expired: usize,
     pub cookies_google: usize,
