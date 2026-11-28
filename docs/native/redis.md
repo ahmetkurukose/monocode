@@ -1,170 +1,146 @@
-# Redis — uygulama planı
+# Redis — data sources in the Database view
 
-Database görünümüne PostgreSQL ve MongoDB'nin yanına üçüncü tür olarak **Redis**.
-Amaç cache'i arayüzde görmek: key'leri gezmek, değerleri okumak, komut çalıştırmak,
-sunucunun durumunu izlemek ve gerektiğinde düzenlemek.
+**Redis** joins PostgreSQL and MongoDB as a third kind of data source in the Database view.
+The goal is to see a cache from the app: browse keys, read values, run commands, watch the
+server and, when needed, change things.
 
-Durum: MVP uygulandı (bu dokümandaki kapsam, pickle çözücü dahil). Branch `CLL/redis_cache_ui`.
+Status: implemented. Redis also has an app of its own, built on the same core and described in
+[redis-view.md](redis-view.md).
 
-## 1. Kararlar
+## 1. Decisions
 
-| Karar | Seçim | Neden |
+| Decision | Choice | Why |
 |---|---|---|
-| Yer | `DbKind::Redis`, Database görünümünde | Diyalog, tünel, footer, proje ataması, konsol, grid, geçmiş ve export hazır; yeniden yazılmaz. |
-| Sürücü | `redis` 1.x (`tokio-comp`), `MultiplexedConnection` | Kararlı sürüm (2.0 henüz RC); paylaşılan tokio runtime'da çalışır. |
-| Topoloji | yalnızca tek sunucu (standalone) | İhtiyaç bu. Cluster / Sentinel / TLS kapsam dışı; uzak sunucuya tünelle gidilir. |
-| Kimlik | isteğe bağlı ACL kullanıcısı + şifre (anahtarlıkta), `AUTH`; varsayılan db `Database` alanından (boşsa 0) | Diğer türlerle aynı alanlar. |
-| Salt okunur | istemci tarafında komut sınıflandırma | Redis'te oturum düzeyinde read-only yok. Bağlanınca `COMMAND INFO` bayrakları (`write`, `admin`, `dangerous`) bir kez alınır; bilinmeyen komut yazma sayılır. Read-only kaynakta yazma reddedilir. |
-| Tehlikeli komutlar | onayla çalışır | `FLUSHDB`, `FLUSHALL`, `KEYS`, çok key'li `DEL`/`UNLINK`, `CONFIG SET`, `SHUTDOWN`, `DEBUG`, `SCRIPT FLUSH`… Mevcut "geniş kapsamlı yazma" onay akışı (`vet`). |
-| Key listeleme | her zaman `SCAN` (`COUNT 1000`), asla `KEYS` | Büyük cache'te sunucuyu bloklamaz. |
-| Değer formatı | metin / JSON (pretty) / Python pickle → JSON / ikili ise `\xHH` | Flask-Caching (`!` + pickle) ve Django gibi önbellekler değerleri pickle olarak tutar. Pickle çalıştırılmadan okunur: global ve çağrılar veri olarak kalır (`{"__class__": …}`); `datetime`, `date`, `time`, `timedelta`, `Decimal`, `UUID`, `OrderedDict`, `set`, `bytes` okunur biçimde gösterilir. msgpack, gzip kapsam dışı. |
-| Sınır | mevcut satır sınırı (500, ayarlanabilir) | Koleksiyonlar `HSCAN` / `SSCAN` / `LRANGE` / `ZRANGE` / `XRANGE` ile sayfalı. |
-| Ajanlar | MVP'de Redis kaynakları ajanlara gösterilmez | `monocode_db` desteği tur 2. |
+| Place | `DbKind::Redis` in the Database view | The dialog, tunnels, footer, project assignment, consoles, grid, history and export already exist. |
+| Driver | `redis` 1.x (`tokio-comp`), `MultiplexedConnection` | The stable release (2.0 is still a release candidate); runs on the shared tokio runtime. |
+| Topology | Standalone servers only | Cluster, Sentinel and TLS are out of scope; remote servers are reached through a tunnel. |
+| Credentials | Optional ACL user and password (kept in the keychain), `AUTH`; the default database comes from the `Database` field (0 when empty) | The same fields as the other kinds. |
+| Read-only | Commands are classified on the client | Redis has no read-only session. A fixed list of read commands lives in `commands.rs`; anything else counts as a write and a read-only source refuses it. |
+| Dangerous commands | Run after a confirmation | `FLUSHDB`, `FLUSHALL`, `KEYS`, `CONFIG SET`, `SHUTDOWN`, `DEBUG`, `SCRIPT FLUSH`, … go through the existing "sweeping write" confirmation (`vet`). |
+| Listing keys | Always `SCAN` (`COUNT 1000`), never `KEYS` | It does not block a large cache. |
+| Values | Text, JSON (pretty), Python pickle as JSON, other bytes as `\xHH` | Caches such as Flask-Caching (`!` + pickle) and Django keep pickled values. Pickles are read without running them: globals and calls stay data (`{"__class__": …}`); `datetime`, `date`, `time`, `timedelta`, `Decimal`, `UUID`, `OrderedDict`, `set` and `bytes` are shown as values. |
+| Limits | The existing row limit (500, adjustable) | Collections are read page by page with `HSCAN` / `SSCAN` / `LRANGE` / `ZRANGE` / `XRANGE`. |
+| Agents | Redis sources are not offered to agents yet | `monocode_db` support is left for later. |
 
-## 2. Kapsam
+## 2. Scope
 
-### MVP
+**Connection.** New data source → Redis: Name, Host, Port (6379), User (optional), Password,
+Database (0), Read-only, Production, Color, Comment, a tunnel and the **key separator**
+(default `:`). Test Connection runs `PING` and shows the server's version.
 
-**Bağlantı.** New data source → Redis: Name, Host, Port (6379), User (isteğe bağlı),
-Password, Database (0), Read-only, Color, Comment, tünel ve **key ayırıcı** (varsayılan `:`).
-Test Connection `PING` + sürüm gösterir.
-
-**Ağaç.**
+**Tree.**
 ```
-▾ local-redis
+▾ cache
   ▸ Consoles
   ▸ Server
-  ▾ db0 · 15 191 keys
-      [filtre: user:*        ]
-    ▾ user: · 1 204
-        user:42        hash   ⏱ 3h
-        user:43        string
-    ▸ session: · 9 850
+  ▾ db0 · 12,000 keys
+    ▾ user · 1,204
+        42             hash · 3h
+        43             string
+    ▸ session · 9,850
       config           string
-      … Load more (5 000 / 15 191)
+      Load more keys   5,000 of 12,000
   ▸ db3 · 12 keys
 ```
-- Yalnızca key'i olan veritabanları ve varsayılan db gösterilir; bağlam menüsünde "Show empty databases".
-- db altında key'ler ayırıcıya göre klasörlenir; klasörde key sayısı, key'de tip rozeti ve TTL.
-- `SCAN` ile ilk 5 000 key, sonra **Load more**. db düğümündeki filtre bir `MATCH` deseni
-  (`user:*`) ile taramayı yeniden başlatır.
+- Only databases that hold keys, and the default one, are listed; "Show empty databases" in the
+  context menu lists the rest.
+- Keys are folded into folders at the separator; a folder shows its key count, a key its type
+  and TTL.
+- `SCAN` loads the first 5,000 keys, then **Load more keys**. "Filter keys…" on a database
+  restarts the scan with a `MATCH` pattern (`user:*`).
 
-**Key görüntüleyici.** Key'e tıklayınca sonuç alanında üst şerit (tip, TTL, `MEMORY USAGE`,
-encoding, uzunluk) ve değer:
+**Opening a key** shows a header (type, TTL, `MEMORY USAGE`, encoding, length) above its value:
 
-| Tip | Gösterim |
+| Type | Shown as |
 |---|---|
-| string | önizleme (JSON pretty / metin / hex) |
-| hash | `field` · `value` grid (`HSCAN`) |
-| list | `index` · `value` (`LRANGE`, sayfalı) |
-| set | `member` (`SSCAN`) |
-| zset | `member` · `score` (`ZRANGE … WITHSCORES`, sayfalı) |
+| string | the whole value (pretty JSON, text or hex) |
+| hash | `field` · `value` (`HGETALL`, or `HSCAN` above 10,000 fields) |
+| list | `index` · `value` (`LRANGE`, by page) |
+| set | `member` (`SMEMBERS`, or `SSCAN` above 10,000 members) |
+| zset | `member` · `score` (`ZRANGE … WITHSCORES`, by page) |
 | stream | `id` · `field` · `value` (`XRANGE … COUNT`) |
-| modül tipleri (ReJSON vb.) | tip adı ve uygun ham komut önerisi |
+| module types (RedisJSON, …) | `JSON.GET`, or the type's name |
 
-Hücreye çift tık mevcut önizleme panelini açar (JSON pretty-print).
+**Console.** redis-cli syntax: one command per line, `"…"` (with escapes) and `'…'` quotes, a line
+starting with `#` is a comment. `Cmd+Enter` runs the line at the cursor, `Cmd+Shift+Enter` runs
+them all. Replies become grids: a string → `value`; an integer → `integer`; an array → `#` ·
+`value`; pairs such as `HGETALL` or `CONFIG GET` and RESP3 maps → `field` · `value`; nil → `NULL`;
+an error → the error panel. Colours for command names, strings and numbers; completion of
+command names and scanned key names. `Esc` stops a blocking command (`BLPOP`, …) by dropping its
+connection.
 
-**Konsol.** redis-cli sözdizimi: satır başına bir komut, `"…"` (kaçışlarla) ve `'…'` tırnak,
-`#` ile başlayan satır yorum. `Cmd+Enter` imleçteki satırı, `Cmd+Shift+Enter` tümünü çalıştırır.
-Yanıt grid'e dönüşür: string → `value`; integer → `integer`; dizi → `#` · `value`;
-`HGETALL` / `CONFIG GET` gibi çiftler ve RESP3 map → `field` · `value`; nil → `NULL`;
-hata → hata paneli. `SELECT n` yalnızca o konsolun bağlantısını değiştirir.
-Renklendirme: komut adı, string, sayı. Tamamlama: komut adları ve taranmış key adları.
-İptal (`Esc`): bloklayan komutlarda (`BLPOP` vb.) bağlantıyı düşürür.
+**Server.** A **Server** node lists Overview (`INFO`, with a summary of version, uptime, memory,
+eviction policy, clients, operations per second, hit rate and keys), Slow log, Clients,
+Configuration and Memory.
 
-**Sunucu bilgisi.** Ağaçta **Server** düğümü:
-- Özet şeridi: sürüm, uptime, kullanılan / maksimum bellek, eviction politikası,
-  bağlı istemci, ops/sn, hit oranı, toplam key.
-- `INFO` bölüm · anahtar · değer grid'i (Server, Memory, Clients, Stats, Persistence, Keyspace…).
-- `SLOWLOG GET 50` grid'i. Yenile düğmesi.
+**Edits** (on sources that are not read-only):
+- Key menu: Delete, Rename, Set TTL / Persist, Copy key, Command to console; Edit value for
+  text and JSON strings (`SET … KEEPTTL`).
+- Folder menu: "Delete keys in folder…" counts the keys with `SCAN`, asks, then `UNLINK`s them.
+- On a **Production** source, deleting a key or a folder, and sweeping console commands, ask for
+  the key, pattern or command to be typed.
+- Every edit is written to the history.
 
-**Düzenleme** (read-only kapalı kaynaklarda):
-- Key menüsü: Delete (onaylı), Rename, Set TTL / Persist, Copy key name.
-- string: değeri düzenle (`SET … KEEPTTL`).
-- hash: field ekle / düzenle / sil.
-- list: değer düzenle (`LSET`), ekle (`RPUSH`), sil (`LREM … 1`).
-- set: ekle / sil. zset: ekle / skor değiştir / sil.
-- Yeni key (tip seçerek).
-- Klasör menüsü: "`user:*` key'lerini sil" → önce `SCAN` ile sayı gösteren onay, sonra `UNLINK`.
-- Her düzenleme komutu geçmişe yazılır.
-
-### Tur 2 (bu planda yok)
-- Ajan erişimi: `monocode_db` MCP'de Redis (salt okunur komutlar, key tarama).
+### Later
+- Agent access through `monocode_db` (read-only commands, key scans).
 - Cluster, Sentinel, TLS.
-- msgpack / gzip çözücüler.
-- Pub/Sub ve `MONITOR` ile canlı izleme; key boyut analizi (bigkeys, bellek dağılımı).
-- "Find existing connections" ile Redis keşfi.
+- Finding Redis servers with "Find existing connections".
 
-## 3. Mimari
+## 3. Architecture
 
 ```
 crates/monocode-core/src/db/redis/
   mod.rs        RedisConnection: connect (AUTH, SELECT), execute, cancel, version,
-                databases, scan, key_meta, key_page, komut bayrakları önbelleği
-  parse.rs      redis-cli tokenizer, satır bölme, at_cursor
-  reply.rs      redis::Value → QueryResult; bayt → metin / hex; JSON tespiti
-  pickle.rs     pickle'ı çalıştırmadan JSON'a çeviren küçük yığın makinesi
-  classify.rs   okuma / yazma / tehlikeli sınıflandırma
-  info.rs       INFO ve SLOWLOG ayrıştırma
+                databases, scan, key_meta, key statements
+  parse.rs      redis-cli tokenizer, splitting into lines, at_cursor
+  commands.rs   reads, writes and commands that ask first; commands a console refuses
+  reply.rs      redis::Value → QueryResult; bytes → text / hex; JSON detection
+  pickle.rs     a small stack machine that reads a pickle into JSON without running it
+  info.rs       INFO parsing and its summary
+  tree.rs       folding keys at a separator, and listing the folded rows
   tests.rs
 
-crates/monocode-core/src/db/conn.rs    Connection::Redis(RedisConnection) dağıtımı
-crates/monocode-core/src/db/source.rs  DbKind::Redis (6379, ".redis", "#"), key_separator alanı
-crates/monocode-core/src/db_bridge.rs  Redis kaynakları ajanlara gösterilmez
+crates/monocode-core/src/db/conn.rs    Connection::Redis(RedisConnection)
+crates/monocode-core/src/db/source.rs  DbKind::Redis (6379, ".redis", "#"), key_separator,
+                                        production, key_groups
+crates/monocode-core/src/db_bridge.rs  Redis sources are hidden from agents
 
-crates/monocode-gpui/src/database/
-  redis.rs      editör renkleri, tamamlama, key ağacı (önek ağacı), key açma / sayfa komutları
-  redis_view.rs key şeridi, sunucu bilgisi paneli, düzenleme diyalogları
-crates/monocode-gpui/src/database.rs   TreeRow: RedisDb, RedisFolder, RedisKey, RedisServer, RedisMore
-crates/monocode-gpui/src/database/dialog.rs  Redis alanları
+crates/monocode-gpui/src/database/redis.rs  tree rows, menus, the key header and string view,
+                                             edits, console colours and completion
+crates/monocode-gpui/src/database.rs        TreeRow: RedisServer, RedisDb, RedisFolder,
+                                             RedisKey, RedisMore
+crates/monocode-gpui/src/database/dialog.rs the Redis fields
 ```
 
-Tüm Redis işi tokio runtime'da; GPUI iş parçacığı yalnızca sonucu alır (diğer türlerle aynı kalıp).
-Key ağacı bellekte tutulur; tarama tembel, yalnızca açılan db için çalışır.
+All Redis work runs on the tokio runtime; the GPUI thread only receives results (the same
+pattern as the other kinds). The key tree is kept in memory; scans are lazy and run only for
+databases that are opened.
 
-## 4. Testler
+## 4. Implementation notes
 
-- Birim (`monocode-core`): tokenizer (tırnak, kaçış, yorum), yanıt → `QueryResult`,
-  sınıflandırma, `INFO` ayrıştırma, önek ağacı.
-- Entegrasyon: `MONOCODE_TEST_REDIS=host:port` tanımlıysa gerçek Redis'e karşı bağlantı, `SCAN`,
-  key sayfaları, read-only reddi. Geliştirmede geçici bir `redis-server` (ayrı port, geçici dizin)
-  kullanılır; testler yalnızca bu geçici sunucuya yazar.
-- `monocode-gpui`: Redis ağaç satırları, diyalogda tür değişimi.
+- **A connection per database.** `RedisConnection` keeps one multiplexed connection for each
+  database it uses. `SELECT n` on a line of its own changes where that console's later commands
+  go, as in redis-cli; the `SELECT n` a key page starts with lasts only for that page, so the
+  console's database does not change. The tree can scan while a console works in another
+  database.
+- **Cancelling.** `Esc` drops the running command and its database's connection (so a blocking
+  `BLPOP` does not hold it); the next command reconnects.
+- **Refused in a console.** The `SUBSCRIBE` family, `MONITOR`, `SYNC`, `MULTI`/`EXEC`, `AUTH`,
+  `HELLO`, `QUIT`, `RESET`: they hold or change the connection.
+- **Stale answers.** A database's scan carries an id; an answer for an older scan (another
+  filter, a rescan) is dropped. Key menus keep the key itself, not its place in the list.
+- **Values.** A string's text (pretty JSON when it is JSON) is made once per result, off the UI
+  thread.
+- **Agents.** `db_bridge` does not list Redis sources, and the dialog hides the Agents row.
 
-## 5. İş paketleri
+## 5. Testing
 
-| # | Paket | Çıktı |
-|---|---|---|
-| 1 | `DbKind::Redis`, `RedisConnection`, execute, yanıt dönüşümü | konsoldan komut çalışıyor (core testleri) |
-| 2 | Sınıflandırma, `INFO`, `SCAN`, key meta ve sayfaları | read-only reddi, key verisi (core testleri) |
-| 3 | Diyalog ve ağaç (db, klasörler, key'ler, Load more, filtre) | ağaç geziliyor |
-| 4 | Key görüntüleyici, konsol renk ve tamamlama | değerler okunuyor |
-| 5 | Sunucu bilgisi paneli | INFO / slowlog görünüyor |
-| 6 | Düzenleme eylemleri ve onaylar | key düzenleniyor |
-| 7 | `native:check`, derleme, kurulum, elle deneme | MVP tamam |
-
-Her paketin sonunda derleme, clippy ve ilgili testler geçer. Commit ve push yalnızca istendiğinde.
-
-## 6. Uygulama notları
-
-- **Bağlantı başına db.** `RedisConnection`, kullandığı her db için ayrı bir multiplexed bağlantı
-  tutar; konsoldaki `SELECT n` sunucuya gitmez, yalnızca o konsolun komutlarının gideceği db'yi
-  değiştirir. Ağaç, konsol başka db'deyken de tarayabilir. Bir key sayfası `SELECT n` satırıyla
-  başlar, böylece hangi db'den okunduğu açıktır.
-- **İptal.** `Esc` çalışan komutu bırakır ve o db'nin bağlantısını düşürür (bloklayan `BLPOP`
-  bağlantıyı tutmasın); sonraki komut yeniden bağlanır.
-- **Konsolda çalışmayanlar.** `SUBSCRIBE` ailesi, `MONITOR`, `SYNC`, `MULTI`/`EXEC`, `AUTH`,
-  `HELLO`, `QUIT`, `RESET`: bağlantıyı tutar ya da değiştirirler.
-- **Sınıflandırma.** Okuma komutlarının listesi `commands.rs`'te; listede olmayan her komut yazma
-  sayılır. Onay isteyenler: `FLUSHALL`, `FLUSHDB`, `KEYS`, `SHUTDOWN`, `SWAPDB`, `CONFIG SET`,
-  `SCRIPT FLUSH`, `CLIENT KILL`, `ACL SETUSER`, `DEBUG`, replikasyon komutları.
-- **Büyük koleksiyonlar.** 10 000 elemandan büyük hash ve set'ler `HGETALL`/`SMEMBERS` yerine
-  `HSCAN`/`SSCAN` ile ilk parçasıyla açılır; list ve zset ofsetle sayfalanır.
-- **Ajanlar.** `db_bridge` Redis kaynaklarını listelemez; diyalogda Agents satırı gizlidir.
-
-## 7. Doğrulama (2026-11-28)
-
-- `monocode-core`: 18 Redis testi; bağlantı, `SCAN`, key meta, read-only reddi, iptal ve
-  `SELECT` geçici bir `redis-server`'a (`MONOCODE_TEST_REDIS=127.0.0.1:6390`) karşı geçti.
-- `monocode-gpui`: ağaç (db'ler, klasörler, key'ler, Load more), menüler ve key sayfası testleri.
-
+- Unit (`monocode-core`): the tokenizer (quotes, escapes, comments), replies → `QueryResult`,
+  classification, `INFO` parsing, folding and listing keys, pickles (including shared and
+  self-referencing objects).
+- Integration: with `MONOCODE_TEST_REDIS=host:port`, the tests connect to a real server and
+  check commands, `SCAN`, key details, cancelling, `SELECT`, read-only refusals and bulk
+  actions. Use a throwaway `redis-server` (its own port and directory): the tests write to and
+  flush databases 12–15 of it.
+- `monocode-gpui`: Redis tree rows, menus, key pages, and the typed confirmation on a production
+  source.

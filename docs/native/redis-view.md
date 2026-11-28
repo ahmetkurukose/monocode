@@ -1,173 +1,184 @@
-# Redis görünümü — tasarım
+# The Redis app
 
-Database görünümündeki Redis desteği (docs/native/redis.md) Redis'i SQL araçlarının kalıbına
-sokuyor: konsol, sonuç grid'i, nesne ağacı. Redis bir anahtar–değer deposu; onu kullananların
-baktığı şey key'ler, değerleri, TTL'ler, bellek ve sunucunun canlı durumu. Bu doküman Redis'e
-özel bir görünümü, yaygın Redis arayüzlerinden derlenen kalıpları SOCode'un yapısına oturtarak
-tanımlar.
+Redis support in the Database view ([redis.md](redis.md)) puts Redis into the mould of SQL tools:
+a console, a result grid, an object tree. Redis is a key–value store; what people who use it look
+at is keys, their values, TTLs, memory and the server's live state. This document describes an
+app made for Redis, adapting patterns common to Redis GUIs to this app's structure.
 
-Durum: uygulandı (bu dokümandaki kapsam). Branch `CLL/redis_cache_ui`.
+Status: implemented.
 
-## 1. Araştırma: ortak kalıplar
+## 1. Research: common patterns
 
-| Araç | Öne çıkan |
+| Tool | Notable |
 |---|---|
-| Redis Insight (Redis'in kendi aracı) | Browser: liste/ağaç görünümü, namespace'e göre gruplama, tip ve desen filtresi, tip başına CRUD, değer biçimleyicileri (Unicode, JSON, MessagePack, HEX, ASCII), filtreyle toplu silme (önce sayı gösterir). Database Analysis: tip dağılımı, bellek, en büyük key'ler, en büyük namespace'ler, TTL özeti; 10 000 key örneklem + kestirim. Slow Log, Profiler (canlı komutlar), CLI/Workbench. Prod/Dev etiketi ve yıkıcı işlemde yazarak onay. |
-| Tiny RDM | SCAN ile parça parça yükleme (milyonlarca key), koleksiyonlarda parçalı yükleme ve arama, özel çözücüler (msgpack, PHP…), komut kipi, slow log, canlı monitor, pub/sub, istemci listesi. |
-| Another Redis Desktop Manager | Ağaç görünümü, klasör başına bellek analizi, ok tuşlarıyla gezinme, koleksiyon içi arama, JSON/MessagePack/Protobuf/Pickle/Java görüntüleyiciler, Gzip/Brotli/Deflate açma, hex görünümü, salt-okunur kip, slow log, monitor, subscribe, CLI. |
+| Redis Insight (Redis's own tool) | Browser: list and tree views, grouping by namespace, type and pattern filters, CRUD for each type, value formatters (Unicode, JSON, MessagePack, HEX, ASCII), bulk delete by filter (showing the count first). Database Analysis: type distribution, memory, the biggest keys and namespaces, a TTL summary; samples 10,000 keys and extrapolates. Slow Log, Profiler (live commands), CLI/Workbench. Production and development labels, with type-to-confirm before destructive actions. |
+| Tiny RDM | Loading keys with `SCAN` in segments (millions of keys), segmented loading and search inside collections, custom decoders (MessagePack, PHP, …), a command mode, slow log, live monitor, Pub/Sub, the client list. |
+| Another Redis Desktop Manager | Tree view, memory analysis per folder, arrow-key navigation, search inside collections, JSON/MessagePack/Protobuf/Pickle/Java viewers, Gzip/Brotli/Deflate decompression, a hex view, read-only mode, slow log, monitor, subscribe, CLI. |
 
-Kaynaklar: redis.io/docs/latest/develop/tools/insight, github.com/tiny-craft/tiny-rdm,
+Sources: redis.io/docs/latest/develop/tools/insight, github.com/tiny-craft/tiny-rdm,
 github.com/qishibo/AnotherRedisDesktopManager.
 
-## 2. SOCode'a oturtma
+## 2. Fitting it into the app
 
-| Karar | Seçim | Neden |
+| Decision | Choice | Why |
 |---|---|---|
-| Yer | Yeni proje uygulaması **Redis** (`AppView::Redis`), Database ve API'nin yanında | API görünümünün eklendiği kalıp: sol menü satırı, proje ağacında ikon, view pane. |
-| Kaynaklar | Database'in `datasources.json`'ındaki Redis kaynakları; yeni kaynak aynı diyalogla | Tek bağlantı listesi, tek anahtarlık, aynı tüneller ve proje ataması. Database'teki Redis konsolu kalır. |
-| Bağlantı | `monocode_core::db::redis::RedisConnection` (db başına multiplexed bağlantı) | Var olan çekirdek; Pub/Sub ve Monitor kendi bağlantılarını açar. |
-| Büyük keyspace | Her zaman `SCAN`, 5 000'lik parçalar, sanal liste | Sunucuyu bloklamaz, arayüz takılmaz. |
-| Prod koruması | Kaynakta **Production** bayrağı; prod'da yıkıcı işlemler key/db adını yazarak onay | Redis Insight'ın kalıbı. Read-only bayrağı ayrıca geçerli. |
-| Ajanlar | Bu turda yok | docs/native/redis.md ile aynı karar. |
+| Place | A new project app, **Redis** (`AppView::Redis`), beside Database and API | The pattern the API app was added with: a sidebar row, an icon on project rows, a view pane. |
+| Sources | The Redis sources in the Database view's `datasources.json`; new ones are made with the same dialog | One list of connections, one keychain, the same tunnels and project assignment. The Database view's Redis console stays. |
+| Connection | `monocode_core::db::redis::RedisConnection` (a multiplexed connection per database) | The existing core; Pub/Sub and MONITOR open connections of their own. |
+| Large keyspaces | Always `SCAN`, 5,000 keys at a time, a virtual list | The server is not blocked and the UI does not stall. |
+| Production | A **Production** flag on the source; destructive actions ask for the key or pattern to be typed | Redis Insight's pattern. The Read-only flag applies as well. |
+| Agents | Not in this round | The same decision as in [redis.md](redis.md). |
 
-## 3. Düzen
+## 3. Layout
 
 ```
 ┌───────────────────────────────────────────────────────────────────────────────┐
-│ [● local-redis ▾] [db0 ▾]  PROD  read-only   Browser Dashboard Analysis …  ⟳  │
+│ [● cache ▾] [db0 ▾]  PROD  read-only   Browser Dashboard Analysis …       ⟳  │
 ├──────────────────────────┬────────────────────────────────────────────────────┤
-│ [ara: user:*       ] [⏷] │ hash  user:42                     TTL 3h  1.2 KB   │
-│ all str hash list set…   │ [Rename] [TTL] [Delete] [Copy]     ziplist          │
-│ ▾ user  1 204            ├────────────────────────────────────────────────────┤
-│     user:42      hash 3h │ [filter field…]                        [+ Add]     │
-│     user:43      string  │ field          │ value                    │ ✎ 🗑  │
-│ ▸ session  9 850         │ name           │ Ada                      │       │
-│ 5 000 / 12 000 [Daha]    │ prefs          │ {"theme":"dark"}         │       │
+│ [filter: user:*    ] [⏷] │ HASH  user:42                     TTL 3h  1.2 KB   │
+│ All String Hash List …   │ [Rename] [TTL] [Delete] [Copy]     listpack         │
+│ GROUPS               [+] ├────────────────────────────────────────────────────┤
+│ ▾ user  1,204            │ [filter entries…]                      [Add field] │
+│     42           hash 3h │ FIELD          │ VALUE                    │ ✎ 🗑  │
+│     43           string  │ name           │ Ada                      │       │
+│ ▸ session  9,850         │ prefs          │ {"theme":"dark"}         │       │
+│ 5,000 of 12,000 [more]   │                                                    │
 ├──────────────────────────┴────────────────────────────────────────────────────┤
-│ >_ CLI  (açılır/kapanır)                                                      │
+│ >_ Command line (ctrl+`)                                                      │
 └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Sekmeler: **Browser · Dashboard · Analysis · Slow log · Clients · Pub/Sub · Monitor**; CLI alt
-çekmece.
+Pages: **Browser · Dashboard · Analysis · Slow log · Clients · Pub/Sub · Monitor**, with the
+command line as a drawer at the bottom.
 
 ### Browser
-- Arama kutusu bir `MATCH` deseni (`user:*`); boşsa tümü. Tip filtresi: all, string, hash, list,
-  set, zset, stream, JSON. Ağaç / liste geçişi; ağaçta ayırıcı kaynağın ayarı (varsayılan `:`).
-- Sayaç: yüklenen / toplam; **Daha fazla** sonraki SCAN parçası. Yenile taramayı baştan başlatır.
-- **+ Key**: tip, ad, ilk değer, isteğe bağlı TTL.
-- Sağ panel, key başlığı: tip, ad, TTL (düzenlenebilir), uzunluk, bellek, encoding; Rename,
-  TTL/Persist, Delete, Copy name, Yenile.
-- Değer, tipe göre:
-  - **string**: çözücü seçici (Auto, Text, JSON, Pickle, Gzip/Zlib, MessagePack, Hex, Base64);
-    metin/JSON ise düzenlenip `SET … KEEPTTL` ile kaydedilir.
-  - **hash**: field · value tablosu, `HSCAN MATCH` ile filtre, satır başına düzenle/sil, alan ekle.
-  - **list**: index · value, sayfalı `LRANGE`; düzenle (`LSET`), başa/sona ekle, sil (işaretleyip
-    `LREM`).
-  - **set**: member, `SSCAN` filtre, ekle/sil.
-  - **zset**: member · score, sayfalı, ekle/skor değiştir/sil.
-  - **stream**: id · alanlar, son girişler; giriş ekle (`XADD *`), sil (`XDEL`).
-  - **JSON (ReJSON)**: `JSON.GET`, düzenleyip `JSON.SET $`.
-  - Hücre değerleri de çözücüden geçer (pickle'lı hash alanları vb.).
+- The filter is a `MATCH` pattern (`user:*`); empty means every key. Type filter: All, String,
+  Hash, List, Set, Sorted set, Stream, JSON. Tree or list; the tree folds at the source's
+  separator (`:` by default).
+- A counter of loaded and total keys; **Scan more** loads the next `SCAN` segment, the refresh
+  button starts over.
+- **+ Key**: type, name, first value, optional TTL.
+- The key header: type, name, TTL (editable), length, memory, encoding; Rename, TTL/Persist,
+  Delete, Copy name, Reload.
+- The value, by type:
+  - **string**: a decoder (Auto, Text, JSON, Pickle, Gzip/Zlib, MessagePack, Base64, Hex); text
+    and JSON can be edited and are saved with `SET … KEEPTTL`.
+  - **hash**: field · value, filtered with `HSCAN MATCH`; edit or delete a row, add a field.
+  - **list**: index · value, by page with `LRANGE`; edit an item, add to the start or the end,
+    delete an item.
+  - **set**: members, filtered with `SSCAN`; add, delete.
+  - **zset**: member · score, by page; add, change a score, delete.
+  - **stream**: id and fields, newest first; add an entry (`XADD *`), delete one (`XDEL`).
+  - **JSON (RedisJSON)**: `JSON.GET`; edited and saved with `JSON.SET $`.
+  - Cells go through the decoder too (pickled hash fields and the like).
 
 ### Dashboard
-- Görünür olduğu sürece 2 sn'de bir `INFO`. Kartlar: sürüm/mod, uptime, bellek (kullanılan /
-  maks / tepe), parçalanma, eviction politikası, key sayısı, bağlı istemci.
-- Son 5 dakikanın çizgi grafikleri: ops/sn, kullanılan bellek, bağlı istemci, hit oranı, ağ
-  giriş/çıkış (KB/sn).
-- db başına keyspace tablosu.
+- `INFO` every 2 seconds while the page is shown. Cards: version and mode, uptime, memory (used,
+  maximum, peak), fragmentation, eviction policy, keys, clients, operations per second.
+- Charts of the last five minutes: operations per second, memory used, clients, hit rate,
+  network in and out (KB/s).
+- A keyspace table, one row per database.
 
 ### Analysis
-- **Analiz et**: seçili db'den örneklem (varsayılan 10 000, seçenek 50 000 / tümü); `SCAN` +
-  boru hattında `TYPE`, `MEMORY USAGE`, `PTTL`. Örneklem toplamdan küçükse toplama kestirim.
-- Özet: örneklem/toplam, toplam ve kestirilen bellek. Tip dağılımı (adet, bellek). En büyük
-  namespace'ler (ayırıcının ilk parçalarına göre; bellek ve adet). En büyük 50 key. TTL dağılımı
-  (yok, < 1 sa, < 1 gün, < 1 hafta, daha uzun).
-- Bir namespace ya da key'e tıklamak Browser'da onu açar.
+- **Analyse** samples the selected database (10,000 keys by default; 50,000 or every key): `SCAN`
+  plus pipelined `TYPE`, `MEMORY USAGE` and `PTTL`. A sample smaller than the database is scaled
+  up for the totals.
+- The report: keys sampled and in total, measured and estimated memory, the type distribution
+  (keys, memory), the biggest namespaces (by the first part of the name; memory and keys), the
+  50 biggest keys, and how long keys live (no expiry, under an hour, a day, a week, longer).
+- A namespace or key opens in the Browser.
 
 ### Slow log, Clients
-- `SLOWLOG GET 128` tablosu (zaman, süre µs, komut, istemci), eşik (`slowlog-log-slower-than`),
-  Yenile, Sıfırla (onaylı).
-- `CLIENT LIST` tablosu (adres, ad, db, yaş, boşta, komut); istemciyi kapat (onaylı, prod'da
-  yazarak).
+- `SLOWLOG GET 128` (time, duration in µs, command, client), the threshold
+  (`slowlog-log-slower-than`), Refresh, Clear (asks first).
+- `CLIENT LIST` (address, name, database, age, idle time, last command); disconnect a client
+  (asks first; on production the address has to be typed).
 
 ### Pub/Sub, Monitor
-- Pub/Sub: aktif kanallar (`PUBSUB CHANNELS`), desene abone ol (`PSUBSCRIBE`, ayrı bağlantı),
-  canlı mesaj günlüğü (zaman, kanal, çözülmüş mesaj), Publish (yazma sayılır).
-- Monitor: Başlat/Durdur (`MONITOR`, ayrı bağlantı); canlı komut akışı, metin filtresi, en çok
-  5 000 satır; sunucuyu yavaşlattığı uyarısı; görünüm kapanınca durur.
+- Pub/Sub: active channels (`PUBSUB CHANNELS`), subscribing to patterns (`PSUBSCRIBE`, on a
+  connection of its own), a live message log (time, channel, decoded message), Publish (counts
+  as a write).
+- Monitor: Start/Stop (`MONITOR`, on a connection of its own); the live command stream with a
+  text filter, at most 5,000 lines kept; a warning that it slows the server; it stops when the
+  page is left.
 
-### CLI
-- Alt çekmece: komut satırı + çıktı günlüğü (redis-cli biçiminde), geçmiş (↑/↓), Database
-  konsoluyla aynı sınıflandırma (read-only reddi, tehlikelilerde onay).
+### Command line
+- A drawer with a command line and its output (printed as redis-cli prints it), classified like
+  the Database console (read-only refusals, confirmations for sweeping commands).
 
-## 4. Çekirdek eklemeleri (`monocode-core/src/db/redis/`)
+## 4. Core additions (`monocode-core/src/db/redis/`)
 
-| Dosya | İçerik |
+| File | Contents |
 |---|---|
-| `decode.rs` | Çözücüler: Auto, Text, JSON, Pickle, Gzip/Zlib/Deflate, MessagePack, Hex, Base64; otomatik tespit sırası pickle → sıkıştırma → UTF-8 JSON → metin → hex. |
-| `msgpack.rs` | MessagePack → JSON (çalıştırma yok, derinlik ve boyut sınırlı). |
-| `browse.rs` | Ham değer, `HSCAN`/`SSCAN` sayfaları (MATCH), `LRANGE`/`ZRANGE` dilimleri, `XREVRANGE`, düzenleme komutları için yardımcılar. |
-| `analysis.rs` | Örneklemli bellek analizi ve gruplamalar. |
-| `live.rs` | Pub/Sub ve Monitor akışları (ayrı bağlantı, durdurulabilir). |
-| `source.rs` | `DataSource::production`. |
+| `decode.rs` | Decoders: Auto, Text, JSON, Pickle, Gzip/Zlib/Deflate, MessagePack, Base64, Hex. Auto tries pickle, then compression, then UTF-8 (JSON pretty-printed), then hex. |
+| `msgpack.rs` | MessagePack → JSON (nothing is run; depth and sizes are bounded). |
+| `browse.rs` | Raw values, `HSCAN`/`SSCAN`/`ZSCAN` pages (with `MATCH`), `LRANGE`/`ZRANGE` slices, `XREVRANGE`, statistics, slow log, clients, channels. |
+| `analysis.rs` | The sampled memory analysis and its groupings. |
+| `bulk.rs` | Bulk delete, TTL and persist over a pattern (optionally of one type) or chosen keys. |
+| `live.rs` | Pub/Sub and MONITOR streams (connections of their own, stopped by dropping them). |
+| `tree.rs` | Folding keys at a separator and listing the rows (shared with the Database view). |
+| `source.rs` | `DataSource::production` and `DataSource::key_groups`. |
 
-## 5. Arayüz (`monocode-gpui/src/redis_view/`)
+## 5. UI (`monocode-gpui/src/redis_view/`)
 
-`mod.rs` (görünüm, kaynak/db seçimi, sekmeler), `browser.rs`, `value.rs` (tip başına
-düzenleyiciler), `dashboard.rs` + `chart.rs`, `analysis.rs`, `server.rs` (slow log, istemciler),
-`live.rs` (pub/sub, monitor), `cli.rs`, `dialogs.rs` (giriş, onay, yazarak onay).
+`mod.rs` (the view, source and database pickers, pages, the shared list of key types),
+`browser.rs`, `value.rs` (editors for each type), `groups.rs` (key groups and bulk actions),
+`dashboard.rs` with `chart.rs`, `analysis.rs`, `server.rs` (slow log, clients), `live.rs`
+(Pub/Sub, Monitor), `cli.rs`, `dialogs.rs` (forms, confirmations, type-to-confirm).
 
-## 6. Uygulama notları
+## 6. Implementation notes
 
-- **Kaynak listesi tek.** Redis görünümü `datasources.json`'ı okur, yazarken diskteki listeyi
-  okuyup üzerine ekler; kaydettiğinde Database görünümü listeyi yeniden okur
-  (`DatabaseView::reload_sources`), böylece iki görünüm birbirinin kaydettiğini ezmez. Diyalog
-  Database'inkidir; Redis görünümünden açılınca tür seçimi kilitlidir ve **Production** anahtarı
-  vardır.
-- **Bağlantı.** Seçili kaynak için tek `Connection`; her yeniden bağlanmada bir nesil sayacı artar,
-  eski bağlantının geç gelen yanıtları atılır. Pub/Sub ve MONITOR `live.rs`'teki ayrı
-  bağlantılarda; görünüm kapanınca ya da kaynak değişince durur.
-- **Formlar** sunucu kabul edene kadar açık kalır (ör. aynı adda key varsa form kapanmaz).
-- **Liste öğeleri.** Liste kayabildiği (push/pop) için öğe konumuyla değil değeriyle silinir
-  (`LREM key 1 değer`); düzenleme ise küçük bir Lua betiğiyle yalnızca öğe hâlâ okunan değeri
-  taşıyorsa yapılır (`LINDEX` = eski değer ise `LSET`), yoksa "the item changed" hatası verir.
-- **Yarışlar.** Her tarama ve değer okuması bir kimlik taşır; veritabanı, filtre ya da key
-  değiştiyse geç gelen yanıt atılır. Menüler key'in kendisini tutar, listedeki sırasını değil.
-- **Pickle.** Paylaşılan ve döngüsel nesneler `"<cycle>"` ile kesilir, çıktı 1 milyon JSON
-  değeriyle sınırlıdır; büyük değerler arka planda bir kez çözülür.
-- **Prod.** Yazarak onay Database görünümünde de geçerli: key ve klasör silme ile konsoldaki
-  tehlikeli komutlar (`FLUSHDB` vb.).
-- **Konsol.** Key sayfalarının başındaki `SELECT n` yalnızca o sayfa için geçerli; konsolun
-  veritabanı değişmez.
-- **Komut satırı** `SELECT n`'yi görünümün db seçimine çevirir; diğer komutlar seçili db'de çalışır.
+- **One list of sources.** The Redis app reads `datasources.json`, and when it writes it reads
+  the file again and changes only its own entry; the Database view then reloads the list
+  (`DatabaseView::reload_sources`), so neither view writes over what the other saved. The dialog
+  is the Database view's; opened from the Redis app, its kind is fixed and it has a
+  **Production** switch.
+- **Connection.** One `Connection` for the selected source; a generation counter grows with every
+  connect and late answers for an older one are dropped. Pub/Sub and MONITOR run on connections
+  of their own (`live.rs`) and stop when the view closes or the source changes.
+- **Forms** stay open until the server accepts what they send (a name that is taken keeps the
+  form open).
+- **List items.** A list can shift (push/pop), so an item is deleted by its value, not its
+  position (`LREM key 1 value`); an edit runs a small Lua script that sets the item only while it
+  still holds the value that was read (`LINDEX` equals the old value → `LSET`), and otherwise
+  fails with "the item changed".
+- **Stale answers.** Every scan and value read carries an id; when the database, filter or key
+  has changed meanwhile, the late answer is dropped. Menus keep the key itself, not its place in
+  the list.
+- **Pickles.** Shared and self-referencing objects are cut with `"<cycle>"` and the output is
+  bounded at a million JSON values; big values are decoded once, off the UI thread.
+- **Production** confirmations apply in the Database view too: deleting keys and folders, and
+  sweeping console commands (`FLUSHDB`, …).
+- **The command line** turns `SELECT n` into the view's database choice; other commands run in
+  the selected database.
 
-## 7. Key grupları ve toplu işlemler
+## 7. Key groups and bulk actions
 
-Bir **grup** şunlardan biridir; toplu işlem çubuğu bu sırayla ilk bulduğuna uygulanır:
+A **group** is one of the following; the bar over the key list acts on the first that applies:
 
-1. **Seçili key'ler**: listede ⌘/ctrl-tık ekler/çıkarır, shift-tık son tıklanandan aralık seçer,
-   "Choose all shown" filtreden geçen yüklü key'lerin hepsini seçer.
-2. **Kayıtlı grup**: ad + `MATCH` deseni + isteğe bağlı tip, kaynakla birlikte
-   `datasources.json`'da (`DataSource::key_groups`). Sol listenin üstünde "GROUPS"; tıklamak
-   desenle tarar, sağ tık menüsü Düzenle / Kaldır / toplu işlemler. Grupları düzenlemek bağlantıyı
-   yenilemez (`DataSource::same_connection`).
-3. **Filtre**: arama kutusundaki desen ve tip filtresi ("Save as group" ile kalıcı yapılır).
+1. **Chosen keys**: ⌘/ctrl-click adds or removes a key, shift-click takes the range from the
+   last clicked one, "Choose all shown" takes every loaded key that passes the filter.
+2. **A saved group**: a name, a `MATCH` pattern and an optional type, saved with the source in
+   `datasources.json` (`DataSource::key_groups`). Listed under "GROUPS" above the keys; a click
+   scans its pattern, the context menu edits, removes or acts on it. Editing groups does not
+   reconnect (`DataSource::same_connection`).
+3. **The filter**: the pattern and type filter in use ("Save as group" keeps it).
 
-Ağaçtaki klasörlerin menüsü de aynı işlemleri sunar (desen: `klasör:*`, glob karakterleri kaçışlı).
+Folders in the tree offer the same actions from their menu (pattern `folder:*`, with glob
+characters escaped).
 
-**İşlemler** (`monocode_core::db::redis::bulk`): Delete (`UNLINK`), Set TTL (`EXPIRE`), Remove TTL
-(`PERSIST`), Copy names. Akış: (TTL ise saniye formu) → `SCAN … TYPE` ile sayım → onay (prod'da
-desen ya da seçimde sayı yazılır) → 500'lük gruplar halinde boru hattı, ilerleme çubukta → sonuç
-bildirimi ve yeniden tarama. Desen hedefleri sunucuda tarandığı için henüz yüklenmemiş key'leri de
-kapsar. Read-only kaynakta çekirdek reddeder.
+**Actions** (`monocode_core::db::redis::bulk`): Delete (`UNLINK`), Set TTL (`EXPIRE`), Remove TTL
+(`PERSIST`), Copy names. The flow: (for a TTL, a form for the seconds) → a count with
+`SCAN … TYPE` → a confirmation (on production, the pattern, or the count for chosen keys, has to
+be typed) → pipelines of 500 keys with progress in the bar → a notice with the result and a new
+scan. Pattern targets are scanned on the server, so they also cover keys the list has not
+loaded. The core refuses bulk actions on a read-only source.
 
-## 8. Doğrulama (2026-11-28)
+## 8. Testing
 
-- `monocode-core`: 25 Redis testi; koleksiyon sayfaları, analiz, `PSUBSCRIBE` ve `MONITOR`
-  akışları geçici bir `redis-server`'a karşı geçti.
-- `monocode-gpui`: kaynak listesi (yalnızca Redis, proje kapsamı), key satırları ve tip filtresi,
-  CLI çıktısı biçimi testleri.
-- Toplu işlemler: 1 200 key'lik desen (tip filtresiyle), seçili key'ler ve read-only reddi geçici
-  sunucuda; seçim/grup/filtre önceliği ve grupların kaydedilip silinmesi arayüz testlerinde.
-
+- `monocode-core`: collection pages, analysis, `PSUBSCRIBE` and `MONITOR` streams and bulk
+  actions (a 1,200-key pattern with a type filter, chosen keys, read-only refusal) against a
+  throwaway `redis-server`.
+- `monocode-gpui`: the source list (Redis only, scoped to the project), key rows and the type
+  filter, relisting rows when a folder opens, the order of chosen keys / group / filter for the
+  bar, saving and removing groups, and command line output.
