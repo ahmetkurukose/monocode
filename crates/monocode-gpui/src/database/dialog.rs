@@ -46,6 +46,8 @@ pub(crate) struct SourceDialog {
     uri: Entity<Input>,
     /// MongoDB: the database users authenticate against.
     auth_source: Entity<Input>,
+    /// Redis: what splits key names into folders.
+    key_separator: Entity<Input>,
     /// The tunnel's instance, kubectl target, or custom command.
     tunnel_target: Entity<Input>,
     /// kubectl: the target's port, namespace and context.
@@ -56,6 +58,8 @@ pub(crate) struct SourceDialog {
     tunnel_args: Entity<Input>,
     test: Test,
     task: Option<Task<()>>,
+    /// Opened from a view of one kind (Redis): the kind cannot be changed.
+    kind_locked: bool,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -98,6 +102,7 @@ impl SourceDialog {
         let comment = field("Comment", cx);
         let uri = field("mongodb://host:27017/?replicaSet=rs0", cx);
         let auth_source = field("admin", cx);
+        let key_separator = field(":", cx);
         let tunnel_target = field("Instance", cx);
         let tunnel_remote_port = field("Same as port", cx);
         let tunnel_namespace = field("default", cx);
@@ -130,6 +135,7 @@ impl SourceDialog {
         set(&comment, &source.comment, cx);
         set(&uri, &source.uri, cx);
         set(&auth_source, &source.auth_source, cx);
+        set(&key_separator, &source.key_separator, cx);
         let subscriptions = [
             &name,
             &host,
@@ -140,6 +146,7 @@ impl SourceDialog {
             &comment,
             &uri,
             &auth_source,
+            &key_separator,
             &tunnel_target,
             &tunnel_remote_port,
             &tunnel_namespace,
@@ -168,6 +175,7 @@ impl SourceDialog {
             comment,
             uri,
             auth_source,
+            key_separator,
             tunnel_target,
             tunnel_remote_port,
             tunnel_namespace,
@@ -175,9 +183,15 @@ impl SourceDialog {
             tunnel_args,
             test: Test::Idle,
             task: None,
+            kind_locked: false,
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Keeps the source's kind: the Redis view makes Redis sources only.
+    pub(crate) fn lock_kind(&mut self) {
+        self.kind_locked = true;
     }
 
     fn text(input: &Entity<Input>, cx: &Context<Self>) -> String {
@@ -205,6 +219,18 @@ impl SourceDialog {
         };
         if !mongo {
             source.tls = false;
+        }
+        let redis = source.kind == DbKind::Redis;
+        source.key_separator = if redis {
+            Self::text(&self.key_separator, cx)
+        } else {
+            String::new()
+        };
+        if redis
+            && !source.database.is_empty()
+            && monocode_core::db::redis::db_index(&source.database).is_none_or(|i| i < 0)
+        {
+            return Err("The Redis database is a number (0, 1, …)");
         }
         if let Some(tunnel) = &mut source.tunnel {
             let target = Self::text(&self.tunnel_target, cx);
@@ -703,6 +729,7 @@ impl gpui::Render for SourceDialog {
             Test::Failed(message) => (message.clone().into(), rgb(0xf87171).into()),
         };
         let mongo = self.source.kind == DbKind::MongoDb;
+        let redis = self.source.kind == DbKind::Redis;
         let title: SharedString = if self.editing {
             format!("Edit {} data source", self.source.kind.label()).into()
         } else {
@@ -712,7 +739,9 @@ impl gpui::Render for SourceDialog {
             modal::card_body()
                 .gap(px(12.))
                 .child(modal::title(title))
-                .when(!self.editing, |d| d.child(self.kind_row(cx)))
+                .when(!self.editing && !self.kind_locked, |d| {
+                    d.child(self.kind_row(cx))
+                })
                 .child(Self::labeled("Name", &self.name, None))
                 .when(mongo, |d| {
                     d.child(Self::labeled(
@@ -754,13 +783,29 @@ impl gpui::Render for SourceDialog {
                             Some(160.),
                         ))
                         .into_any_element()
+                } else if redis {
+                    div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(Self::labeled(
+                            "Database number (empty is 0)",
+                            &self.database,
+                            None,
+                        ))
+                        .child(Self::labeled(
+                            "Key separator (folders in the tree)",
+                            &self.key_separator,
+                            Some(200.),
+                        ))
+                        .into_any_element()
                 } else {
                     Self::labeled("Database", &self.database, None)
                 })
                 .child(Self::labeled("Comment", &self.comment, None))
                 .child(self.tunnel_row(cx))
                 .children(self.tunnel_fields(cx))
-                .child(self.agents_row(cx))
+                // Agents cannot use Redis sources yet (docs/native/redis.md).
+                .when(!redis, |d| d.child(self.agents_row(cx)))
                 .children(self.projects_row(cx))
                 .child(
                     div()
@@ -780,6 +825,15 @@ impl gpui::Render for SourceDialog {
                             cx,
                             |s| s.read_only = !s.read_only,
                         ))
+                        .when(redis, |d| {
+                            d.child(Self::switch(
+                                "database-production",
+                                "Production (type to confirm deletes)",
+                                self.source.production,
+                                cx,
+                                |s| s.production = !s.production,
+                            ))
+                        })
                         .when(mongo, |d| {
                             d.child(Self::switch(
                                 "database-tls",

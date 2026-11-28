@@ -1,14 +1,16 @@
 //! The Database view: data sources and their object tree on the left,
 //! consoles (each with its own connection) on the right with the result grid
 //! beneath. PostgreSQL consoles take SQL; MongoDB consoles take shell
-//! commands (`db.users.find({ … })`). The work lives in `monocode_core::db`
-//! and runs on its tokio runtime, never on the UI thread.
+//! commands (`db.users.find({ … })`); Redis consoles take redis-cli commands
+//! and the tree browses keys (`redis.rs`). The work lives in
+//! `monocode_core::db` and runs on its tokio runtime, never on the UI thread.
 
-mod dialog;
+pub(crate) mod dialog;
 mod external;
 mod grid;
 mod mongo;
 mod plan;
+mod redis;
 mod render;
 mod send;
 mod sql;
@@ -375,6 +377,8 @@ struct Console {
     paging: Option<Paging>,
     /// What "save all rows" runs when it is not the shown statement.
     export_sql: Option<String>,
+    /// Redis: the key whose value is shown, for its header.
+    redis_key: Option<redis::KeyView>,
     task: Option<Task<()>>,
     saver: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -432,6 +436,8 @@ enum Pending {
         reason: String,
         /// The sweeping statement.
         at: usize,
+        /// On a production source: what has to be typed to run it.
+        expect: Option<String>,
     },
 }
 
@@ -443,6 +449,8 @@ struct Paging {
     page: usize,
     /// Column name and whether it is descending.
     sort: Option<(String, bool)>,
+    /// Redis: the key whose value is paged (`schema` is `db0`, `table` its name).
+    redis: Option<redis::KeyPage>,
 }
 
 /// The statement for one page of a table.
@@ -486,6 +494,7 @@ fn page_statement(kind: DbKind, paging: &Paging, limit: usize) -> String {
             paging.page,
             limit,
         ),
+        DbKind::Redis => redis::page_statement(paging, limit),
     }
 }
 
@@ -494,6 +503,7 @@ fn table_statement(kind: DbKind, paging: &Paging) -> String {
     match kind {
         DbKind::Postgres => table_sql(paging),
         DbKind::MongoDb => mongo::collection_statement(&paging.schema, &paging.table, &paging.sort),
+        DbKind::Redis => redis::all_statement(paging),
     }
 }
 
@@ -539,6 +549,45 @@ enum TreeRow {
         detail: String,
         full: String,
     },
+    /// Redis: the server's views, and one of them.
+    RedisServer(String),
+    RedisServerView(String, redis::ServerView),
+    /// Redis: a database of a source, by number.
+    RedisDb(String, i64),
+    /// Redis: a folder of keys; `path` ends in the separator.
+    RedisFolder {
+        source: String,
+        db: i64,
+        path: String,
+        label: String,
+        depth: usize,
+        count: usize,
+    },
+    /// Redis: a key, by index into its database's scanned keys; its label
+    /// starts at byte `start` of its name (after the folders).
+    RedisKey {
+        source: String,
+        db: i64,
+        key: usize,
+        depth: usize,
+        start: usize,
+    },
+    /// Redis: "Load more keys" under a database.
+    RedisMore(String, i64),
+}
+
+impl TreeRow {
+    fn is_redis(&self) -> bool {
+        matches!(
+            self,
+            Self::RedisServer(..)
+                | Self::RedisServerView(..)
+                | Self::RedisDb(..)
+                | Self::RedisFolder { .. }
+                | Self::RedisKey { .. }
+                | Self::RedisMore(..)
+        )
+    }
 }
 
 enum Resize {
@@ -603,6 +652,18 @@ pub(crate) struct DatabaseView {
     notice: Option<String>,
     focus: FocusHandle,
     grid_focus: FocusHandle,
+    /// Redis sources: databases and the keys scanned so far.
+    redis: HashMap<String, redis::RedisTree>,
+    redis_prompt: Option<redis::Prompt>,
+    redis_confirm: Option<redis::Confirm>,
+    /// A string value read for editing, waiting for a draw to open its editor.
+    pending_edit: Option<(String, i64, monocode_core::db::redis::KeyInfo, String)>,
+    /// A key to read again after an edit: source, db, index.
+    pending_reopen: Option<(String, i64, usize)>,
+    /// The key a Redis key menu was opened for (the list may change under it).
+    redis_menu_key: Option<monocode_core::db::redis::KeyInfo>,
+    /// Where a production source's confirmations are typed.
+    confirm_input: Entity<Input>,
 }
 
 impl EventEmitter<Event> for DatabaseView {}
@@ -621,10 +682,11 @@ fn title_of(name: Option<&str>, text: &str, id: u32) -> String {
         return name.to_owned();
     }
     let first = text.lines().next().unwrap_or("").trim();
-    // `-- name` in SQL, `// name` in a MongoDB console.
+    // `-- name` in SQL, `// name` in a MongoDB console, `# name` in Redis.
     match first
         .strip_prefix("--")
         .or_else(|| first.strip_prefix("//"))
+        .or_else(|| first.strip_prefix('#'))
         .map(str::trim)
     {
         Some(title) if !title.is_empty() => title.chars().take(24).collect(),
@@ -705,6 +767,19 @@ impl DatabaseView {
             input.set_font_size(13.);
             input
         });
+        let confirm_input = cx.new(|cx| {
+            let mut input = Input::field("Confirmation", "Type it here", content(0.35), cx);
+            input.set_font_size(13.);
+            input
+        });
+        cx.subscribe(&confirm_input, |this, _, _: &input::Submitted, cx| {
+            if this.redis_confirm.is_some() {
+                this.confirm_redis(cx);
+            } else {
+                this.confirm_run(cx);
+            }
+        })
+        .detach();
         let history_filter = cx.new(|cx| {
             let mut input = Input::field("Filter history", "Filter history", content(0.35), cx);
             input.set_font_size(13.);
@@ -776,6 +851,13 @@ impl DatabaseView {
             notice: None,
             focus: cx.focus_handle(),
             grid_focus: cx.focus_handle(),
+            redis: HashMap::new(),
+            redis_prompt: None,
+            redis_confirm: None,
+            pending_edit: None,
+            pending_reopen: None,
+            redis_menu_key: None,
+            confirm_input,
             sources,
         };
         if let Some(id) = this.selected.clone() {
@@ -826,6 +908,7 @@ impl DatabaseView {
         match kind {
             DbKind::Postgres => split::split(text),
             DbKind::MongoDb => monocode_core::db::mongo::script::split(text),
+            DbKind::Redis => monocode_core::db::redis::parse::split(text),
         }
     }
 
@@ -834,6 +917,7 @@ impl DatabaseView {
         match kind {
             DbKind::Postgres => split::at_cursor(text, cursor),
             DbKind::MongoDb => monocode_core::db::mongo::script::at_cursor(text, cursor),
+            DbKind::Redis => monocode_core::db::redis::parse::at_cursor(text, cursor),
         }
     }
 
@@ -842,6 +926,7 @@ impl DatabaseView {
         match kind {
             DbKind::Postgres => sql::analyse(text),
             DbKind::MongoDb => mongo::analyse(text),
+            DbKind::Redis => redis::analyse(text),
         }
     }
 
@@ -888,6 +973,23 @@ impl DatabaseView {
         }
         self.reselect_shown(cx);
         self.save_state();
+        cx.notify();
+    }
+
+    /// Reads the data sources again after another view (Redis) changed
+    /// them, so this view never saves over what it did not know about.
+    pub(crate) fn reload_sources(&mut self, cx: &mut Context<Self>) {
+        self.sources = self.store.load();
+        let gone: Vec<String> = self
+            .nodes
+            .keys()
+            .filter(|id| !self.sources.iter().any(|s| &s.id == *id))
+            .cloned()
+            .collect();
+        for id in gone {
+            self.disconnect_source(&id, cx);
+        }
+        self.reselect_shown(cx);
         cx.notify();
     }
 
@@ -1024,6 +1126,10 @@ impl DatabaseView {
             .source(source)
             .map(monocode_core::db::mongo::default_database)
             .unwrap_or_default();
+        let redis_db = self
+            .source(source)
+            .map(monocode_core::db::redis::default_db)
+            .unwrap_or_default();
         let editor = cx.new(Input::editor);
         editor.update(cx, |input, cx| {
             input.set_editor_path(format!("console.{}", kind.console_extension()));
@@ -1031,6 +1137,7 @@ impl DatabaseView {
                 Ok(catalog) => match kind {
                     DbKind::Postgres => sql::complete(&catalog, text, at, explicit),
                     DbKind::MongoDb => mongo::complete(&catalog, &default_db, text, at, explicit),
+                    DbKind::Redis => redis::complete(&catalog, redis_db, text, at, explicit),
                 },
                 Err(_) => Vec::new(),
             }));
@@ -1071,6 +1178,7 @@ impl DatabaseView {
             note: None,
             paging: None,
             export_sql: None,
+            redis_key: None,
             task: None,
             saver: None,
             _subscriptions: subscriptions,
@@ -1304,7 +1412,7 @@ impl DatabaseView {
         // Parameters are SQL's; in a MongoDB console `$name` is an operator.
         let names = match self.kind_of(source) {
             DbKind::Postgres => params::names(&texts),
-            DbKind::MongoDb => Vec::new(),
+            DbKind::MongoDb | DbKind::Redis => Vec::new(),
         };
         if names.is_empty() {
             self.vet(source, id, statements, paging, cx);
@@ -1401,6 +1509,10 @@ impl DatabaseView {
                     let a = monocode_core::db::mongo::script::assess(&s.text);
                     (a.impact, a.reason)
                 }
+                DbKind::Redis => {
+                    let a = monocode_core::db::redis::assess(&s.text);
+                    (a.impact, a.reason)
+                }
             })
             .collect();
         let impacts: Vec<analysis::Impact> = assessed.iter().map(|(i, _)| *i).collect();
@@ -1450,6 +1562,13 @@ impl DatabaseView {
                 "TRUNCATE" => "TRUNCATE empties the table at once.",
                 _ => "DROP removes the object for good.",
             });
+            // A production source wants the command typed, as in the Redis view.
+            let expect = self
+                .source(source)
+                .filter(|s| s.production)
+                .map(|_| first.clone());
+            self.confirm_input
+                .update(cx, |input, cx| input.set_text(String::new(), cx));
             self.pending = Some(Pending::Confirm {
                 source: source.to_owned(),
                 id,
@@ -1457,6 +1576,7 @@ impl DatabaseView {
                 paging,
                 reason: reason.to_owned(),
                 at,
+                expect,
             });
             cx.notify();
             return;
@@ -1464,7 +1584,28 @@ impl DatabaseView {
         self.execute(source, id, statements, paging, cx);
     }
 
+    /// Whether what is typed in the confirmation matches `expect` (always,
+    /// when nothing has to be typed); says what to type when it does not.
+    pub(super) fn typed_confirmation(&mut self, expect: Option<&str>, cx: &mut Context<Self>) -> bool {
+        let Some(expect) = expect else {
+            return true;
+        };
+        if self.confirm_input.read(cx).content.trim() == expect {
+            return true;
+        }
+        self.notice = Some(format!("Type {expect} to go ahead"));
+        cx.notify();
+        false
+    }
+
     fn confirm_run(&mut self, cx: &mut Context<Self>) {
+        let expect = match &self.pending {
+            Some(Pending::Confirm { expect, .. }) => expect.clone(),
+            _ => None,
+        };
+        if !self.typed_confirmation(expect.as_deref(), cx) {
+            return;
+        }
         if let Some(Pending::Confirm {
             source,
             id,
@@ -1636,6 +1777,9 @@ impl DatabaseView {
             if let Some(failure) = done.failure {
                 console.error = Some(failure);
             }
+            if kind == DbKind::Redis {
+                this.prepare_redis_text(ix, cx);
+            }
             if let Some(conn) = done.conn {
                 this.load_catalog(&key.0, conn, cx);
             }
@@ -1714,9 +1858,14 @@ impl DatabaseView {
             let input = editor.read(cx);
             (input.content.to_string(), input.selection_range())
         };
-        if self.kind_of(&self.consoles[ix].source) == DbKind::MongoDb {
-            self.format_script(ix, text, selection.start, cx);
-            return;
+        match self.kind_of(&self.consoles[ix].source) {
+            DbKind::MongoDb => {
+                self.format_script(ix, text, selection.start, cx);
+                return;
+            }
+            // One command per line: nothing to format.
+            DbKind::Redis => return,
+            DbKind::Postgres => {}
         }
         let range = (!selection.is_empty()).then_some((selection.start, selection.end));
         let edits = format::format_sql(&text, range);
@@ -2140,6 +2289,13 @@ impl DatabaseView {
                 items.push(MenuAction::new("rename", "Rename…").into());
                 items.push(MenuAction::new("delete-console", "Delete").danger().into());
             }
+            row if row.is_redis() => {
+                self.redis_menu_key = self.redis_key_of(row);
+                items = self.redis_menu(row);
+                if items.is_empty() {
+                    return;
+                }
+            }
             _ => return,
         }
         self.menu = None;
@@ -2169,7 +2325,12 @@ impl DatabaseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if row.is_redis() && id.starts_with("redis-") {
+            self.run_redis_action(id, row, window, cx);
+            return;
+        }
         let source = match row {
+            TreeRow::RedisDb(s, _) => Some(s.clone()),
             TreeRow::Source(s)
             | TreeRow::Schema(s, _)
             | TreeRow::Table(s, _, _)
@@ -2261,6 +2422,7 @@ impl DatabaseView {
                     let text = match self.kind_of(source) {
                         DbKind::Postgres => format!("select * from {name} limit 100;"),
                         DbKind::MongoDb => format!("{name}.find({{}}).limit(100)"),
+                        DbKind::Redis => return,
                     };
                     self.select_source(source, cx);
                     if let Some(ix) = self.active_index() {
@@ -2510,18 +2672,31 @@ impl DatabaseView {
         let mongo = data_source.kind == DbKind::MongoDb;
         let work = async move {
             let conn = Connection::connect(&data_source, password.resolve()?.as_deref()).await?;
-            let schemas = conn.schemas(false).await?;
-            let catalog = if mongo {
+            // Redis: databases with their key counts; keys are scanned when one opens.
+            let redis_dbs = match conn.redis() {
+                Some(redis) => Some(redis.databases().await?),
+                None => None,
+            };
+            let schemas = if redis_dbs.is_some() {
+                Vec::new()
+            } else {
+                conn.schemas(false).await?
+            };
+            let catalog = if mongo || redis_dbs.is_some() {
                 Vec::new()
             } else {
                 conn.catalog().await.unwrap_or_default()
             };
-            Ok::<_, DbError>((Arc::new(conn), schemas, catalog))
+            Ok::<_, DbError>((Arc::new(conn), schemas, catalog, redis_dbs))
         };
         self.spawn_db(cx, work, move |this, out, cx| {
             match out {
-                Some(Ok((conn, schemas, catalog))) => {
-                    if mongo {
+                Some(Ok((conn, schemas, catalog, redis_dbs))) => {
+                    let is_redis = redis_dbs.is_some();
+                    if let Some(dbs) = redis_dbs {
+                        this.set_redis_dbs(&key, dbs);
+                        this.catalog_started.insert(key.clone());
+                    } else if mongo {
                         this.load_catalog(&key, conn.clone(), cx);
                     } else {
                         if let Ok(mut shared) = this.catalog_for(&key).write() {
@@ -2535,6 +2710,12 @@ impl DatabaseView {
                         .or_insert_with(SourceNode::new);
                     node.conn = Some(conn);
                     node.link = Link::Ready;
+                    if is_redis {
+                        node.schemas = Some(Vec::new());
+                        this.rescan_open(&key, cx);
+                        cx.notify();
+                        return;
+                    }
                     node.schemas = Some(
                         schemas
                             .into_iter()
@@ -2662,6 +2843,7 @@ impl DatabaseView {
 
     fn disconnect_source(&mut self, id: &str, cx: &mut Context<Self>) {
         self.nodes.remove(id);
+        self.redis.remove(id);
         self.expanded.retain(|k| {
             !k.starts_with(&format!("s:{id}"))
                 && !k.starts_with(&format!("n:{id}/"))
@@ -2770,6 +2952,12 @@ impl DatabaseView {
                 Link::Connecting => rows.push(TreeRow::Note(1, "Connecting…".into())),
                 Link::Failed(message) => rows.push(TreeRow::Note(1, message.clone())),
                 _ => {}
+            }
+            if source.kind == DbKind::Redis {
+                if matches!(node.link, Link::Ready) {
+                    self.redis_rows(source, &mut rows);
+                }
+                continue;
             }
             for schema in node.schemas.iter().flatten() {
                 rows.push(TreeRow::Schema(source.id.clone(), schema.name.clone()));
@@ -2972,6 +3160,7 @@ impl DatabaseView {
             }
             TreeRow::SavedConsole(source, id, ..) => self.open_console(source, *id, window, cx),
             TreeRow::Column(..) | TreeRow::Note(..) => {}
+            row => self.click_redis(row, clicks, window, cx),
         }
         self.save_state();
         cx.notify();
@@ -3001,6 +3190,8 @@ impl DatabaseView {
                 quote_ident(table)
             ),
             DbKind::MongoDb => format!("{}.find({{}})", mongo::collection_ref(schema, table)),
+            // Redis keys open from the tree (`redis.rs`), not as tables.
+            DbKind::Redis => return,
         };
         let Some(ix) = self.active_index() else {
             return;
@@ -3014,6 +3205,7 @@ impl DatabaseView {
             table: table.to_owned(),
             page: 0,
             sort: None,
+            redis: None,
         };
         self.show_page(ix, paging, cx);
         window.focus(&self.consoles[ix].editor.focus_handle(cx), cx);

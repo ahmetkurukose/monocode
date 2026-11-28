@@ -588,6 +588,10 @@ impl Shell {
                 .icon("api")
                 .toggle(self.workspace.sidebar_api_visible)
                 .into(),
+            MenuAction::new("sidebar-redis", "Redis")
+                .icon("redis")
+                .toggle(self.workspace.sidebar_redis_visible)
+                .into(),
             MenuAction::new("sidebar-monos", "Monos")
                 .icon("ghost")
                 .toggle(self.workspace.preferences.monos)
@@ -613,6 +617,7 @@ impl Shell {
             "sidebar-inbox" => &mut self.workspace.sidebar_inbox_visible,
             "sidebar-database" => &mut self.workspace.sidebar_database_visible,
             "sidebar-api" => &mut self.workspace.sidebar_api_visible,
+            "sidebar-redis" => &mut self.workspace.sidebar_redis_visible,
             "sidebar-monos" => &mut self.workspace.preferences.monos,
             "sidebar-activity" => &mut self.workspace.sidebar_activity_visible,
             "compact-session-cards" => &mut self.workspace.compact_session_cards,
@@ -727,6 +732,7 @@ impl Shell {
                     ("Automations", "zap"),
                     ("Database", "database"),
                     ("API", "api"),
+                    ("Redis", "redis"),
                 ]
                 .into_iter()
                 .filter(|(label, _)| match *label {
@@ -739,6 +745,7 @@ impl Shell {
                     "Inbox" => self.workspace.sidebar_inbox_visible,
                     "Database" => self.workspace.sidebar_database_visible,
                     "API" => self.workspace.sidebar_api_visible,
+                    "Redis" => self.workspace.sidebar_redis_visible,
                     _ => true,
                 })
                 .map(|(label, glyph)| {
@@ -832,6 +839,7 @@ impl Shell {
                             "Automations" => this.open_automations(window, cx),
                             "Database" => this.open_database(window, cx),
                             "API" => this.open_api(window, cx),
+                            "Redis" => this.open_redis(window, cx),
                             _ => (),
                         }))
                         .on_hover(cx.listener(move |this, hovered, _, cx| {

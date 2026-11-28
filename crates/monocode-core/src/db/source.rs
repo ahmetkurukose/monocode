@@ -25,15 +25,17 @@ pub enum DbKind {
     Postgres,
     #[serde(rename = "mongodb")]
     MongoDb,
+    Redis,
 }
 
 impl DbKind {
-    pub const ALL: [Self; 2] = [Self::Postgres, Self::MongoDb];
+    pub const ALL: [Self; 3] = [Self::Postgres, Self::MongoDb, Self::Redis];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL",
             Self::MongoDb => "MongoDB",
+            Self::Redis => "Redis",
         }
     }
 
@@ -41,6 +43,7 @@ impl DbKind {
         match self {
             Self::Postgres => 5432,
             Self::MongoDb => 27017,
+            Self::Redis => 6379,
         }
     }
 
@@ -49,6 +52,7 @@ impl DbKind {
         match self {
             Self::Postgres => "sql",
             Self::MongoDb => "js",
+            Self::Redis => "redis",
         }
     }
 
@@ -57,6 +61,7 @@ impl DbKind {
         match self {
             Self::Postgres => "--",
             Self::MongoDb => "//",
+            Self::Redis => "#",
         }
     }
 }
@@ -151,6 +156,18 @@ pub struct Tunnel {
     pub command: String,
 }
 
+/// Redis: a named group of keys, by pattern and optionally type, for
+/// browsing them together and acting on all of them at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyGroup {
+    pub name: String,
+    /// A `MATCH` pattern: `session:*`, `flask_cache_*`.
+    pub pattern: String,
+    /// `string`, `hash`, … ; empty for every type.
+    pub kind: String,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DataSource {
@@ -183,6 +200,12 @@ pub struct DataSource {
     pub tunnel: Option<Tunnel>,
     /// What agents may do with this source.
     pub mcp: McpAccess,
+    /// Redis: what splits key names into folders in the tree; empty is `:`.
+    pub key_separator: String,
+    /// A production server: destructive actions ask for its name to be typed.
+    pub production: bool,
+    /// Redis: the key groups saved for this source.
+    pub key_groups: Vec<KeyGroup>,
 }
 
 impl DataSource {
@@ -224,6 +247,9 @@ impl Default for DataSource {
             tls: false,
             tunnel: None,
             mcp: McpAccess::Read,
+            key_separator: String::new(),
+            production: false,
+            key_groups: Vec::new(),
         }
     }
 }
@@ -263,6 +289,20 @@ impl DataSource {
 
     pub fn is_mongo(&self) -> bool {
         self.kind == DbKind::MongoDb
+    }
+
+    pub fn is_redis(&self) -> bool {
+        self.kind == DbKind::Redis
+    }
+
+    /// The same server, user and settings, whatever groups it keeps:
+    /// editing groups needs no new connection.
+    pub fn same_connection(&self, other: &DataSource) -> bool {
+        let strip = |s: &DataSource| DataSource {
+            key_groups: Vec::new(),
+            ..s.clone()
+        };
+        strip(self) == strip(other)
     }
 }
 

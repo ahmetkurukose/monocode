@@ -13,6 +13,7 @@ pub(crate) enum AppView {
     Automations,
     Database,
     Api,
+    Redis,
 }
 impl AppView {
     pub fn label(self) -> &'static str {
@@ -22,6 +23,7 @@ impl AppView {
             Self::Automations => "Automations",
             Self::Database => "Database",
             Self::Api => "API",
+            Self::Redis => "Redis",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -31,6 +33,7 @@ impl AppView {
             Self::Automations => "zap",
             Self::Database => "database",
             Self::Api => "api",
+            Self::Redis => "redis",
         }
     }
 }
@@ -166,6 +169,7 @@ pub(crate) struct Workspace {
     pub sidebar_inbox_visible: bool,
     pub sidebar_database_visible: bool,
     pub sidebar_api_visible: bool,
+    pub sidebar_redis_visible: bool,
     pub sidebar_activity_visible: bool,
     /// The inset right panel: open state, tab, width and tab order.
     pub right_panel_open: bool,
@@ -556,6 +560,7 @@ impl Default for Workspace {
             sidebar_inbox_visible: true,
             sidebar_database_visible: true,
             sidebar_api_visible: true,
+            sidebar_redis_visible: true,
             sidebar_activity_visible: true,
             right_panel_open: false,
             right_panel_tab: Default::default(),

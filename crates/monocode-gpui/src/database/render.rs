@@ -228,6 +228,7 @@ impl DatabaseView {
                 self.active.get(source) == Some(id) && self.selected.as_deref() == Some(source),
             ),
             TreeRow::Note(depth, text) => (*depth, None, "", text.clone(), None, false),
+            row => self.redis_row_parts(row),
         };
         let is_note = matches!(row, TreeRow::Note(..));
         let tint = match row {
@@ -674,6 +675,7 @@ impl DatabaseView {
                     match source.kind {
                         DbKind::Postgres => "Format SQL (⌘⌥L)",
                         DbKind::MongoDb => "Format script (⌘⌥L)",
+                        DbKind::Redis => "Redis commands are not formatted",
                     },
                     "db-format",
                 )
@@ -686,28 +688,32 @@ impl DatabaseView {
                     match source.kind {
                         DbKind::Postgres => "Save console to a .sql file",
                         DbKind::MongoDb => "Save console to a .js file",
+                        DbKind::Redis => "Save console to a .redis file",
                     },
                     "file-add",
                 )
                 .size(px(26.))
                 .on_click(cx.listener(|this, _, _, cx| this.save_console_file(cx))),
             )
-            .child(
-                crate::project_settings::button("database-explain", "Explain")
-                    .h(px(26.))
-                    .on_click(cx.listener({
-                        let src = src.clone();
-                        move |this, _, _, cx| this.explain(&src, id, false, cx)
-                    })),
-            )
-            .child(
-                crate::project_settings::button("database-analyze", "Analyze")
-                    .h(px(26.))
-                    .on_click(cx.listener({
-                        let src = src.clone();
-                        move |this, _, _, cx| this.explain(&src, id, true, cx)
-                    })),
-            )
+            // Redis has no query plans.
+            .when(source.kind != DbKind::Redis, |d| {
+                d.child(
+                    crate::project_settings::button("database-explain", "Explain")
+                        .h(px(26.))
+                        .on_click(cx.listener({
+                            let src = src.clone();
+                            move |this, _, _, cx| this.explain(&src, id, false, cx)
+                        })),
+                )
+                .child(
+                    crate::project_settings::button("database-analyze", "Analyze")
+                        .h(px(26.))
+                        .on_click(cx.listener({
+                            let src = src.clone();
+                            move |this, _, _, cx| this.explain(&src, id, true, cx)
+                        })),
+                )
+            })
             .child(
                 icon_button(
                     "database-toggle-results",
@@ -742,6 +748,9 @@ impl DatabaseView {
             )
             .when(source.kind == DbKind::MongoDb, |d| {
                 d.child(pill("MongoDB", 0x4ade80))
+            })
+            .when(source.kind == DbKind::Redis, |d| {
+                d.child(pill("Redis", 0xf87171))
             })
             .child(if source.read_only {
                 pill("read-only", 0x4ade80)
@@ -827,7 +836,7 @@ impl DatabaseView {
                         .text_color(content(0.35))
                         .child(match kind {
                             DbKind::Postgres => format!("SQLSTATE {t}"),
-                            DbKind::MongoDb => format!("Error code {t}"),
+                            DbKind::MongoDb | DbKind::Redis => format!("Error code {t}"),
                         }),
                 )
             })
@@ -985,7 +994,8 @@ impl DatabaseView {
         };
         let visible = grid::visible_rows(sy, body, rows);
         let viewport = self.grid_viewport.clone();
-        let sortable = console.paging.is_some();
+        // A Redis key's entries come in the server's order.
+        let sortable = console.paging.as_ref().is_some_and(|p| p.redis.is_none());
         let sort = console.paging.as_ref().and_then(|p| p.sort.clone());
         let _ = vw;
         let rows_el: Vec<AnyElement> = visible.map(|row| self.grid_row(ix, row, cx)).collect();
@@ -1359,8 +1369,13 @@ impl DatabaseView {
                         }))
                 }))
         });
+        let key_strip = self.redis_key_strip(ix, cx);
+        let string_view = self.redis_value_view(ix, cx);
+        let console = &self.consoles[ix];
         let body: AnyElement = if let Some((error, statement)) = console.error.clone() {
             Self::error_panel(&error, &statement, self.kind_of(&console.source))
+        } else if let Some(view) = string_view {
+            view
         } else if console.plan.is_some() {
             self.plan_tree(ix, cx)
         } else if let Some(result) = console.result.clone() {
@@ -1389,6 +1404,7 @@ impl DatabaseView {
             .flex()
             .flex_col()
             .children(tabs)
+            .children(key_strip)
             .child(body)
             .child(
                 div()
@@ -1793,6 +1809,7 @@ impl DatabaseView {
                 statements,
                 reason,
                 at,
+                expect,
                 ..
             } => {
                 let excerpt: String = statements[*at].text.chars().take(400).collect();
@@ -1813,6 +1830,21 @@ impl DatabaseView {
                                 .text_color(content(0.9))
                                 .child(SharedString::from(excerpt)),
                         )
+                        .when_some(expect.clone(), |d, expect| {
+                            d.child(modal::body(format!(
+                                "This is a production server. Type {expect} to run it."
+                            )))
+                            .child(
+                                div()
+                                    .rounded(px(6.))
+                                    .border_1()
+                                    .border_color(rgb(0xf87171))
+                                    .bg(content(0.04))
+                                    .px_2()
+                                    .py(px(6.))
+                                    .child(self.confirm_input.clone()),
+                            )
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2066,6 +2098,7 @@ impl Render for DatabaseView {
         {
             window.focus(&input.focus_handle(cx), cx);
         }
+        self.redis_deferred(window, cx);
         let tree = self.tree_panel(cx);
         let main = self.main_panel(cx);
         div()
@@ -2089,6 +2122,9 @@ impl Render for DatabaseView {
                     }
                     "l" if command && event.keystroke.modifiers.alt => this.format_console(cx),
                     "escape" if this.rename.is_some() => this.rename = None,
+                    "escape" if this.redis_prompt.is_some() || this.redis_confirm.is_some() => {
+                        this.cancel_redis_dialogs()
+                    }
                     "escape" if this.history_open || this.export_menu => {
                         this.history_open = false;
                         this.export_menu = false;
@@ -2192,6 +2228,7 @@ impl Render for DatabaseView {
             .children(self.tunnel_overlay(cx))
             .children(self.history_overlay(cx))
             .children(self.rename_overlay(cx))
+            .children(self.redis_overlays(cx))
             .children(
                 self.menu
                     .as_ref()

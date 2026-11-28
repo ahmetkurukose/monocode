@@ -452,6 +452,7 @@ fn table_pages_and_sorting_build_the_expected_sql() {
         table: "Order Items".into(),
         page: 2,
         sort: None,
+        redis: None,
     };
     assert_eq!(
         page_sql(&paging, 500),
@@ -910,6 +911,7 @@ fn the_export_dialog_names_the_table_and_its_options_shape_the_copy(cx: &mut Tes
                 table: "Events".into(),
                 page: 0,
                 sort: None,
+                redis: None,
             });
             view.open_export(cx);
             assert_eq!(
@@ -1316,6 +1318,7 @@ fn a_mongodb_source_names_its_tree_pages_and_sent_text_in_its_own_terms(cx: &mut
         table: "orders".into(),
         page: 1,
         sort: Some(("total".into(), true)),
+        redis: None,
     };
     assert_eq!(
         page_statement(DbKind::MongoDb, &paging, 100),
@@ -1454,4 +1457,207 @@ fn a_closed_tunnel_is_asked_about_before_it_opens(cx: &mut TestAppContext) {
     cx.refresh().unwrap();
     let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
+}
+
+#[gpui::test]
+fn a_redis_source_lists_databases_folders_and_keys(cx: &mut TestAppContext) {
+    use monocode_core::db::redis::{Database, KeyInfo};
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, window, cx| {
+            view.save_source(DataSource::new_of(DbKind::Redis, "cache"), None, cx);
+            let id = view.selected.clone().unwrap();
+            // Connected, as `connect_source` leaves it, without a server.
+            view.nodes.insert(
+                id.clone(),
+                SourceNode {
+                    conn: None,
+                    link: Link::Ready,
+                    schemas: Some(Vec::new()),
+                },
+            );
+            view.set_redis_dbs(
+                &id,
+                vec![
+                    Database {
+                        index: 0,
+                        keys: 40,
+                        expires: 1,
+                    },
+                    Database {
+                        index: 1,
+                        keys: 0,
+                        expires: 0,
+                    },
+                    Database {
+                        index: 5,
+                        keys: 2,
+                        expires: 0,
+                    },
+                ],
+            );
+            let key = |name: &str, kind: &str, ttl_ms: i64| KeyInfo {
+                raw: name.as_bytes().to_vec(),
+                name: name.into(),
+                kind: kind.into(),
+                ttl_ms,
+            };
+            let db0 = view
+                .redis
+                .get_mut(&id)
+                .unwrap()
+                .dbs
+                .iter_mut()
+                .find(|d| d.index == 0)
+                .unwrap();
+            db0.keys = vec![
+                key("user:2:name", "string", -1),
+                key("user:1", "hash", -1),
+                key("plain", "list", 7_200_000),
+            ];
+            db0.tree = redis::build_tree(&db0.keys, ":");
+            db0.scanned = true;
+            // The scan stopped early: more keys remain.
+            db0.cursor = 17;
+            view.expanded.insert(format!("s:{id}"));
+
+            let shown = |view: &DatabaseView| -> Vec<(String, Option<String>)> {
+                view.rows()
+                    .iter()
+                    .filter(|r| r.is_redis())
+                    .map(|r| {
+                        let (_, _, _, label, detail, _) = view.redis_row_parts(r);
+                        (label, detail)
+                    })
+                    .collect()
+            };
+            // The empty db1 is hidden; db0 and db5 show their counts.
+            let rows = shown(view);
+            let labels: Vec<&str> = rows.iter().map(|(l, _)| l.as_str()).collect();
+            assert_eq!(labels, ["Server", "db0", "db5"]);
+            assert_eq!(rows[1].1.as_deref(), Some("3 of 40"));
+
+            let row = |view: &DatabaseView, label: &str| {
+                view.rows()
+                    .into_iter()
+                    .find(|r| r.is_redis() && view.redis_row_parts(r).3 == label)
+                    .unwrap()
+            };
+            let db = row(view, "db0");
+            view.click_row(&db, 1, window, cx);
+            let labels: Vec<String> = shown(view).into_iter().map(|(l, _)| l).collect();
+            assert_eq!(
+                labels,
+                ["Server", "db0", "user", "plain", "Load more keys", "db5"]
+            );
+            assert_eq!(
+                shown(view)
+                    .iter()
+                    .find(|(l, _)| l == "plain")
+                    .unwrap()
+                    .1
+                    .as_deref(),
+                Some("list · 2h")
+            );
+            let user = row(view, "user");
+            view.click_row(&user, 1, window, cx);
+            let labels: Vec<String> = shown(view).into_iter().map(|(l, _)| l).collect();
+            assert_eq!(
+                labels,
+                [
+                    "Server",
+                    "db0",
+                    "user",
+                    "2",
+                    "1",
+                    "plain",
+                    "Load more keys",
+                    "db5"
+                ]
+            );
+            let server = row(view, "Server");
+            view.click_row(&server, 1, window, cx);
+            assert!(shown(view).iter().any(|(l, _)| l == "Slow log"));
+            // Menus: a key offers its edits only when the source writes.
+            let plain = row(view, "plain");
+            let ids = |items: Vec<MenuItem>| -> Vec<String> {
+                items
+                    .into_iter()
+                    .filter_map(|i| match i {
+                        MenuItem::Action(a) => Some(a.id.to_string()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let read_only = ids(view.redis_menu(&plain));
+            assert!(read_only.contains(&"redis-copy-key".to_owned()));
+            assert!(!read_only.contains(&"redis-delete".to_owned()));
+            view.sources[0].read_only = false;
+            let writable = ids(view.redis_menu(&plain));
+            assert!(writable.contains(&"redis-delete".to_owned()));
+            assert!(writable.contains(&"redis-ttl".to_owned()));
+        })
+        .unwrap();
+    cx.refresh().unwrap();
+}
+
+#[test]
+fn a_redis_key_page_reads_its_slice() {
+    let paging = Paging {
+        schema: "db3".into(),
+        table: "queue".into(),
+        page: 2,
+        sort: None,
+        redis: Some(redis::KeyPage {
+            db: 3,
+            raw: b"queue".to_vec(),
+            kind: "list".into(),
+            length: Some(5000),
+        }),
+    };
+    assert_eq!(
+        page_statement(DbKind::Redis, &paging, 500),
+        "SELECT 3\nLRANGE queue 1000 1499"
+    );
+    assert_eq!(
+        table_statement(DbKind::Redis, &paging),
+        "SELECT 3\nLRANGE queue 0 -1"
+    );
+}
+
+#[gpui::test]
+fn a_production_redis_source_wants_a_sweeping_command_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    window
+        .update(cx, |view, _, cx| {
+            let mut source = DataSource::new_of(DbKind::Redis, "prod cache");
+            // Nothing listens on port 1: nothing could ever reach a server.
+            source.port = 1;
+            source.read_only = false;
+            source.production = true;
+            view.save_source(source, None, cx);
+            let ix = view.active_index().unwrap();
+            let (src, id) = (view.consoles[ix].source.clone(), view.consoles[ix].id);
+            view.consoles[ix]
+                .editor
+                .update(cx, |input, cx| input.set_text("FLUSHDB".into(), cx));
+            view.run(&src, id, false, cx);
+            let expect = match &view.pending {
+                Some(Pending::Confirm { expect, .. }) => expect.clone(),
+                _ => panic!("FLUSHDB asks first"),
+            };
+            assert_eq!(expect.as_deref(), Some("FLUSHDB"));
+            // Not typed, or typed wrong: it stays a question.
+            view.confirm_run(cx);
+            assert!(view.pending.is_some());
+            view.confirm_input
+                .update(cx, |input, cx| input.set_text("flush".into(), cx));
+            view.confirm_run(cx);
+            assert!(view.pending.is_some());
+            assert!(!view.consoles[ix].running);
+        })
+        .unwrap();
+    cx.refresh().unwrap();
 }

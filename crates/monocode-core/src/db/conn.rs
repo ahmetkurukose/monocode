@@ -2,12 +2,14 @@
 //! dispatches to the server's kind. [`PgConnection`] runs PostgreSQL
 //! statements over the simple query protocol: the server sends every value as
 //! text, so no per-type decoding is needed and any column type (json, arrays,
-//! enums, ranges…) just works. MongoDB lives in [`super::mongo`].
+//! enums, ranges…) just works. MongoDB lives in [`super::mongo`], Redis in
+//! [`super::redis`].
 
 use super::introspect::{
     CatalogEntry, ColumnInfo, SchemaObjects, TableDetails, TableInfo, TableKind,
 };
 use super::mongo::MongoConnection;
+use super::redis::RedisConnection;
 use super::runtime::runtime;
 use super::source::{DataSource, DbKind};
 use futures_util::StreamExt;
@@ -333,10 +335,15 @@ impl PgConnection {
 pub enum Connection {
     Postgres(PgConnection),
     Mongo(MongoConnection),
+    Redis(RedisConnection),
 }
 
 fn postgres_only(what: &str) -> DbError {
     DbError::plain(format!("{what} exists only for PostgreSQL data sources"))
+}
+
+fn not_for_redis(what: &str) -> DbError {
+    DbError::plain(format!("{what} does not exist for Redis data sources"))
 }
 
 /// Where tunnels keep their logs, pid files and locks. Set by the app once;
@@ -376,6 +383,7 @@ impl Connection {
         Ok(match source.kind {
             DbKind::Postgres => Self::Postgres(PgConnection::connect(source, password).await?),
             DbKind::MongoDb => Self::Mongo(MongoConnection::connect(source, password).await?),
+            DbKind::Redis => Self::Redis(RedisConnection::connect(source, password).await?),
         })
     }
 
@@ -383,6 +391,7 @@ impl Connection {
         match self {
             Self::Postgres(_) => DbKind::Postgres,
             Self::Mongo(_) => DbKind::MongoDb,
+            Self::Redis(_) => DbKind::Redis,
         }
     }
 
@@ -390,6 +399,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.is_closed(),
             Self::Mongo(c) => c.is_closed(),
+            Self::Redis(c) => c.is_closed(),
         }
     }
 
@@ -398,6 +408,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.cancel(),
             Self::Mongo(c) => c.cancel(),
+            Self::Redis(c) => c.cancel(),
         }
     }
 
@@ -407,6 +418,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.execute(statement, max_rows).await,
             Self::Mongo(c) => c.execute(statement, max_rows).await,
+            Self::Redis(c) => c.execute(statement, max_rows).await,
         }
     }
 
@@ -421,6 +433,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.export(statement, path, format, options).await,
             Self::Mongo(c) => c.export(statement, path, format, options).await,
+            Self::Redis(c) => c.export(statement, path, format, options).await,
         }
     }
 
@@ -435,6 +448,7 @@ impl Connection {
                     .unwrap_or_default())
             }
             Self::Mongo(c) => c.version().await,
+            Self::Redis(c) => c.version().await,
         }
     }
 
@@ -456,6 +470,7 @@ impl Connection {
                     .join("\n"))
             }
             Self::Mongo(c) => c.explain(statement, analyze).await,
+            Self::Redis(_) => Err(not_for_redis("A plan")),
         }
     }
 
@@ -481,7 +496,9 @@ impl Connection {
                     .join("\n");
                 super::plan::Plan::parse(&json).map_err(DbError::plain)
             }
-            Self::Mongo(_) => Err(DbError::plain("A plan tree is only made for PostgreSQL")),
+            Self::Mongo(_) | Self::Redis(_) => {
+                Err(DbError::plain("A plan tree is only made for PostgreSQL"))
+            }
         }
     }
 
@@ -489,14 +506,18 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.catalog().await,
             Self::Mongo(c) => c.catalog().await,
+            // Completion reads the keys the tree has scanned instead.
+            Self::Redis(_) => Ok(Vec::new()),
         }
     }
 
-    /// Schemas, or MongoDB databases.
+    /// Schemas, MongoDB databases, or Redis databases (`db0`; with
+    /// `system`, the empty ones too).
     pub async fn schemas(&self, system: bool) -> Result<Vec<String>, DbError> {
         match self {
             Self::Postgres(c) => c.schemas(system).await,
             Self::Mongo(c) => c.databases(system).await,
+            Self::Redis(c) => c.database_names(system).await,
         }
     }
 
@@ -505,6 +526,8 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.tables(schema).await,
             Self::Mongo(c) => c.collections(schema).await,
+            // Keys are scanned by the tree (`RedisConnection::scan`).
+            Self::Redis(_) => Ok(Vec::new()),
         }
     }
 
@@ -512,21 +535,21 @@ impl Connection {
     pub async fn schema_objects(&self, schema: &str) -> Result<SchemaObjects, DbError> {
         match self {
             Self::Postgres(c) => c.schema_objects(schema).await,
-            Self::Mongo(_) => Ok(SchemaObjects::default()),
+            Self::Mongo(_) | Self::Redis(_) => Ok(SchemaObjects::default()),
         }
     }
 
     pub async fn routine_ddl(&self, oid: &str) -> Result<String, DbError> {
         match self {
             Self::Postgres(c) => c.routine_ddl(oid).await,
-            Self::Mongo(_) => Err(postgres_only("A routine")),
+            Self::Mongo(_) | Self::Redis(_) => Err(postgres_only("A routine")),
         }
     }
 
     pub async fn sequence_ddl(&self, schema: &str, name: &str) -> Result<String, DbError> {
         match self {
             Self::Postgres(c) => c.sequence_ddl(schema, name).await,
-            Self::Mongo(_) => Err(postgres_only("A sequence")),
+            Self::Mongo(_) | Self::Redis(_) => Err(postgres_only("A sequence")),
         }
     }
 
@@ -536,6 +559,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.table_details(schema, table).await,
             Self::Mongo(c) => c.collection_details(schema, table).await,
+            Self::Redis(_) => Ok(TableDetails::default()),
         }
     }
 
@@ -545,6 +569,7 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.ddl(schema, table, kind).await,
             Self::Mongo(c) => c.collection_script(schema, table).await,
+            Self::Redis(_) => Err(not_for_redis("A creation script")),
         }
     }
 
@@ -553,6 +578,15 @@ impl Connection {
         match self {
             Self::Postgres(c) => c.columns(schema, table).await,
             Self::Mongo(c) => c.fields(schema, table).await,
+            Self::Redis(_) => Ok(Vec::new()),
+        }
+    }
+
+    /// The Redis connection, for what only Redis has (scans, key details).
+    pub fn redis(&self) -> Option<&RedisConnection> {
+        match self {
+            Self::Redis(c) => Some(c),
+            _ => None,
         }
     }
 }

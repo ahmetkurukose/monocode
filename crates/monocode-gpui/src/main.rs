@@ -92,6 +92,7 @@ mod prompt_history;
 mod pulse;
 mod questions;
 mod quick_composer;
+mod redis_view;
 mod reflow_motion;
 mod resource_pressure;
 mod response_actions;

@@ -83,6 +83,7 @@ impl Shell {
             AppView::Automations => self.open_automations(window, cx),
             AppView::Database => self.open_database(window, cx),
             AppView::Api => self.open_api(window, cx),
+            AppView::Redis => self.open_redis(window, cx),
         }
     }
 
@@ -118,6 +119,9 @@ impl Shell {
             AppView::Api => {
                 self.ensure_api(cx);
             }
+            AppView::Redis => {
+                self.ensure_redis(cx);
+            }
         }
         true
     }
@@ -143,6 +147,7 @@ impl Shell {
             AppView::Automations => self.ready_automations(cx),
             AppView::Database => self.ready_database(window, cx),
             AppView::Api => self.ready_api(cx),
+            AppView::Redis => self.ready_redis(cx),
         }
     }
 
@@ -154,6 +159,7 @@ impl Shell {
             AppView::Automations => self.automations.clone().map(IntoElement::into_any_element),
             AppView::Database => self.database.clone().map(IntoElement::into_any_element),
             AppView::Api => self.api.clone().map(IntoElement::into_any_element),
+            AppView::Redis => self.redis.clone().map(IntoElement::into_any_element),
         }
     }
 
@@ -165,6 +171,7 @@ impl Shell {
             AppView::Automations => self.automations.clone().map(Into::into),
             AppView::Database => self.database.clone().map(Into::into),
             AppView::Api => self.api.clone().map(Into::into),
+            AppView::Redis => self.redis.clone().map(Into::into),
         }
     }
 
@@ -187,6 +194,7 @@ impl Shell {
             }
             Some(AppView::Database) => self.database.as_ref().map(|view| view.focus_handle(cx)),
             Some(AppView::Api) => self.api.as_ref().map(|view| view.focus_handle(cx)),
+            Some(AppView::Redis) => self.redis.as_ref().map(|view| view.focus_handle(cx)),
             None => return false,
         };
         if let Some(focus) = focus {
@@ -525,6 +533,45 @@ impl Shell {
         self.prepare_app_view(window, cx);
         self.ready_app_view(AppView::Api, window, cx);
         self.show_app_view(AppView::Api, window, cx);
+    }
+
+    /// The Redis view, made if need be, without showing it. It shares the
+    /// Database view's data sources.
+    pub(super) fn ensure_redis(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Entity<crate::redis_view::RedisView> {
+        if let Some(view) = &self.redis {
+            return view.clone();
+        }
+        let dir = self.database_dir.clone();
+        let view = cx.new(|cx| crate::redis_view::RedisView::new(dir, cx));
+        self.app_view_events.push(cx.subscribe(
+            &view,
+            |this, _, event: &crate::redis_view::Event, cx| match event {
+                crate::redis_view::Event::SourcesChanged => {
+                    if let Some(database) = this.database.clone() {
+                        database.update(cx, |view, cx| view.reload_sources(cx));
+                    }
+                }
+            },
+        ));
+        self.redis = Some(view.clone());
+        view
+    }
+
+    pub(super) fn open_redis(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prepare_app_view(window, cx);
+        self.ready_app_view(AppView::Redis, window, cx);
+        self.show_app_view(AppView::Redis, window, cx);
+    }
+
+    fn ready_redis(&mut self, cx: &mut Context<Self>) {
+        let view = self.ensure_redis(cx);
+        let scope =
+            (self.project_app_scope(AppView::Redis)).then(|| self.workspace.project.clone());
+        let projects = self.workspace.projects.clone();
+        view.update(cx, |view, cx| view.set_scope(scope, projects, cx));
     }
 
     fn ready_api(&mut self, cx: &mut Context<Self>) {

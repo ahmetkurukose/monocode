@@ -41,11 +41,11 @@ fn project_apps_switch_one_by_one_and_the_layout_is_not_a_choice(cx: &mut TestAp
     assert!(prefs.project_app_shown("inbox") && prefs.project_app_shown("database"));
     assert!(prefs.project_app_shown("api"));
     prefs.set_project_app_shown("notes", false);
-    assert_eq!(prefs.project_apps, ["inbox", "database", "api"]);
+    assert_eq!(prefs.project_apps, ["inbox", "database", "api", "redis"]);
     prefs.set_project_app_shown("notes", true);
     assert_eq!(
         prefs.project_apps,
-        ["inbox", "notes", "database", "api"],
+        ["inbox", "notes", "database", "api", "redis"],
         "one order"
     );
     let window = window(Section::Appearance, cx);
