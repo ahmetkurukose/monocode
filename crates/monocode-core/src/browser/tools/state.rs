@@ -113,6 +113,8 @@ pub struct PageState {
     /// document (loader id) it belongs to.
     pub world: RefCell<Option<(Option<String>, i64)>>,
     attached: Cell<bool>,
+    /// The page's [`viewport`] was set on this client.
+    pub viewport_applied: Cell<bool>,
     _subscription: Subscription,
 }
 
@@ -160,6 +162,7 @@ impl PageState {
             seen: RefCell::default(),
             world: RefCell::default(),
             attached: Cell::new(false),
+            viewport_applied: Cell::new(false),
             _subscription: subscription,
         })
     }
@@ -191,6 +194,9 @@ struct State {
     last_page: HashMap<Scope, PageId>,
     queues: HashMap<PageId, Rc<Queue>>,
     pages: HashMap<PageId, Rc<PageState>>,
+    /// The screens `browser_resize` gave pages; they outlive a page's CDP
+    /// client, and go with the page.
+    viewports: HashMap<PageId, super::viewport::Viewport>,
 }
 
 thread_local! {
@@ -203,6 +209,25 @@ pub fn last_page(scope: &Scope) -> Option<PageId> {
 
 pub fn set_last_page(scope: &Scope, page: PageId) {
     STATE.with(|s| s.borrow_mut().last_page.insert(scope.clone(), page));
+}
+
+/// The screen `browser_resize` gave the page, if any.
+pub fn viewport(page: PageId) -> Option<super::viewport::Viewport> {
+    STATE.with(|s| s.borrow().viewports.get(&page).cloned())
+}
+
+pub fn set_viewport(page: PageId, viewport: Option<super::viewport::Viewport>) {
+    STATE.with(|s| {
+        let mut s = s.borrow_mut();
+        match viewport {
+            Some(viewport) => s.viewports.insert(page, viewport),
+            None => s.viewports.remove(&page),
+        };
+        // The next client of the page sets it again (or not).
+        if let Some(state) = s.pages.get(&page) {
+            state.viewport_applied.set(false);
+        }
+    });
 }
 
 pub fn queue(page: PageId) -> Rc<Queue> {
@@ -231,6 +256,7 @@ pub fn forget(page: PageId) {
     STATE.with(|s| {
         let mut s = s.borrow_mut();
         s.pages.remove(&page);
+        s.viewports.remove(&page);
         if s.queues.get(&page).is_some_and(|q| q.idle()) {
             s.queues.remove(&page);
         }

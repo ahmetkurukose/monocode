@@ -1,12 +1,10 @@
-//! The footer's chip for running work: shown with the count while something
-//! in the focused project is running, and quietly while only finished runs
-//! are left, so that their output stays reachable. Its list has what is running and what
-//! ended lately, whoever started it (the user or an agent, in a tab or
-//! without one), and what can be done with each: show it, stop it, run it
-//! again, open the address it announced.
+//! The project's runs as the footer's Actions menu lists them: what is
+//! running and what ended lately, whoever started it (the user or an agent,
+//! in a tab or without one), and what can be done with each: show it, stop
+//! it, run it again, open the address it announced, take it off the list.
 use super::{output, start};
 use crate::code_shell::{
-    chips::{self, ChipItem, ChipState, FooterChip, Tone},
+    chips::{ChipItem, Tone},
     context::{self, Checkout},
 };
 use gpui::{App, SharedString, Window};
@@ -17,24 +15,10 @@ use monocode_core::{
     },
     files::path_key,
 };
-use std::{path::Path, rc::Rc, time::SystemTime};
+use std::{path::Path, time::SystemTime};
 
-pub(crate) const CHIP: &str = "code-running";
 /// How many ended runs the list keeps below the running ones.
-const ENDED_SHOWN: usize = 8;
-
-pub(super) fn init(cx: &mut App) {
-    chips::register(
-        FooterChip {
-            id: CHIP,
-            label: "Runs",
-            state: Rc::new(state),
-            items: Rc::new(items),
-            pick: Rc::new(pick),
-        },
-        cx,
-    );
-}
+const ENDED_SHOWN: usize = 5;
 
 /// The checkout a run belongs to, as the shell knows it; a folder of no
 /// open project stands for itself.
@@ -46,13 +30,10 @@ pub(super) fn checkout_of(info: &RunInfo, cx: &App) -> Checkout {
     })
 }
 
-/// The runs of the project in front: the running ones, newest first, then
-/// the last few that ended.
-pub(crate) fn runs(cx: &App) -> Vec<RunInfo> {
-    let Some(focus) = context::focused_checkout(cx) else {
-        return Vec::new();
-    };
-    let project = path_key(&focus.project);
+/// The runs of `project`: the running ones, newest first, then the last few
+/// that ended.
+pub(crate) fn runs_of(project: &str, cx: &App) -> Vec<RunInfo> {
+    let project = path_key(project);
     let mut runs: Vec<RunInfo> = (services().runs().list().into_iter())
         .filter(|info| path_key(&checkout_of(info, cx).project) == project)
         .collect();
@@ -65,30 +46,6 @@ pub(crate) fn runs(cx: &App) -> Vec<RunInfo> {
     let running = runs.iter().filter(|info| info.state.is_running()).count();
     runs.truncate(running + ENDED_SHOWN);
     runs
-}
-
-fn state(cx: &App) -> Option<ChipState> {
-    let runs = runs(cx);
-    let running = runs.iter().filter(|info| info.state.is_running()).count();
-    if running > 0 {
-        return Some(ChipState {
-            icon: "play",
-            text: format!("{running} running").into(),
-            tone: Tone::Busy,
-            tooltip: "What is running in this project".into(),
-        });
-    }
-    // A run that has ended is still wanted: its output, its exit status and
-    // running it again are in the list, which only the chip opens.
-    (!runs.is_empty()).then(|| ChipState {
-        icon: "play",
-        text: match runs.len() {
-            1 => "1 run".into(),
-            count => format!("{count} runs").into(),
-        },
-        tone: Tone::Quiet,
-        tooltip: "What ran lately in this project".into(),
-    })
 }
 
 fn elapsed(info: &RunInfo) -> String {
@@ -153,10 +110,6 @@ pub(crate) fn item(info: &RunInfo, cx: &App) -> ChipItem {
         tone,
         actions,
     }
-}
-
-fn items(cx: &App) -> Vec<ChipItem> {
-    runs(cx).iter().map(|info| item(info, cx)).collect()
 }
 
 /// A row or one of its actions was chosen: `verb:run`.

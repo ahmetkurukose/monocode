@@ -527,12 +527,17 @@ fn url_matches(pattern: &str, url: &str) -> bool {
     if !pattern.contains('*') {
         return url.contains(pattern);
     }
+    glob(pattern, url)
+}
+
+/// Whether `text` is all of `pattern`, each `*` standing for anything.
+pub fn glob(pattern: &str, text: &str) -> bool {
     let glob = pattern
         .split('*')
         .map(regex::escape)
         .collect::<Vec<_>>()
         .join(".*");
-    regex::Regex::new(&format!("^{glob}$")).is_ok_and(|re| re.is_match(url))
+    regex::Regex::new(&format!("^{glob}$")).is_ok_and(|re| re.is_match(text))
 }
 
 pub async fn wait(ctx: &Ctx, args: &Value) -> Reply {
@@ -565,17 +570,22 @@ pub async fn wait(ctx: &Ctx, args: &Value) -> Reply {
     } else {
         return Err(invalid("give text, url, selector or load"));
     };
-    let expression = if let Some(text) = text {
-        format!(
-            "(document.body ? document.body.innerText : '').includes({})",
-            json!(text)
-        )
+    let check = if let Some(text) = text {
+        format!("(d.body ? d.body.innerText : '').includes({})", json!(text))
     } else if let Some(selector) = selector {
-        format!("!!document.querySelector({})", json!(selector))
+        format!("!!d.querySelector({})", json!(selector))
     } else {
         String::new()
     };
+    // The document and the frames of its own origin, nested; frames of
+    // other origins run in their own processes and are asked one by one.
+    let expression = format!(
+        "(function find(d, depth) {{ if ({check}) return true; if (depth > 5) return false; \
+for (const f of d.querySelectorAll('iframe, frame')) {{ let c = null; try {{ c = f.contentDocument; }} catch (e) {{}} \
+if (c && find(c, depth + 1)) return true; }} return false; }})(document, 0)"
+    );
     let mut waited = 0;
+    let mut worlds = std::collections::HashMap::new();
     loop {
         let met = if let Some(pattern) = url {
             location(ctx)
@@ -583,7 +593,8 @@ pub async fn wait(ctx: &Ctx, args: &Value) -> Reply {
                 .is_some_and(|at| url_matches(pattern, &at.url))
         } else {
             match probe(ctx, &expression).await? {
-                Ok(value) => value == Value::Bool(true),
+                Ok(value) if value == Value::Bool(true) => true,
+                Ok(_) => in_frames(ctx, &expression, &mut worlds).await?,
                 Err(error) if error.contains("is not a valid selector") => {
                     return Err(invalid(format!("{selector:?} is not a valid CSS selector")));
                 }
@@ -602,6 +613,95 @@ pub async fn wait(ctx: &Ctx, args: &Value) -> Reply {
         ctx.sleep(STEP_MS).await;
         waited += STEP_MS;
     }
+}
+
+/// The ids of the frames under `tree` (a `Page.FrameTree`), nested.
+fn frame_ids(tree: &Value, out: &mut Vec<String>) {
+    for child in tree["childFrames"].as_array().into_iter().flatten() {
+        if let Some(id) = child["frame"]["id"].as_str() {
+            out.push(id.to_owned());
+        }
+        frame_ids(child, out);
+    }
+}
+
+/// Whether `expression` is true in one of the page's frames: those in its
+/// process through an isolated world of each (whatever their origin; a
+/// `file:` page's frames are each an origin of their own), and those out
+/// of it through their sessions. `worlds` keeps each frame's world.
+async fn in_frames(
+    ctx: &Ctx,
+    expression: &str,
+    worlds: &mut std::collections::HashMap<String, i64>,
+) -> Result<bool, ToolOutput> {
+    let soft = |result: Result<Value, CdpError>| match result {
+        Ok(value) => Ok(Some(value)),
+        Err(CdpError::Gone) => Err(super::page_gone(ctx.id)),
+        Err(_) => Ok(None),
+    };
+    let mut frames = Vec::new();
+    if let Some(tree) = soft(ctx.cdp.call("Page.getFrameTree", json!({}), None).await)? {
+        frame_ids(&tree["frameTree"], &mut frames);
+    }
+    worlds.retain(|frame, _| frames.contains(frame));
+    for frame in frames.into_iter().take(20) {
+        for fresh in [false, true] {
+            let context = match worlds.get(&frame) {
+                Some(context) if !fresh => *context,
+                _ => {
+                    let made = soft(
+                        ctx.cdp
+                            .call(
+                                "Page.createIsolatedWorld",
+                                json!({"frameId": frame, "worldName": "monocode-wait"}),
+                                None,
+                            )
+                            .await,
+                    )?;
+                    // An out-of-process frame: asked through its session below.
+                    let Some(context) = made.and_then(|m| m["executionContextId"].as_i64()) else {
+                        break;
+                    };
+                    worlds.insert(frame.clone(), context);
+                    context
+                }
+            };
+            let answer = soft(
+                ctx.cdp
+                    .call(
+                        "Runtime.evaluate",
+                        json!({"expression": expression, "contextId": context, "returnByValue": true}),
+                        None,
+                    )
+                    .await,
+            )?;
+            match answer {
+                Some(answer) if answer["result"]["value"] == Value::Bool(true) => return Ok(true),
+                Some(answer) if answer.get("exceptionDetails").is_none() => break,
+                // The world went with a navigation of the frame: a new one.
+                _ => continue,
+            }
+        }
+    }
+    let sessions: Vec<String> = (ctx.state.children.borrow().iter())
+        .map(|child| child.session.clone())
+        .collect();
+    for session in sessions {
+        let answer = ctx
+            .cdp
+            .call(
+                "Runtime.evaluate",
+                json!({"expression": expression, "returnByValue": true}),
+                Some(&session),
+            )
+            .await;
+        match answer {
+            Ok(answer) if answer["result"]["value"] == Value::Bool(true) => return Ok(true),
+            Err(CdpError::Gone) => return Err(super::page_gone(ctx.id)),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 async fn waited_out(ctx: &Ctx, budget: u64, what: &str) -> ToolOutput {

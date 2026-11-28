@@ -490,6 +490,15 @@ impl Page for AppPage {
         })
     }
 
+    fn viewport_changed(&self, viewport: Option<String>) {
+        let pane = self.pane;
+        self.cx.update(|cx| {
+            if let Some(page) = self.entity(cx) {
+                page.update(cx, |page, cx| page.set_agent_viewport(pane, viewport, cx));
+            }
+        })
+    }
+
     fn just_shown(&self) -> bool {
         self.with_page(|page, _| page.just_shown()).unwrap_or(false)
     }

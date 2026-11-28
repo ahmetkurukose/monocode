@@ -72,7 +72,6 @@ pub(crate) fn init(cx: &mut App) {
     start::init(cx);
     groups::init(cx);
     header::init(cx);
-    chip::init(cx);
     commands::init(cx);
     let hub = code_editor::hub(cx);
     let marks = gutter::marks(hub, cx);

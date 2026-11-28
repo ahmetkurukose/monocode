@@ -153,6 +153,115 @@ fn center(quad: &Value) -> Option<(f64, f64)> {
     ))
 }
 
+/// Tries to find the element at its place before a click: a layout still
+/// moving (fonts, a message shown) is measured again this often...
+const SETTLE_STEP_MS: u64 = 150;
+/// ...this many times.
+const SETTLE_TRIES: u32 = 6;
+
+/// What is at a point instead of the element: `null` when the element (or
+/// its label, or a frame of its own document) is what a click there hits.
+const HIT: &str = r#"function(hit) {
+  for (let n = hit; n; n = n.parentNode || n.host) {
+    if (n === this) return null;
+    if (n.tagName === 'LABEL' && n.control === this) return null;
+  }
+  if ((hit.tagName === 'IFRAME' || hit.tagName === 'FRAME') && hit.ownerDocument !== this.ownerDocument) return null;
+  const name = (e) => e.nodeType !== 1 ? '#text' : e.tagName.toLowerCase() + (e.id ? '#' + e.id : '')
+    + (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
+  const text = ((hit.innerText || hit.textContent || '') + '').trim().replace(/\s+/g, ' ').slice(0, 60);
+  return name(hit) + (text ? ' "' + text + '"' : '');
+}"#;
+
+/// What a click at (x, y) of the top viewport would hit instead of the
+/// element; `None` when it hits the element, or when it cannot tell (an
+/// element in an out-of-process frame, a page that does not answer).
+async fn covered_by(
+    ctx: &Ctx,
+    entry: &RefEntry,
+    x: f64,
+    y: f64,
+) -> Result<Option<String>, ToolOutput> {
+    if entry.session.is_some() {
+        return Ok(None);
+    }
+    let soft = |result: Result<Value, CdpError>| match result {
+        Ok(value) => Ok(Some(value)),
+        Err(CdpError::Gone) => Err(super::page_gone(ctx.id)),
+        Err(_) => Ok(None),
+    };
+    let Some(hit) = soft(
+        ctx.cdp
+            .call(
+                "DOM.getNodeForLocation",
+                json!({"x": x.round() as i64, "y": y.round() as i64, "includeUserAgentShadowDOM": true}),
+                None,
+            )
+            .await,
+    )?
+    else {
+        return Ok(None);
+    };
+    let Some(hit) = hit["backendNodeId"].as_i64() else {
+        return Ok(None);
+    };
+    if hit == entry.backend {
+        return Ok(None);
+    }
+    let object = |backend: i64| {
+        ctx.cdp.call(
+            "DOM.resolveNode",
+            json!({"backendNodeId": backend, "objectGroup": "monocode"}),
+            None,
+        )
+    };
+    let (Some(target), Some(hit)) = (soft(object(entry.backend).await)?, soft(object(hit).await)?)
+    else {
+        return Ok(None);
+    };
+    let (Some(target), Some(hit)) = (
+        target["object"]["objectId"].as_str(),
+        hit["object"]["objectId"].as_str(),
+    ) else {
+        return Ok(None);
+    };
+    let answer = soft(
+        ctx.cdp
+            .call(
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": target,
+                    "functionDeclaration": HIT,
+                    "arguments": [{"objectId": hit}],
+                    "returnByValue": true,
+                }),
+                None,
+            )
+            .await,
+    )?;
+    Ok(answer.and_then(|a| a["result"]["value"].as_str().map(str::to_owned)))
+}
+
+/// The element's center in the page's viewport, after scrolling it there,
+/// once a click there hits it: a layout still settling is measured again
+/// for up to a second. The last element in the way, if one still is.
+async fn point_checked(
+    ctx: &Ctx,
+    r: &str,
+    entry: &RefEntry,
+) -> Result<(f64, f64, Option<String>), ToolOutput> {
+    let mut tries = 0;
+    loop {
+        let (x, y) = point(ctx, r, entry).await?;
+        let covered = covered_by(ctx, entry, x, y).await?;
+        tries += 1;
+        if covered.is_none() || tries >= SETTLE_TRIES {
+            return Ok((x, y, covered));
+        }
+        ctx.sleep(SETTLE_STEP_MS).await;
+    }
+}
+
 /// The element's center in the page's viewport, after scrolling it there.
 async fn point(ctx: &Ctx, r: &str, entry: &RefEntry) -> Result<(f64, f64), ToolOutput> {
     let session = entry.session.as_deref();
@@ -233,8 +342,17 @@ pub async fn click(ctx: &Ctx, args: &Value) -> Reply {
 pub async fn target(ctx: &Ctx, args: &Value) -> Result<(f64, f64, String), ToolOutput> {
     if let Some(r) = ref_arg(args) {
         let entry = resolve(ctx, &r).await?;
-        let (x, y) = point(ctx, &r, &entry).await?;
-        return Ok((x, y, label(&r, &entry)));
+        let (x, y, covered) = point_checked(ctx, &r, &entry).await?;
+        let what = match covered {
+            None => label(&r, &entry),
+            Some(other) => format!(
+                "{} at ({}, {}), where {other} covers it, so that got the input instead; close or scroll away what covers it",
+                label(&r, &entry),
+                x.round(),
+                y.round()
+            ),
+        };
+        return Ok((x, y, what));
     }
     match (
         args.get("x").and_then(Value::as_f64),
@@ -253,6 +371,13 @@ pub async fn press_at(
     button: &str,
     double: bool,
 ) -> Result<(), ToolOutput> {
+    // A touch screen's left click is a tap (two for a double click).
+    if button == "left" && super::viewport::touch_screen(ctx) {
+        for _ in 0..if double { 2 } else { 1 } {
+            super::viewport::tap(ctx, x, y).await?;
+        }
+        return Ok(());
+    }
     mouse(ctx, "mouseMoved", x, y, "none", 0).await?;
     for count in 1..=if double { 2 } else { 1 } {
         mouse(ctx, "mousePressed", x, y, button, count).await?;

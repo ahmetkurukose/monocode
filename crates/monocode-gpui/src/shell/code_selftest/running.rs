@@ -2,11 +2,7 @@
 //! gutter marker, and a configuration of the project's own from the
 //! header's menu and from quick open.
 use super::*;
-use crate::{
-    code_editor::GutterSlot,
-    code_shell::{chips, settings},
-    run_ui::probe,
-};
+use crate::{code_editor::GutterSlot, code_shell::settings, run_ui::probe};
 use monocode_core::code::{
     run::{RunInfo, RunState},
     services::services,
@@ -226,15 +222,15 @@ impl Driver {
         })
     }
 
-    /// The running-work chip as `text (tone)`, or `hidden`.
+    /// What the footer's Actions button counts as running, as `N running`.
     fn running_chip(&self, cx: &mut Cx) -> String {
-        self.app(cx, |_, cx| {
-            chips::find("code-running", cx).and_then(|chip| (chip.state)(cx))
-        })
-        .flatten()
-        .map_or("hidden".to_owned(), |state| {
-            format!("{} ({:?})", state.text, state.tone)
-        })
+        let project = self.root.to_string_lossy().into_owned();
+        let count = self
+            .app(cx, move |_, cx| {
+                crate::run_ui::footer::running_count(&project, cx)
+            })
+            .unwrap_or(0);
+        format!("{count} running")
     }
 
     async fn run_script(&mut self, cx: &mut Cx) {
@@ -317,10 +313,10 @@ impl Driver {
                 .as_str()
                 .is_some_and(|d| d.contains("Exit 1"))
         });
-        // The list of the footer's chip, where a finished run stays reachable.
+        // The footer's Actions menu, where a finished run stays reachable.
         let chip = self.running_chip(cx);
-        let chip_clicked = self.click_on(cx, "code-running").await;
-        self.shot(cx, "running-chip-list").await;
+        let chip_clicked = self.click_on(cx, "footer-action-menu").await;
+        self.shot(cx, "running-actions-menu").await;
         self.keys(cx, "escape").await;
         self.record(
             "7b",

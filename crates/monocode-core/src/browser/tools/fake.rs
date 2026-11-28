@@ -234,6 +234,8 @@ pub struct FakePage {
     pub logins: RefCell<Result<Vec<crate::browser::passwords::Credential>, String>>,
     /// What `just_shown` answers.
     pub just_shown: Cell<bool>,
+    /// What `viewport_changed` was told, in order.
+    pub viewports: RefCell<Vec<Option<String>>>,
     /// The user names `login_used` was told of.
     pub logins_used: RefCell<Vec<String>>,
     pub passkey_notes: RefCell<Vec<crate::browser::passkeys::PasskeyNote>>,
@@ -313,6 +315,7 @@ impl FakePage {
             cert_error: RefCell::default(),
             logins: RefCell::new(Err("no saved passwords here".into())),
             just_shown: Cell::new(false),
+            viewports: RefCell::default(),
             logins_used: RefCell::default(),
         })
     }
@@ -359,6 +362,10 @@ impl Page for FakePage {
 
     fn just_shown(&self) -> bool {
         self.just_shown.get()
+    }
+
+    fn viewport_changed(&self, viewport: Option<String>) {
+        self.viewports.borrow_mut().push(viewport);
     }
 
     fn keep_visible(&self, keep: bool) -> bool {

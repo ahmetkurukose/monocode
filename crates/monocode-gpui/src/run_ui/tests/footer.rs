@@ -291,7 +291,7 @@ fn a_run_in_progress_has_a_stop_and_the_last_run_can_be_rerun(cx: &mut TestAppCo
         menu,
         [
             "[Running]",
-            "Stop Sleeper",
+            "Sleeper > Show its tab, Stop, Run again",
             "[Run configurations]",
             "Sleeper",
             "-",
@@ -303,9 +303,12 @@ fn a_run_in_progress_has_a_stop_and_the_last_run_can_be_rerun(cx: &mut TestAppCo
     fx.pick("rerun");
     fx.wait("the rerun", |_| fx_runs(&root).len() == 2);
 
-    // Stop ends what runs.
+    // Stop, in the run's own submenu, ends what runs.
     let running = fx.runs().last().map(|info| info.id).unwrap();
-    fx.pick(&format!("stop:{}", running.0));
+    fx.pick(&format!("run-row:{}", running.0));
+    fx.click(Box::leak(
+        format!("menu-action-run:stop:{}", running.0).into_boxed_str(),
+    ));
     fx.wait("the stop", |_| {
         (services().runs().get(running)).is_some_and(|info| !info.state.is_running())
     });

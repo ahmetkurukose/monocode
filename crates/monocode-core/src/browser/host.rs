@@ -90,6 +90,13 @@ pub trait Page {
         false
     }
 
+    /// An agent gave the page an emulated screen (`browser_resize`), as
+    /// "390×844 at 3×, mobile, touch", or took it back (`None`): the app
+    /// shows it, so the user knows why the page looks narrow.
+    fn viewport_changed(&self, viewport: Option<String>) {
+        let _ = viewport;
+    }
+
     /// The app told the page a moment ago that it shows again (it was
     /// hidden, or its window is off screen): the page may not know yet, so
     /// commands wait for `document.visibilityState` to say "visible".

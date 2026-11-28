@@ -1,7 +1,8 @@
 //! Run and debug in the footer's Actions button, the place to start work in
 //! the project in front whether or not a file is open: the run part of the
 //! button's menu (what the focused file and the project's configurations
-//! offer, Debug, Rerun last, a Stop for each run), what its main part shows
+//! offer, Debug, Rerun last, each run of the project with what can be done
+//! with it, the runs that ended lately), what its main part shows
 //! and repeats, and what a pick or a click starts. The shell draws the
 //! button and builds the menu from inside its own update, so everything here
 //! reads globals (the saved runs, the registry, the focused file) and never
@@ -102,14 +103,7 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         if grouped.contains(&info.id) {
             continue;
         }
-        rows.push(
-            MenuAction::new(
-                format!("stop:{}", info.id.0),
-                format!("Stop {}", info.label),
-            )
-            .icon("square")
-            .into(),
-        );
+        rows.push(run_row(&info, cx));
     }
     for session in live_sessions() {
         rows.push(
@@ -122,6 +116,39 @@ fn running(project: &str, cx: &App) -> Vec<MenuItem> {
         );
     }
     rows
+}
+
+/// One run as a row: its name, where it is and who started it, and a
+/// submenu with what can be done with it (show its output, open the address
+/// it announced, stop it, run it again, take it off the list).
+fn run_row(info: &RunInfo, cx: &App) -> MenuItem {
+    let item = chip::item(info, cx);
+    let submenu = (item.actions.iter()).map(|(id, label)| {
+        let icon = match id.split(':').next() {
+            Some("show") => "panel-bottom",
+            Some("open") => "globe",
+            Some("stop") => "square",
+            Some("rerun") => "rotate-ccw",
+            _ => "x",
+        };
+        MenuAction::new(format!("run:{id}"), label.clone()).icon(icon)
+    });
+    let mut row = MenuAction::new(format!("run-row:{}", info.id.0), item.title)
+        .icon(item.icon.unwrap_or("play"))
+        .submenu(submenu.collect());
+    if let Some(detail) = item.detail {
+        row = row.description(detail);
+    }
+    row.into()
+}
+
+/// The project's runs that ended lately, newest first, so that their output,
+/// exit status and a way to run them again stay at hand.
+fn ended(project: &str, cx: &App) -> Vec<MenuItem> {
+    (chip::runs_of(project, cx).iter())
+        .filter(|info| !info.state.is_running())
+        .map(|info| run_row(info, cx))
+        .collect()
 }
 
 /// How many things the menu can stop, for the button's label: a group counts
@@ -196,6 +223,11 @@ pub(crate) fn menu_items(project: &str, cx: &App) -> Vec<MenuItem> {
         }
     }
     list(&mut items, "Run configurations", &offered.user);
+    let ended = ended(project, cx);
+    if !ended.is_empty() {
+        items.push(MenuItem::Header("Recent".into()));
+        items.extend(ended);
+    }
     let mut more: Vec<MenuItem> = Vec::new();
     if launch::can_debug(cx) && !offered.is_empty() {
         let targets = (offered.builtin.iter().chain(&offered.user)).map(|config| {
@@ -240,7 +272,7 @@ pub(crate) fn has_items(project: &str, cx: &App) -> bool {
 /// of its rows. Called inside the shell's update, so the work waits.
 pub(crate) fn pick(id: &str, project: &str, window: &mut Window, cx: &mut App) -> bool {
     let known = matches!(id, "rerun" | "run-settings")
-        || ["go:", "debug:", "stop:", "stop-debug:", "group-"]
+        || ["go:", "debug:", "stop:", "stop-debug:", "group-", "run:"]
             .iter()
             .any(|prefix| id.starts_with(prefix));
     if !known {
@@ -257,7 +289,11 @@ pub(crate) fn pick(id: &str, project: &str, window: &mut Window, cx: &mut App) -
             settings::open(&project, PAGE, window, cx);
         }
         _ => {
-            if let Some(session) = (id.strip_prefix("stop-debug:")).and_then(|id| id.parse().ok()) {
+            if let Some(action) = id.strip_prefix("run:") {
+                chip::pick(action, window, cx);
+            } else if let Some(session) =
+                (id.strip_prefix("stop-debug:")).and_then(|id| id.parse().ok())
+            {
                 stop_debugging(session);
             } else if let Some(run) = id.strip_prefix("stop:").and_then(|run| run.parse().ok()) {
                 start::stop(RunId(run));

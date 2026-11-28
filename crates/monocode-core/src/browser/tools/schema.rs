@@ -134,7 +134,7 @@ const TOOLS: &[Tool] = &[
         required: &[],
         properties: || {
             with_page(json!({
-                "text": {"type": "string", "description": "Wait until the page's visible text contains this."},
+                "text": {"type": "string", "description": "Wait until the page's visible text, or that of one of its frames, contains this."},
                 "url": {"type": "string", "description": "Wait until the URL contains this, or matches it as a glob when it has *."},
                 "selector": {"type": "string", "description": "Wait until a CSS selector matches an element."},
                 "load": {"type": "string", "enum": ["load", "domcontentloaded", "networkidle"], "description": "Wait for a load state; networkidle means no requests for half a second."},
@@ -226,6 +226,42 @@ const TOOLS: &[Tool] = &[
         description: effects!("Press one key or shortcut on a page's focused element."),
     },
     Tool {
+        name: "browser_resize",
+        read_only: false,
+        required: &[],
+        properties: || {
+            with_page(json!({
+                "preset": {"type": "string", "description": "A named screen: iphone-se (375×667), iphone-14 (390×844), iphone-14-pro-max (430×932), iphone-5 (320×568), pixel-7 (412×915), galaxy-s8 (360×740), android-small (360×640), ipad-mini (768×1024), ipad-pro-11 (834×1194) — mobile with touch — or laptop (1280×800), desktop (1440×900), desktop-hd (1920×1080). Fields given with it override its own."},
+                "width": {"type": "number", "description": "Viewport width in CSS pixels (100-10000)."},
+                "height": {"type": "number", "description": "Viewport height in CSS pixels (100-10000)."},
+                "device_scale_factor": {"type": "number", "description": "devicePixelRatio, 0.5-5. Default: the preset's, else 1."},
+                "mobile": {"type": "boolean", "description": "Behave as a phone or tablet: <meta name=viewport> applies, scrollbars overlay the page. Default: the preset's, else false."},
+                "touch": {"type": "boolean", "description": "Touch support: touch events, (pointer: coarse), clicks sent as taps, browser_swipe. Default: same as mobile."},
+                "user_agent": {"type": "string", "description": "A user agent string to send and report instead of the browser's own. Default: unchanged."},
+                "reset": {"type": "boolean", "description": "Give the page its tab's own size, touch and user agent back."},
+            }))
+        },
+        description: "Give a page an emulated screen, as DevTools' device mode: a fixed viewport (width × height CSS px), devicePixelRatio, mobile behaviour and touch, from a preset or given. Media queries, innerWidth, layout and screenshots follow it whatever the size of the page's tab, and it stays across navigations until reset. Returns what the page then measures. Use it to check responsive layouts, e.g. preset iphone-14, or width 360 height 640. When the user sees the page, it shows at that size too.",
+    },
+    Tool {
+        name: "browser_swipe",
+        read_only: false,
+        required: &["direction"],
+        properties: || {
+            with_page(json!({
+                "direction": {"type": "string", "enum": ["left", "right", "up", "down"], "description": "Where the finger moves: left swipes a row to reveal what is on its right; up scrolls the content down."},
+                "ref": {"type": "string", "description": "Start on this element. Default: x/y, else the middle of the page."},
+                "x": {"type": "number", "description": "Start point, CSS px of the viewport."},
+                "y": {"type": "number", "description": "Start point, CSS px of the viewport."},
+                "distance": {"type": "number", "description": "How far the finger moves, CSS px. Default 40% of the viewport's width (left/right) or height (up/down)."},
+                "duration_ms": {"type": "integer", "description": "How long the swipe takes, 50-5000. Default 300."},
+            }))
+        },
+        description: effects!(
+            "Swipe with one finger: touch events (touchstart, touchmove, touchend) from a start point in a direction. For swipe-to-reveal rows, carousels, pull-to-refresh and touch scrolling. Pages listen for touch only with touch support: give it first with browser_resize (a mobile preset, or touch true)."
+        ),
+    },
+    Tool {
         name: "browser_scroll",
         read_only: false,
         required: &[],
@@ -248,9 +284,26 @@ const TOOLS: &[Tool] = &[
             with_page(json!({
                 "full_page": {"type": "boolean", "description": "The whole page instead of the visible part."},
                 "path": {"type": "string", "description": "Also save the JPEG here (relative to the project folder)."},
+                "ref": {"type": "string", "description": "Picture only this element (scrolled into view), at full detail."},
+                "selector": {"type": "string", "description": "Picture only the first element matching this CSS selector (top document)."},
+                "padding": {"type": "number", "description": "CSS px around the element with ref or selector. Default 0."},
             }))
         },
-        description: "A JPEG image of a page (the visible part by default), at most 1568 px on its longest edge. Prefer browser_snapshot to read a page; use this to check how it looks.",
+        description: "A JPEG image of a page (the visible part by default, the whole page, or one element by ref or selector), at most 1568 px on its longest edge. Says how its pixels map to CSS pixels. Prefer browser_snapshot to read a page; use this to check how it looks.",
+    },
+    Tool {
+        name: "browser_query",
+        read_only: true,
+        required: &["selector"],
+        properties: || {
+            with_page(json!({
+                "selector": {"type": "string", "description": "A CSS selector, in the top document."},
+                "all": {"type": "boolean", "description": "Describe every match (up to 50) instead of the first."},
+                "attributes": {"type": "array", "items": {"type": "string"}, "description": "Attributes to read, e.g. [\"href\", \"aria-expanded\"]."},
+                "style": {"type": "array", "items": {"type": "string"}, "description": "Computed style properties to read, e.g. [\"color\", \"overflow-x\", \"font-size\"]."},
+            }))
+        },
+        description: "Check elements without running code, so without asking the user: how many match a CSS selector, and for the first (or each, with all) its tag, visible text, form value (passwords masked), checked, disabled, whether it is visible, its box in the viewport, and the attributes and computed styles you name. Use it for assertions (\"the error shows\", \"3 rows\", \"the button is disabled\", \"no horizontal overflow\"); use browser_eval only for what this cannot read.",
     },
     Tool {
         name: "browser_eval",
@@ -283,11 +336,15 @@ const TOOLS: &[Tool] = &[
         properties: || {
             with_page(json!({
                 "limit": {"type": "integer", "description": "The newest this many. Default 50, at most 300."},
-                "filter": {"type": "string", "description": "Only requests whose URL contains this, or of this type (document, xhr, fetch, script, image, ...)."},
+                "filter": {"type": "string", "description": "Only requests whose URL contains this anywhere (host, path or query), or of this type (document, xhr, fetch, script, image, ...)."},
+                "host": {"type": "string", "description": "Only requests to this host or its subdomains, e.g. api.example.com or example.com."},
+                "path": {"type": "string", "description": "Only requests whose URL path is this or under it (whole segments: /api is /api/login, not /apidocs), or matches it as a glob with *, e.g. /api/*/items."},
+                "method": {"type": "string", "description": "Only requests with this method, e.g. POST."},
+                "status": {"type": "string", "description": "Only requests with this status: a code (404), a class (4xx, 5xx), or failed."},
                 "body_of": {"type": "string", "description": "A request id from the list: return its response body instead."},
             }))
         },
-        description: "A page's network requests since it opened (method, status, type, URL, size, failures; no bodies), oldest first, or one response's body with body_of. Untrusted page data.",
+        description: "A page's network requests since it opened (method, status, type, URL, size, failures; no bodies), oldest first, or one response's body with body_of. Filters combine: e.g. path /api/login with method POST says whether the login was sent at all. Untrusted page data.",
     },
     Tool {
         name: "browser_dialog",

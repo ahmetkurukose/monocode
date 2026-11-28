@@ -16,7 +16,7 @@ use super::{
 use crate::{
     code_editor::{self, DocumentInfo, GutterSlot, HeaderClick, HeaderProvider},
     code_shell::{
-        self, chips,
+        self,
         commands::{self, Scope},
         context::{self, Checkout},
         launch, settings,
@@ -870,20 +870,29 @@ fn the_configurations_page_edits_the_projects_list_in_the_workspace(cx: &mut Tes
 }
 
 #[gpui::test]
-fn the_chip_counts_what_is_running_and_lists_agents_runs_with_their_output(
+fn the_actions_menu_counts_what_is_running_and_lists_agents_runs_with_their_output(
     cx: &mut TestAppContext,
 ) {
     let mut fx = Fixture::new(&[], cx);
     let root = fx.root.clone();
-    let chip_state = |fx: &mut Fixture| {
+    let project = fx.project.clone();
+    // What the button counts, and the runs its menu lists with their actions.
+    let listed = |fx: &mut Fixture| {
+        let project = project.clone();
         fx.visual.update(|_, cx| {
-            let chip = chips::find(chip::CHIP, cx).expect("the chip is registered");
-            ((chip.state)(cx), (chip.items)(cx))
+            let items: Vec<_> = (chip::runs_of(&project, cx).iter())
+                .map(|info| chip::item(info, cx))
+                .collect();
+            (crate::run_ui::footer::running_count(&project, cx), items)
         })
     };
-    let (state, items) = chip_state(&mut fx);
-    assert!(state.is_none() && items.is_empty());
-    assert!(fx.visual.debug_bounds(chip::CHIP).is_none());
+    let menu = |fx: &mut Fixture| {
+        let project = project.clone();
+        fx.visual
+            .update(|_, cx| footer::shape(&crate::run_ui::footer::menu_items(&project, cx)))
+    };
+    let (count, items) = listed(&mut fx);
+    assert!(count == 0 && items.is_empty());
 
     // An agent starts a server through its tools: no tab, only the registry.
     let toolchain = Toolchain::for_folder(&TerminalSetup::default(), &fx.root, &fx.root);
@@ -904,13 +913,8 @@ fn the_chip_counts_what_is_running_and_lists_agents_runs_with_their_output(
         (services().runs().get(id)).is_some_and(|info| info.url.is_some())
     });
     fx.visual.run_until_parked();
-    let (state, items) = chip_state(&mut fx);
-    let state = state.expect("something is running");
-    assert_eq!(state.text, "1 running");
-    assert!(
-        fx.visual.debug_bounds(chip::CHIP).is_some(),
-        "the chip is drawn"
-    );
+    let (count, items) = listed(&mut fx);
+    assert_eq!(count, 1);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].title, "dev server");
     let detail = items[0].detail.clone().unwrap();
@@ -926,6 +930,13 @@ fn the_chip_counts_what_is_running_and_lists_agents_runs_with_their_output(
             "open = Open http://localhost:5173/ in the browser",
             "stop = Stop",
             "rerun = Run again",
+        ]
+    );
+    assert_eq!(
+        menu(&mut fx)[..2],
+        [
+            "[Running]",
+            "dev server > Show output, Open http://localhost:5173/ in the browser, Stop, Run again"
         ]
     );
     let pid = services().runs().get(id).unwrap().pid.unwrap();
@@ -944,21 +955,25 @@ fn the_chip_counts_what_is_running_and_lists_agents_runs_with_their_output(
         "Local: http://localhost:5173/\n"
     );
 
-    // Stopped from the list, the chip stays, quiet, so that the row stays
-    // reachable.
+    // Stopped from the menu, it moves to the recent runs, so that its row
+    // stays reachable.
     fx.feature(|window, cx| chip::pick(&format!("stop:{}", id.0), window, cx));
     assert_eq!(fx.wait_for_end(id).state, RunState::Stopped);
     fx.visual.run_until_parked();
-    let (state, items) = chip_state(&mut fx);
-    let state = state.expect("a finished run keeps the chip");
-    assert_eq!(state.text, "1 run");
-    assert_eq!(state.tone, chips::Tone::Quiet);
-    assert!(fx.visual.debug_bounds(chip::CHIP).is_some());
+    let (count, items) = listed(&mut fx);
+    assert_eq!(count, 0);
     assert!(items[0].detail.clone().unwrap().starts_with("Stopped"));
     let last = items[0].actions.last().unwrap().1.clone();
     assert_eq!(last, "Remove from this list");
+    assert_eq!(
+        menu(&mut fx),
+        [
+            "[Recent]",
+            "dev server > Show output, Open http://localhost:5173/ in the browser, Run again, Remove from this list"
+        ]
+    );
 
-    // Run again from the list: now the user's, in a tab of its own.
+    // Run again from the menu: now the user's, in a tab of its own.
     fx.feature(|window, cx| chip::pick(&format!("rerun:{}", id.0), window, cx));
     fx.wait("the rerun", |_| fx_runs(&root).len() == 2);
     let again = fx.runs()[1].clone();
@@ -968,8 +983,8 @@ fn the_chip_counts_what_is_running_and_lists_agents_runs_with_their_output(
         (services().runs().get(again.id)).is_some_and(|info| info.url.is_some())
     });
     fx.visual.run_until_parked();
-    let (state, items) = chip_state(&mut fx);
-    assert_eq!(state.unwrap().text, "1 running");
+    let (count, items) = listed(&mut fx);
+    assert_eq!(count, 1);
     assert_eq!(items.len(), 2);
     assert!(items[0].detail.clone().unwrap().ends_with("you"));
     assert_eq!(items[0].actions[0].1, "Show its tab");

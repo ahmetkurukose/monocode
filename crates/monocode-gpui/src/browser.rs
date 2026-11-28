@@ -650,6 +650,9 @@ pub(crate) struct BrowserPage {
     /// ([`Self::keep_visible`]), and the timer that ends it when unused.
     kept_visible: Option<Box<dyn Any>>,
     kept_visible_watch: Option<gpui::Task<()>>,
+    /// The screen an agent gave the page (`browser_resize`), as its pane's
+    /// page id and "390×844 at 3×, mobile, touch"; the toolbar shows it.
+    agent_viewport: Option<(i64, String)>,
     grab: grab::GrabMode,
     /// Site permissions and certificate errors (K62, K63).
     sites: sites::PageSites,
@@ -769,6 +772,7 @@ impl BrowserPage {
             download_wait: None,
             kept_visible: None,
             kept_visible_watch: None,
+            agent_viewport: None,
             grab: Default::default(),
             sites: Default::default(),
             life: Default::default(),
@@ -1394,6 +1398,33 @@ impl BrowserPage {
                     )),
                 )
                 .when(presence, |d| d.children(self.presence_bar(cx)))
+                .when_some(self.agent_viewport.clone(), |d, (_, viewport)| {
+                    d.child(
+                        div()
+                            .id("browser-agent-viewport")
+                            .debug_selector(|| "browser-agent-viewport".into())
+                            .role(gpui::Role::Button)
+                            .aria_label("Reset Screen Size")
+                            .aria_description(format!(
+                                "An agent shows this page as a {viewport} screen. Click to give it the tab's own size."
+                            ))
+                            .flex_shrink_0()
+                            .px_2()
+                            .h(px(24.))
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(content(0.6))
+                            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                            .child(icon("smart-phone", 12.))
+                            .child(viewport.split(',').next().unwrap_or_default().to_owned())
+                            .child(icon("x", 10.))
+                            .on_click(cx.listener(|this, _, _, cx| this.reset_agent_viewport(cx))),
+                    )
+                })
                 .when(self.zoom != 100, |d| {
                     d.child(
                         div()
@@ -2670,6 +2701,51 @@ impl BrowserPage {
         (self.host.shared.shown_at.get()).is_some_and(|at| at.elapsed() < JUST_SHOWN)
     }
 
+    /// An agent gave the page of pane `pane` an emulated screen, or took
+    /// it back.
+    pub(crate) fn set_agent_viewport(
+        &mut self,
+        pane: i64,
+        viewport: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent_viewport = viewport.map(|v| (pane, v));
+        cx.notify();
+    }
+
+    /// The user takes the page's own size back from an agent's emulated
+    /// screen: cleared on the page, and the agent tools forget it.
+    fn reset_agent_viewport(&mut self, cx: &mut Context<Self>) {
+        let Some((pane, _)) = self.agent_viewport.take() else {
+            return;
+        };
+        monocode_core::browser::tools::forget_viewport(pane);
+        if let Some(cdp) = self.cdp() {
+            for (method, params) in [
+                (
+                    "Emulation.clearDeviceMetricsOverride",
+                    serde_json::json!({}),
+                ),
+                (
+                    "Emulation.setTouchEmulationEnabled",
+                    serde_json::json!({"enabled": false}),
+                ),
+                (
+                    "Emulation.setUserAgentOverride",
+                    serde_json::json!({"userAgent": ""}),
+                ),
+            ] {
+                let call = cdp.call(method, params, None);
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = call.await;
+                    })
+                    .detach();
+            }
+        }
+        cx.notify();
+    }
+
     /// Whether an agent keeps the page visible ([`Self::keep_visible`]).
     pub(crate) fn kept_visible(&self) -> bool {
         self.kept_visible.is_some()
@@ -3743,12 +3819,14 @@ impl<V: NativeView> Swept for Host<V> {
             self.shown.set(next);
             self.apply(prev, next);
         }
-        // In a window that is not on screen Chromium counts every page of
-        // it occluded, so hidden to itself, the ones drawn out of the window
-        // too, and says so only when the window's state changes. A kept
-        // page is told again that it shows ([`watch_kept`] asks each
-        // second), and its timers and animation frames go on.
-        if kept && !seen && self.shown.get() == Placement::Away {
+        // Chromium counts a page occluded, so hidden to itself, when its
+        // window is not on screen or other windows cover the page's part of
+        // it (its own check, stricter than the window's occlusion state),
+        // and says so only when that changes. A kept page is told again
+        // that it shows ([`watch_kept`] asks each second), and its timers,
+        // animation frames and input (a hidden page never answers touches)
+        // go on.
+        if kept && self.shown.get() != Placement::Hidden {
             self.with_view(|view| view.set_visible(true));
             self.shared.shown_at.set(Some(Instant::now()));
         }
@@ -4920,6 +4998,32 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(leases.leases.get(), 1);
         drop(again);
+    }
+
+    #[gpui::test]
+    fn the_toolbar_shows_an_agents_screen_size_and_resets_it(cx: &mut gpui::TestAppContext) {
+        let (page, cx) = cx.add_window_view(|_, cx| {
+            BrowserPage::new(
+                "https://a.test/".into(),
+                String::new(),
+                100,
+                "/tmp".into(),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("browser-agent-viewport").is_none());
+        page.update(cx, |page, cx| {
+            page.set_agent_viewport(-7, Some("390×844 at 3×, mobile, touch".into()), cx)
+        });
+        cx.run_until_parked();
+        let badge = cx
+            .debug_bounds("browser-agent-viewport")
+            .expect("the screen size shows");
+        cx.simulate_click(badge.center(), Default::default());
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, _| page.agent_viewport.is_none()));
+        assert!(cx.debug_bounds("browser-agent-viewport").is_none());
     }
 
     #[test]

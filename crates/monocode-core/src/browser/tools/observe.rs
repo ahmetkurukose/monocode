@@ -488,6 +488,105 @@ fn fit(jpeg: Vec<u8>) -> Result<(Vec<u8>, u32, u32), String> {
     Ok((out, w, h))
 }
 
+/// An element's box in the document, scrolled into view first:
+/// `[left, top, width, height]` in CSS px.
+const BOX: &str = "this.scrollIntoView({block: 'nearest', inline: 'nearest'}); \
+const r = this.getBoundingClientRect(); return [r.left + scrollX, r.top + scrollY, r.width, r.height];";
+
+/// The box to picture for `ref` or `selector` (with `padding` around it),
+/// and what it is; `None` without either.
+async fn element_box(
+    ctx: &Ctx,
+    args: &Value,
+) -> Result<Option<((f64, f64, f64, f64), String)>, ToolOutput> {
+    let selector = args
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let r = super::act::ref_arg(args);
+    let (answer, what) = match (r, selector) {
+        (None, None) => return Ok(None),
+        (Some(_), Some(_)) => return Err(invalid("give ref or selector, not both")),
+        (Some(r), None) => {
+            let entry = super::act::resolve(ctx, &r).await?;
+            if entry.session.is_some() {
+                return Err(invalid(format!(
+                    "{r} is in an out-of-process frame; picture the visible part instead"
+                )));
+            }
+            let what = super::act::label(&r, &entry);
+            let object = soft(
+                ctx,
+                None,
+                "DOM.resolveNode",
+                json!({"backendNodeId": entry.backend, "objectGroup": "monocode"}),
+            )
+            .await?;
+            let Some(object) = object
+                .as_ref()
+                .and_then(|o| o["object"]["objectId"].as_str())
+            else {
+                return Err(invalid(format!("{what} is no longer on the page")));
+            };
+            let answer = ctx
+                .call(
+                    "Runtime.callFunctionOn",
+                    json!({"objectId": object, "functionDeclaration": format!("function() {{ {BOX} }}"), "returnByValue": true}),
+                )
+                .await?;
+            (answer, what)
+        }
+        (None, Some(selector)) => {
+            let expression = format!(
+                "(function() {{ const e = document.querySelector({}); if (!e) return null; return (function() {{ {BOX} }}).call(e); }})()",
+                json!(selector)
+            );
+            let answer = ctx
+                .call(
+                    "Runtime.evaluate",
+                    json!({"expression": expression, "returnByValue": true}),
+                )
+                .await?;
+            if let Some(error) = answer.get("exceptionDetails") {
+                return Err(invalid(format!(
+                    "{selector} is not a selector: {}",
+                    error["exception"]["description"]
+                        .as_str()
+                        .unwrap_or("it threw")
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                )));
+            }
+            (answer, format!("the first {}", quote(selector, 100)))
+        }
+    };
+    let b: Vec<f64> = answer["result"]["value"]
+        .as_array()
+        .map(|a| a.iter().filter_map(Value::as_f64).collect())
+        .unwrap_or_default();
+    if b.len() < 4 {
+        return Err(invalid(format!("{what} is not on the page")));
+    }
+    if b[2] <= 0.0 || b[3] <= 0.0 {
+        return Err(invalid(format!(
+            "{what} has no box (it is hidden or empty)"
+        )));
+    }
+    let padding = args
+        .get("padding")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0)
+        .clamp(0.0, 200.0);
+    let (x, y) = ((b[0] - padding).max(0.0), (b[1] - padding).max(0.0));
+    let (w, h) = (
+        b[2] + 2.0 * padding,
+        (b[3] + 2.0 * padding).min(MAX_FULL_HEIGHT),
+    );
+    Ok(Some(((x, y, w, h), what)))
+}
+
 pub async fn screenshot(ctx: &Ctx, args: &Value) -> Reply {
     let full = args
         .get("full_page")
@@ -502,6 +601,8 @@ pub async fn screenshot(ctx: &Ctx, args: &Value) -> Reply {
         Some(raw) => Some(super::files::writable(&ctx.scope.project, raw)?),
         None => None,
     };
+    let element = element_box(ctx, args).await?;
+    let full = full && element.is_none();
     let metrics = ctx.call("Page.getLayoutMetrics", json!({})).await?;
     let view = &metrics["cssVisualViewport"];
     let number = |v: &Value, key: &str, default: f64| v[key].as_f64().unwrap_or(default);
@@ -519,7 +620,9 @@ pub async fn screenshot(ctx: &Ctx, args: &Value) -> Reply {
             .unwrap_or(1.0),
         None => 1.0,
     };
-    let (x, y, width, height) = if full {
+    let (x, y, width, height) = if let Some((b, _)) = &element {
+        *b
+    } else if full {
         let content = &metrics["cssContentSize"];
         (
             0.0,
@@ -558,14 +661,33 @@ pub async fn screenshot(ctx: &Ctx, args: &Value) -> Reply {
         .map_err(|e| invalid(format!("the screenshot was not readable: {e}")))?;
     let (jpeg, w, h) =
         fit(jpeg).map_err(|e| invalid(format!("the screenshot was not readable: {e}")))?;
+    // How the picture's pixels map to the CSS pixels clicks take.
+    let per_css = if width > 0.0 {
+        f64::from(w) / (width / zoom)
+    } else {
+        1.0
+    };
     let mut said = format!(
-        "{} of page {} ({w}×{h} px){}.",
-        if full {
-            "The whole page"
-        } else {
-            "The visible part"
+        "{} of page {} ({w}×{h} px for {}×{} CSS px: 1 CSS px is {} image px; {}){}.",
+        match &element {
+            Some((_, what)) => format!(
+                "{} (at {}, {} of the document)",
+                super::cap_first(what),
+                (x / zoom).round(),
+                (y / zoom).round()
+            ),
+            None if full => "The whole page".to_owned(),
+            None => "The visible part".to_owned(),
         },
         ctx.id,
+        (width / zoom).round(),
+        (height / zoom).round(),
+        (per_css * 100.0).round() / 100.0,
+        if full || element.is_some() {
+            "browser_click's x/y count from the viewport's top left, not this picture's"
+        } else {
+            "browser_click's x/y are these CSS px, from the top left"
+        },
         if full && height >= MAX_FULL_HEIGHT {
             format!(", its first {MAX_FULL_HEIGHT} CSS px")
         } else {
@@ -587,6 +709,113 @@ pub async fn screenshot(ctx: &Ctx, args: &Value) -> Reply {
         ],
         is_error: false,
     })
+}
+
+/// Elements `browser_query` describes at most.
+const MAX_QUERY: usize = 50;
+
+/// `browser_query`'s reader: a fixed function over its JSON arguments, so
+/// it runs no code of the agent's and needs no approval (K25).
+const QUERY: &str = r#"(function(q) {
+  let found;
+  try { found = [...document.querySelectorAll(q.selector)]; }
+  catch (e) { return {error: 'not a selector'}; }
+  const vis = (e) => {
+    const s = getComputedStyle(e), r = e.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0;
+  };
+  const describe = (e) => {
+    const r = e.getBoundingClientRect();
+    const out = {tag: e.tagName.toLowerCase()};
+    const text = (e.innerText !== undefined ? e.innerText : e.textContent || '').trim().replace(/\s+/g, ' ');
+    if (text) out.text = text.length > 300 ? text.slice(0, 300) + '…' : text;
+    if ('value' in e && e.tagName !== 'BUTTON' && e.tagName !== 'LI') {
+      out.value = e.type === 'password' ? (e.value ? '••••' : '') : String(e.value).slice(0, 300);
+    }
+    if ('checked' in e && (e.type === 'checkbox' || e.type === 'radio')) out.checked = e.checked;
+    if (e.disabled) out.disabled = true;
+    out.visible = vis(e);
+    out.box = [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)];
+    if (q.attributes.length) {
+      out.attributes = {};
+      for (const a of q.attributes) out.attributes[a] = e.getAttribute(a);
+    }
+    if (q.style.length) {
+      const s = getComputedStyle(e);
+      out.style = {};
+      for (const p of q.style) out.style[p] = s.getPropertyValue(p);
+    }
+    return out;
+  };
+  return {count: found.length, elements: found.slice(0, q.limit).map(describe)};
+})"#;
+
+/// `browser_query`: what elements matching a selector say and look like.
+pub async fn query(ctx: &Ctx, args: &Value) -> Reply {
+    let Some(selector) = args
+        .get("selector")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(invalid("selector is required"));
+    };
+    let names = |key: &str| -> Vec<String> {
+        args.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty())
+                    .take(30)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let all = args.get("all").and_then(Value::as_bool).unwrap_or(false);
+    let q = json!({
+        "selector": selector,
+        "attributes": names("attributes"),
+        "style": names("style"),
+        "limit": if all { MAX_QUERY } else { 1 },
+    });
+    let answer = ctx
+        .call(
+            "Runtime.evaluate",
+            json!({"expression": format!("{QUERY}({q})"), "returnByValue": true}),
+        )
+        .await?;
+    let value = &answer["result"]["value"];
+    if value["error"].is_string() {
+        return Err(invalid(format!(
+            "{} is not a valid CSS selector",
+            quote(selector, 100)
+        )));
+    }
+    let count = value["count"].as_u64().unwrap_or(0);
+    let mut out = format!(
+        "{count} element{} on page {} match {}.",
+        if count == 1 { "" } else { "s" },
+        ctx.id,
+        quote(selector, 100)
+    );
+    let elements = value["elements"].as_array().cloned().unwrap_or_default();
+    if !elements.is_empty() {
+        out.push_str(if all || count == 1 {
+            " (box is x, y, width, height in CSS px of the viewport)"
+        } else {
+            " The first (all: true lists up to 50; box is x, y, width, height in CSS px of the viewport):"
+        });
+        for element in elements {
+            out.push('\n');
+            out.push_str(&element.to_string());
+        }
+        if all && count as usize > MAX_QUERY {
+            out.push_str(&format!("\n… and {} more", count as usize - MAX_QUERY));
+        }
+    }
+    Ok(ToolOutput::text(cap(out, "narrow the selector")))
 }
 
 /// The object group of what `browser_eval` holds on to while it reads it.
@@ -737,6 +966,123 @@ pub fn console(page: &dyn Page, args: &Value) -> Reply {
     )))
 }
 
+/// Which requests `browser_network` lists: each given part must match.
+#[derive(Default)]
+struct NetworkWanted {
+    /// Anywhere in the URL, or the type.
+    text: Option<String>,
+    /// The host, or a parent domain of it.
+    host: Option<String>,
+    /// The path's first segments, or a glob over the path with `*`.
+    path: Option<String>,
+    method: Option<String>,
+    /// `404`, `4xx`, or `failed`.
+    status: Option<String>,
+}
+
+impl NetworkWanted {
+    fn from(args: &Value) -> Result<Self, ToolOutput> {
+        let text = |key: &str| {
+            args.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_lowercase)
+        };
+        let status = match args.get("status") {
+            Some(Value::Number(n)) => Some(n.to_string()),
+            _ => text("status"),
+        };
+        if let Some(status) = &status {
+            let ok = status == "failed"
+                || (status.len() == 3
+                    && status.chars().next().is_some_and(|c| c.is_ascii_digit())
+                    && status[1..].chars().all(|c| c.is_ascii_digit() || c == 'x'));
+            if !ok {
+                return Err(invalid(
+                    "status is a code like 404, a class like 4xx, or failed",
+                ));
+            }
+        }
+        Ok(NetworkWanted {
+            text: text("filter"),
+            host: text("host").map(|h| h.trim_start_matches('.').to_owned()),
+            path: text("path"),
+            method: text("method"),
+            status,
+        })
+    }
+
+    fn any(&self) -> bool {
+        self.text.is_some()
+            || self.host.is_some()
+            || self.path.is_some()
+            || self.method.is_some()
+            || self.status.is_some()
+    }
+
+    fn keeps(&self, e: &crate::browser::log::NetworkEntry) -> bool {
+        let url = url::Url::parse(&e.url).ok();
+        let lower = e.url.to_lowercase();
+        if let Some(text) = &self.text {
+            if !lower.contains(text.as_str()) && e.kind.to_lowercase() != *text {
+                return false;
+            }
+        }
+        if let Some(host) = &self.host {
+            let Some(at) = url
+                .as_ref()
+                .and_then(|u| u.host_str())
+                .map(str::to_lowercase)
+            else {
+                return false;
+            };
+            if at != *host && !at.ends_with(&format!(".{host}")) {
+                return false;
+            }
+        }
+        if let Some(path) = &self.path {
+            let at = url
+                .as_ref()
+                .map_or(String::new(), |u| u.path().to_lowercase());
+            // Whole segments: /api is /api and /api/login, not /apidocs.
+            let met = if path.contains('*') {
+                super::nav::glob(path, &at)
+            } else {
+                at == *path
+                    || path.ends_with('/') && at.starts_with(path.as_str())
+                    || at.starts_with(&format!("{path}/"))
+            };
+            if !met {
+                return false;
+            }
+        }
+        if let Some(method) = &self.method {
+            if e.method.to_lowercase() != *method {
+                return false;
+            }
+        }
+        if let Some(status) = &self.status {
+            let met = match (status.as_str(), e.status) {
+                ("failed", _) => e.failed.is_some(),
+                (_, Some(code)) => {
+                    let code = code.to_string();
+                    code.len() == 3
+                        && status
+                            .chars()
+                            .zip(code.chars())
+                            .all(|(want, got)| want == 'x' || want == got)
+                }
+                (_, None) => false,
+            };
+            if !met {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 pub async fn network(page: &dyn Page, args: &Value) -> Reply {
     let log = page.log().ok_or_else(|| no_log(page))?;
     let id = page.info().id;
@@ -769,18 +1115,14 @@ pub async fn network(page: &dyn Page, args: &Value) -> Reply {
             "the body is long; browser_eval can fetch and pick parts of it",
         )));
     }
-    let filter = args
-        .get("filter")
-        .and_then(Value::as_str)
-        .filter(|f| !f.is_empty());
-    let entries = log.network(
-        limit(args, 50, crate::browser::log::NETWORK_ENTRIES),
-        filter,
-    );
+    let wanted = NetworkWanted::from(args)?;
+    let entries = log.network_where(limit(args, 50, crate::browser::log::NETWORK_ENTRIES), |e| {
+        wanted.keeps(e)
+    });
     if entries.is_empty() {
         return Ok(ToolOutput::text(format!(
             "Page {id} has no requests{}.",
-            if filter.is_some() { " like that" } else { "" }
+            if wanted.any() { " like that" } else { "" }
         )));
     }
     let mut out = format!("Requests of page {id}, oldest first (id method status type url):\n");

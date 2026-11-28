@@ -508,15 +508,24 @@ impl PageLog {
     /// is `filter` (both without case), oldest first.
     pub fn network(&self, limit: usize, filter: Option<&str>) -> Vec<NetworkEntry> {
         let filter = filter.map(str::to_lowercase);
+        self.network_where(limit, |e| {
+            filter
+                .as_deref()
+                .is_none_or(|f| e.url.to_lowercase().contains(f) || e.kind.to_lowercase() == f)
+        })
+    }
+
+    /// The newest `limit` requests `keep` keeps, oldest first.
+    pub fn network_where(
+        &self,
+        limit: usize,
+        keep: impl Fn(&NetworkEntry) -> bool,
+    ) -> Vec<NetworkEntry> {
         let network = self.network.borrow();
         let mut out: Vec<NetworkEntry> = network
             .iter()
             .rev()
-            .filter(|e| {
-                filter
-                    .as_deref()
-                    .is_none_or(|f| e.url.to_lowercase().contains(f) || e.kind.to_lowercase() == f)
-            })
+            .filter(|e| keep(e))
             .take(limit)
             .cloned()
             .collect();

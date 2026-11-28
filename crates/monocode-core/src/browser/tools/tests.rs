@@ -63,6 +63,8 @@ fn definitions_and_instructions() {
         "browser_tab_close",
         "browser_tab_show",
         "browser_tab_keep_visible",
+        "browser_resize",
+        "browser_swipe",
         "browser_goto",
         "browser_back",
         "browser_forward",
@@ -356,6 +358,242 @@ fn the_network_list_shortens_data_urls() {
         "{said}"
     );
     assert!(!said.contains(&payload[..100]));
+}
+
+#[test]
+fn the_network_list_filters_by_host_path_method_and_status() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    let mut driver = Driver::new(&host);
+    driver.run("browser_tabs", json!({}));
+    for (id, method, url, kind) in [
+        (
+            "R1",
+            "GET",
+            "https://fonts.googleapis.com/css2?family=Inter",
+            "Stylesheet",
+        ),
+        ("R2", "POST", "https://app.test/api/login", "Fetch"),
+        ("R3", "GET", "https://api.app.test/v1/items", "Fetch"),
+        ("R4", "GET", "https://app.test/apidocs", "Document"),
+    ] {
+        page.script.emit(
+            "Network.requestWillBeSent",
+            json!({"requestId": id, "loaderId": "L", "type": kind,
+                   "request": {"url": url, "method": method}}),
+        );
+    }
+    page.script.emit(
+        "Network.responseReceived",
+        json!({"requestId": "R2", "type": "Fetch", "response": {"url": "https://app.test/api/login", "status": 401, "mimeType": "application/json"}}),
+    );
+    let ids = |driver: &mut Driver, args: Value| -> Vec<String> {
+        let out = driver.run("browser_network", args);
+        text(&out)
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split(' ').next().map(str::to_owned))
+            .collect()
+    };
+    // "api" anywhere also finds the fonts host; the path only the API.
+    assert_eq!(
+        ids(&mut driver, json!({"filter": "api"})),
+        ["R1", "R2", "R3", "R4"]
+    );
+    assert_eq!(ids(&mut driver, json!({"path": "/api"})), ["R2"]);
+    assert_eq!(ids(&mut driver, json!({"path": "/apidocs"})), ["R4"]);
+    assert_eq!(ids(&mut driver, json!({"path": "/api/*"})), ["R2"]);
+    assert_eq!(
+        ids(&mut driver, json!({"host": "app.test"})),
+        ["R2", "R3", "R4"]
+    );
+    assert_eq!(ids(&mut driver, json!({"host": "api.app.test"})), ["R3"]);
+    assert_eq!(
+        ids(&mut driver, json!({"path": "/api/login", "method": "post"})),
+        ["R2"]
+    );
+    assert_eq!(ids(&mut driver, json!({"status": "4xx"})), ["R2"]);
+    assert_eq!(ids(&mut driver, json!({"status": 401})), ["R2"]);
+    let none = driver.run("browser_network", json!({"path": "/api/logout"}));
+    assert_eq!(text(&none), "Page 1 has no requests like that.");
+    assert!(
+        driver
+            .run("browser_network", json!({"status": "teapot"}))
+            .is_error
+    );
+}
+
+#[test]
+fn queries_read_elements_without_running_code() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    page.script.on("Runtime.evaluate", |p, _| {
+        let expression = p["expression"].as_str().unwrap();
+        Ok(if expression.starts_with("(function(q)") {
+            assert!(expression.contains(r#""selector":"li.row""#), "{expression}");
+            assert!(expression.contains(r#""style":["overflow-x"]"#), "{expression}");
+            json!({"result": {"type": "object", "value": {"count": 3, "elements": [
+                {"tag": "li", "text": "One", "visible": true, "box": [0, 10, 390, 40], "style": {"overflow-x": "hidden"}}
+            ]}}})
+        } else {
+            json!({"result": {"type": "undefined"}})
+        })
+    });
+    let mut driver = Driver::new(&host);
+    let out = driver.run(
+        "browser_query",
+        json!({"selector": "li.row", "style": ["overflow-x"]}),
+    );
+    assert!(!out.is_error, "{}", text(&out));
+    let said = text(&out);
+    assert!(
+        said.starts_with("3 elements on page 1 match \"li.row\". The first"),
+        "{said}"
+    );
+    assert!(said.contains(r#""text":"One""#), "{said}");
+    assert!(said.contains(r#""overflow-x":"hidden""#), "{said}");
+    assert!(driver.run("browser_query", json!({})).is_error);
+    // It needs no approval, unlike eval.
+    assert!(!NEEDS_APPROVAL.contains(&"browser_query"));
+}
+
+#[test]
+fn clicks_say_what_covers_the_element() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = page_with(&host, 1);
+    page.script.reply(
+        "DOM.getBoxModel",
+        json!({"model": {"content": [10, 20, 110, 20, 110, 60, 10, 60]}}),
+    );
+    page.script
+        .reply("DOM.getNodeForLocation", json!({"backendNodeId": 999}));
+    page.script.on("Runtime.callFunctionOn", |p, _| {
+        let function = p["functionDeclaration"].as_str().unwrap_or("");
+        Ok(if function.contains("n.control === this") {
+            json!({"result": {"type": "string", "value": "div.cookie \"Accept all\""}})
+        } else if function.contains("isConnected") {
+            json!({"result": {"type": "boolean", "value": true}})
+        } else {
+            json!({"result": {"type": "undefined"}})
+        })
+    });
+    let mut driver = Driver::new(&host);
+    driver.run("browser_snapshot", json!({}));
+    let click = driver.run("browser_click", json!({"ref": "@e3"}));
+    assert!(
+        text(&click).starts_with(
+            "Clicked @e3 (button \"Log in\") at (60, 40), where div.cookie \"Accept all\" covers it"
+        ),
+        "{}",
+        text(&click)
+    );
+    // It looked again for a layout still settling, then clicked.
+    assert_eq!(page.script.calls("DOM.getNodeForLocation").len(), 6);
+    assert_eq!(page.script.calls("Input.dispatchMouseEvent").len(), 3);
+}
+
+#[test]
+fn screenshots_of_one_element() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = page_with(&host, 1);
+    page.script
+        .reply("Page.captureScreenshot", json!({"data": tiny_jpeg()}));
+    page.script.on("Runtime.callFunctionOn", |p, _| {
+        let function = p["functionDeclaration"].as_str().unwrap_or("");
+        Ok(if function.contains("getBoundingClientRect") {
+            json!({"result": {"type": "object", "value": [10, 20, 100, 50]}})
+        } else if function.contains("isConnected") {
+            json!({"result": {"type": "boolean", "value": true}})
+        } else {
+            json!({"result": {"type": "undefined"}})
+        })
+    });
+    page.script.on("Runtime.evaluate", |p, _| {
+        let expression = p["expression"].as_str().unwrap();
+        Ok(if expression.contains(r##"querySelector("#hero")"##) {
+            json!({"result": {"type": "object", "value": [0, 100, 390, 200]}})
+        } else if expression.contains("querySelector(\"#nothing\")") {
+            json!({"result": {"type": "object", "value": null}})
+        } else {
+            json!({"result": {"type": "number", "value": 1}})
+        })
+    });
+    let mut driver = Driver::new(&host);
+    driver.run("browser_snapshot", json!({}));
+    let shot = driver.run("browser_screenshot", json!({"ref": "@e3", "padding": 4}));
+    assert!(
+        text(&shot).starts_with("@e3 (button \"Log in\") (at 6, 16 of the document) of page 1"),
+        "{}",
+        text(&shot)
+    );
+    let clip = &page.script.calls("Page.captureScreenshot")[0]["clip"];
+    assert_eq!(
+        (
+            clip["x"].as_f64(),
+            clip["y"].as_f64(),
+            clip["width"].as_f64(),
+            clip["height"].as_f64()
+        ),
+        (Some(6.0), Some(16.0), Some(108.0), Some(58.0))
+    );
+    let hero = driver.run("browser_screenshot", json!({"selector": "#hero"}));
+    assert!(
+        text(&hero).starts_with("The first \"#hero\" (at 0, 100"),
+        "{}",
+        text(&hero)
+    );
+    let missing = driver.run("browser_screenshot", json!({"selector": "#nothing"}));
+    assert!(
+        text(&missing).contains("is not on the page"),
+        "{}",
+        text(&missing)
+    );
+    assert!(
+        driver
+            .run(
+                "browser_screenshot",
+                json!({"ref": "@e3", "selector": "#hero"})
+            )
+            .is_error
+    );
+}
+
+#[test]
+fn waits_find_text_in_frames() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    page.script.reply(
+        "Page.getFrameTree",
+        json!({"frameTree": {"frame": {"id": "F", "loaderId": "L1", "url": "file:///p/index.html"},
+            "childFrames": [{"frame": {"id": "C", "url": "file:///p/frame.html"}}]}}),
+    );
+    page.script
+        .reply("Page.createIsolatedWorld", json!({"executionContextId": 7}));
+    page.script.on("Runtime.evaluate", |p, _| {
+        let expression = p["expression"].as_str().unwrap();
+        Ok(if expression.starts_with("[location.href") {
+            json!({"result": {"type": "object", "value": ["file:///p/index.html", "p", "complete"]}})
+        } else if expression.contains("Hedef tamam") {
+            // Only the frame's world has it.
+            json!({"result": {"type": "boolean", "value": p["contextId"] == 7}})
+        } else {
+            json!({"result": {"type": "undefined"}})
+        })
+    });
+    let mut driver = Driver::new(&host);
+    let found = driver.run(
+        "browser_wait",
+        json!({"text": "Hedef tamam", "timeout_ms": 1000}),
+    );
+    assert!(
+        text(&found).starts_with("Found text \"Hedef tamam\""),
+        "{}",
+        text(&found)
+    );
+    assert_eq!(
+        page.script.calls("Page.createIsolatedWorld")[0]["frameId"],
+        "C"
+    );
 }
 
 #[test]
@@ -982,7 +1220,12 @@ fn screenshots() {
     );
     let mut driver = Driver::new(&host);
     let shot = driver.run("browser_screenshot", json!({}));
-    assert_eq!(text(&shot), "The visible part of page 1 (4×3 px).");
+    assert!(
+        text(&shot)
+            .starts_with("The visible part of page 1 (4×3 px for 3136×1000 CSS px: 1 CSS px is "),
+        "{}",
+        text(&shot)
+    );
     assert!(matches!(&shot.content[1], Content::Image { mime, .. } if mime == "image/jpeg"));
     let params = &page.script.calls("Page.captureScreenshot")[0];
     assert_eq!(params["format"], "jpeg");
@@ -1048,6 +1291,141 @@ fn a_page_just_shown_is_given_a_moment_to_know_it() {
     let ran = driver.run("browser_eval", json!({"expression": "1"}));
     assert!(text(&ran).contains("ran"), "{}", text(&ran));
     assert_eq!(asked.get(), 3);
+}
+
+#[test]
+fn pages_get_an_emulated_screen_that_stays() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    page.script.on("Runtime.evaluate", |p, _| {
+        Ok(
+            if p["expression"].as_str().unwrap().starts_with("[innerWidth") {
+                json!({"result": {"type": "object", "value": [390, 844, 3, true, true]}})
+            } else {
+                json!({"result": {"type": "undefined"}})
+            },
+        )
+    });
+    let mut driver = Driver::new(&host);
+    let set = driver.run("browser_resize", json!({"preset": "iphone-14"}));
+    assert!(!set.is_error, "{}", text(&set));
+    assert!(
+        text(&set).starts_with("Page 1 now has a 390×844 at 3×, mobile, touch screen (iphone-14)"),
+        "{}",
+        text(&set)
+    );
+    assert!(text(&set).contains(
+        "innerWidth 390, innerHeight 844, devicePixelRatio 3, pointer coarse, touch events on"
+    ));
+    let metrics = &page.script.calls("Emulation.setDeviceMetricsOverride")[0];
+    assert_eq!(metrics["width"], 390);
+    assert_eq!(metrics["height"], 844);
+    assert_eq!(metrics["deviceScaleFactor"], 3.0);
+    assert_eq!(metrics["mobile"], true);
+    assert_eq!(
+        page.script.calls("Emulation.setTouchEmulationEnabled")[0]["enabled"],
+        true
+    );
+    // A click on a touch screen is a tap.
+    driver.run("browser_click", json!({"x": 10, "y": 20}));
+    let taps = page.script.calls("Input.dispatchTouchEvent");
+    assert_eq!(taps.len(), 2);
+    assert_eq!(taps[0]["type"], "touchStart");
+    assert_eq!(taps[0]["touchPoints"][0]["x"], 10.0);
+    assert!(page.script.calls("Input.dispatchMouseEvent").is_empty());
+    assert_eq!(
+        page.viewports.borrow().as_slice(),
+        &[Some("390×844 at 3×, mobile, touch".to_owned())]
+    );
+    // Later commands on the same client do not set it again.
+    driver.run("browser_eval", json!({"expression": "1"}));
+    assert_eq!(
+        page.script
+            .calls("Emulation.setDeviceMetricsOverride")
+            .len(),
+        1
+    );
+
+    // A new client of the page (its renderer went) gets it before the command.
+    let (cdp, script) = super::fake::Script::client();
+    *page.cdp.borrow_mut() = Some(cdp);
+    driver.run("browser_eval", json!({"expression": "1"}));
+    assert_eq!(
+        script.calls("Emulation.setDeviceMetricsOverride")[0]["width"],
+        390
+    );
+
+    // Reset: cleared, and not set on later clients.
+    let reset = driver.run("browser_resize", json!({"reset": true}));
+    assert!(
+        text(&reset).starts_with("Page 1 has its tab's own size again."),
+        "{}",
+        text(&reset)
+    );
+    assert_eq!(
+        script.calls("Emulation.clearDeviceMetricsOverride").len(),
+        1
+    );
+    assert_eq!(page.viewports.borrow().last(), Some(&None));
+    let (cdp, again) = super::fake::Script::client();
+    *page.cdp.borrow_mut() = Some(cdp);
+    driver.run("browser_eval", json!({"expression": "1"}));
+    assert!(again.calls("Emulation.setDeviceMetricsOverride").is_empty());
+
+    let bad = driver.run("browser_resize", json!({"preset": "nokia-3310"}));
+    assert!(bad.is_error && text(&bad).contains("iphone-14"));
+}
+
+#[test]
+fn swipes_are_touch_moves() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    page.script.reply(
+        "Page.getLayoutMetrics",
+        json!({"cssVisualViewport": {"pageX": 0, "pageY": 0, "clientWidth": 400, "clientHeight": 800}}),
+    );
+    let mut driver = Driver::new(&host);
+    let swiped = driver.run(
+        "browser_swipe",
+        json!({"direction": "left", "x": 300, "y": 100}),
+    );
+    assert!(!swiped.is_error, "{}", text(&swiped));
+    assert!(
+        text(&swiped).starts_with("Swiped left 160 px from (300, 100) to (140, 100)"),
+        "{}",
+        text(&swiped)
+    );
+    let touches = page.script.calls("Input.dispatchTouchEvent");
+    assert_eq!(touches.first().unwrap()["type"], "touchStart");
+    assert_eq!(touches.last().unwrap()["type"], "touchEnd");
+    assert_eq!(touches.len(), 14);
+    let last_move = &touches[touches.len() - 2];
+    assert_eq!(last_move["touchPoints"][0]["x"], 140.0);
+    // The middle of the page, a distance of its own, upwards.
+    let up = driver.run("browser_swipe", json!({"direction": "up", "distance": 300}));
+    assert!(
+        text(&up)
+            .starts_with("Swiped up 300 px from the middle of the page (200, 400) to (200, 100)"),
+        "{}",
+        text(&up)
+    );
+    assert!(
+        driver
+            .run("browser_swipe", json!({"direction": "sideways"}))
+            .is_error
+    );
+    // A hidden page takes no touch: said at once, nothing sent.
+    page.script.on("Runtime.evaluate", |p, _| {
+        Ok(if p["expression"] == "document.visibilityState" {
+            json!({"result": {"type": "string", "value": "hidden"}})
+        } else {
+            json!({"result": {"type": "undefined"}})
+        })
+    });
+    let sent = page.script.calls("Input.dispatchTouchEvent").len();
+    let hidden = driver.run("browser_swipe", json!({"direction": "left"}));
+    assert_eq!(code(&hidden), "browser_page_hidden");
+    assert_eq!(page.script.calls("Input.dispatchTouchEvent").len(), sent);
 }
 
 #[test]
