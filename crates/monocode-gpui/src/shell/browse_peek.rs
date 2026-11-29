@@ -64,6 +64,26 @@ pub(super) struct BrowseLive {
     /// in (`Shell::browse_row_in`).
     pub(super) rows_seen: std::collections::HashSet<super::browse_organize::IconTarget>,
     pub(super) fresh_rows: HashMap<super::browse_organize::IconTarget, Instant>,
+    /// The Copilot panel's splitter while it drags: where the press was and
+    /// the width then (`shell/browse_copilot.rs`).
+    pub(super) copilot_drag: Option<(f32, f32)>,
+    /// A Copilot chat is being made.
+    pub(super) copilot_creating: bool,
+    /// Why the Copilot's chat could not start.
+    pub(super) copilot_error: Option<String>,
+    /// The Copilot's composer takes the keyboard on the next frame.
+    pub(super) copilot_focus: bool,
+    /// The panel lists its chats instead of showing one.
+    pub(super) copilot_list: bool,
+    /// The panel shows the Layers instead of the chat.
+    pub(super) copilot_layers: bool,
+    /// Sites whose Layers group is the other way from its default (the
+    /// site on screen open, the rest closed).
+    pub(super) copilot_layer_sites: std::collections::HashSet<String>,
+    /// The Copilot's chats' "Save prompt" and ✕, heard.
+    pub(super) copilot_heard: HashMap<i64, gpui::Subscription>,
+    /// What is open under the Copilot's context bar.
+    pub(super) copilot_tray: super::browse_copilot::CopilotTray,
 }
 
 /// Where things were drawn last, written by their elements while painting.

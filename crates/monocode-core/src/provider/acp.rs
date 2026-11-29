@@ -291,6 +291,8 @@ impl Protocol {
         self.acp_new(stdin)
     }
     fn acp_new(&mut self, stdin: &mut impl Write) -> Result<(), String> {
+        // ACP has no system-prompt channel: `Settings::extra_instructions`
+        // lead each prompt instead (`attachments.rs`, `acp_content`).
         let mut params = json!({"cwd":self.request.cwd,"mcpServers":self.mcp_servers()});
         if self.request.kind == Kind::Grok {
             if self.request.settings.access == AccessMode::FullAccess {

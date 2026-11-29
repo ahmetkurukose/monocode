@@ -334,6 +334,11 @@ fn every_listed_tool_is_allowed_but_those_the_user_approves() {
     );
     assert!(tools::NEEDS_APPROVAL.contains(&"browser_eval"));
     assert!(!claude_allowed_tools().contains("browser_eval"));
+    // Saving or changing a Layer asks the user too (K76); previewing does not.
+    assert!(!claude_allowed_tools().contains("browser_layer_save"));
+    assert!(!claude_allowed_tools().contains("browser_layer_change"));
+    assert!(claude_allowed_tools().contains("mcp__monocode_browser__browser_layer_preview"));
+    assert!(claude_allowed_tools().contains("mcp__monocode_browser__browser_page_read"));
     // The list comes from the tools without the app.
     let listed = mcp_response(json!({"id":1,"method":"tools/list"}), &HashMap::new()).unwrap();
     assert_eq!(listed["result"]["tools"], json!(tools::definitions()));

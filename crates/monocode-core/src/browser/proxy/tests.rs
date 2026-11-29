@@ -127,6 +127,7 @@ impl Page for FakePage {
             isolated: false,
             discarded: false,
             kept_visible: false,
+            place: None,
         }
     }
 

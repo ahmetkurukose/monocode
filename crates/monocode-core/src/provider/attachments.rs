@@ -34,7 +34,19 @@ impl Request {
         Ok(json!(blocks))
     }
     pub(super) fn acp_content(&self) -> Result<Value, String> {
-        let mut blocks = vec![json!({"type":"text","text":self.prompt})];
+        let mut blocks = Vec::new();
+        // ACP has no system prompt: a session's extra instructions (the
+        // browser Copilot's) lead every turn's message instead.
+        if let Some(text) = (self.settings.extra_instructions.as_deref())
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            blocks.push(json!({
+                "type": "text",
+                "text": format!("<instructions>\n{text}\n</instructions>"),
+            }));
+        }
+        blocks.push(json!({"type":"text","text":self.prompt}));
         for path in &self.settings.attachments {
             if let Some(mime) = crate::composer::image_mime(path) {
                 blocks.push(json!({"type":"image","mimeType":mime,"data":crate::composer::image_data(path)?}));
@@ -81,5 +93,23 @@ mod tests {
         assert_eq!(claude[1], json!({"type":"text","text":"hello"}));
         assert_eq!(request.acp_content().unwrap()[1]["mimeType"], "image/png");
         assert_eq!(request.pi_images().unwrap()[0]["type"], "image");
+    }
+
+    #[test]
+    fn acp_turns_lead_with_the_sessions_extra_instructions() {
+        let mut request = Request {
+            kind: Kind::Codex,
+            binary: "unused".into(),
+            cwd: "/tmp".into(),
+            prompt: "Summarize this page".into(),
+            provider_id: None,
+            model: None,
+            settings: Settings::default(),
+        };
+        assert_eq!(request.acp_content().unwrap()[0]["text"], "Summarize this page");
+        request.settings.extra_instructions = Some("You are the Copilot.".into());
+        let blocks = request.acp_content().unwrap();
+        assert_eq!(blocks[0]["text"], "<instructions>\nYou are the Copilot.\n</instructions>");
+        assert_eq!(blocks[1]["text"], "Summarize this page");
     }
 }

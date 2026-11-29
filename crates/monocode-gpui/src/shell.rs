@@ -3,11 +3,13 @@ mod actions;
 mod app_commands;
 mod app_views;
 mod automation_runs;
+mod browse_copilot;
 mod browse_little;
 mod browse_media;
 mod browse_organize;
 mod browse_peek;
 mod browse_split;
+mod browse_watch;
 pub(crate) mod browser_agent;
 mod browser_audio;
 pub(crate) mod browser_extensions;
@@ -1488,6 +1490,8 @@ impl Shell {
                     .and_then(|m| m.read(cx).routed_session()),
             );
         }
+        // The Copilot's chat, in its panel beside Browser mode's page.
+        shown.extend(self.browse_copilot_shown());
         // Hidden tabs keep their prepared image and any in-flight load. Only
         // closing a tab/pane should discard its background.
         let open: HashSet<i64> = self.workspace.open_sessions().into_iter().collect();
@@ -7773,7 +7777,14 @@ impl Render for Shell {
         if let Some((cwd, path, request)) = self.pending_file_history.take() {
             self.open_file_history(cwd, path, request, window, cx);
         }
+        // The Copilot's chat shows in its panel, not as a tab.
+        let copilot = self.browse_copilot_shown();
+        if copilot.is_some() && self.pending_composer_focus == copilot {
+            self.pending_composer_focus = None;
+            self.reveal_browse_copilot(cx);
+        }
         if let Some(id) = self.pending_chat_reveal.take()
+            && copilot != Some(id)
             && self.sessions.contains_key(&id)
             && !(self.workspace.active_tab())
                 .is_some_and(|tab| self.workspace.layout(tab).leaf_ids().contains(&id))
@@ -8151,6 +8162,15 @@ impl Render for Shell {
                     // root, so what counts is a missing path inside it.
                     let loose = std::path::Path::new(&path).starts_with(&cwd)
                         && !std::path::Path::new(&path).exists();
+                    // In Browser mode a page (HTML, PDF, an image) opens as a
+                    // tab there; any other file in Dev mode's editor, shown.
+                    if this.browser_mode() && !loose {
+                        if let Some(url) = browse_copilot::browsable_file_url(&path) {
+                            this.browse_new_tab(Some(url), None, true, window, cx);
+                            return;
+                        }
+                        this.set_mode(crate::modes::AppMode::Dev, window, cx);
+                    }
                     if loose {
                         this.open_loose_reference(event.0.clone(), cwd, window, cx);
                     } else {

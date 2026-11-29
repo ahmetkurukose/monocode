@@ -139,6 +139,10 @@ pub struct Settings {
     pub environment: std::collections::HashMap<String, String>,
     #[serde(skip)]
     pub mono: Option<MonoContext>,
+    /// Extra system instructions for this session's agent, not saved (the
+    /// browser Copilot's, copilot-and-layers.md K71).
+    #[serde(skip)]
+    pub extra_instructions: Option<String>,
     #[serde(skip)]
     pub mono_message_id: Option<String>,
     #[serde(skip)]

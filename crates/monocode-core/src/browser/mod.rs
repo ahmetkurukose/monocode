@@ -45,7 +45,11 @@ pub mod tools;
 
 pub use cdp::{CdpClient, CdpError, CdpEvent, Subscription};
 pub use control::{ControlState, UserControl, UserInput};
-pub use host::{DialogInfo, DialogKind, Host, Page, PageId, PageInfo, Scope};
+pub use host::{
+    DialogInfo, DialogKind, Host, LayerChange, LayerDraft, LayerInfo, Page, PageId, PageInfo,
+    Scope, TabsAction,
+};
+pub use host::{WatchEvery, WatchInfo, WatchSpec};
 
 /// What a tool answers: MCP `content` items, and whether it failed.
 #[derive(Clone, Debug, PartialEq)]

@@ -22,6 +22,10 @@ use std::{
     time::Duration,
 };
 
+use monocode_core::browser::{LayerChange, LayerDraft, LayerInfo};
+use monocode_core::browser::{WatchInfo, WatchSpec};
+use socode_browser::boosts::{BoostId, DraftError};
+
 type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
 /// How long an agent waits for a page to come up (K35's command timeout).
@@ -121,10 +125,15 @@ impl Shell {
             .is_some_and(|owner| monocode_core::files::path_key(&owner.cwd) == project)
     }
 
-    /// The browser panes `scope` may use, oldest first.
+    /// The browser panes `scope` may use, oldest first. The Copilot's
+    /// session also has Browser mode's own tabs (copilot-and-layers.md K74).
     fn agent_pages(&self, scope: &Scope) -> Vec<i64> {
+        let copilot = self.is_browse_copilot(scope.session);
         let mut panes: Vec<i64> = (self.workspace.browser_panes.iter())
             .filter(|(pane, state)| {
+                if copilot && self.workspace.browse.tab_of(**pane).is_some() {
+                    return true;
+                }
                 self.workspace.tab_of(**pane).is_some() && self.agent_scope_has(state, scope)
             })
             .map(|(pane, _)| *pane)
@@ -136,6 +145,10 @@ impl Shell {
     /// Whether the user sees the page of `pane` now: its tab is the shown
     /// one of a group of the title tab in front.
     pub(super) fn agent_page_shown(&self, pane: i64) -> bool {
+        // Browser mode shows its page, or its Split View's pages, instead.
+        if self.browser_mode() {
+            return self.browse_split_panes().0.contains(&pane);
+        }
         self.settings.is_none()
             && (self.workspace.active_tab())
                 .is_some_and(|tab| self.workspace.layout(tab).contains(pane))
@@ -239,6 +252,15 @@ impl AppHost {
         })
     }
 
+    /// The window whose Copilot chat `scope` is.
+    fn copilot_window(&self, scope: &Scope, cx: &App) -> Option<WindowHandle<Shell>> {
+        shells(cx).into_iter().find(|window| {
+            window
+                .read(cx)
+                .is_ok_and(|shell| shell.is_browse_copilot(scope.session))
+        })
+    }
+
     /// The window a new page of `scope` opens in: the one showing its
     /// session's chat, else the front one, else one that knows the session.
     fn target(&self, scope: &Scope, cx: &App) -> Option<WindowHandle<Shell>> {
@@ -247,7 +269,11 @@ impl AppHost {
             window.read(cx).is_ok_and(test)
         };
         (windows.iter())
-            .find(|w| holds(w, &|shell| shell.workspace.tab_of(scope.session).is_some()))
+            .find(|w| holds(w, &|shell| shell.is_browse_copilot(scope.session)))
+            .or_else(|| {
+                (windows.iter())
+                    .find(|w| holds(w, &|shell| shell.workspace.tab_of(scope.session).is_some()))
+            })
             .copied()
             .or_else(|| cx.active_window().and_then(|w| w.downcast::<Shell>()))
             .or_else(|| {
@@ -299,11 +325,24 @@ impl Host for AppHost {
             let window = target.ok_or("there is no window to open the page in")?;
             let pane = cx
                 .update(|cx| {
-                    window.update(cx, |shell, _, cx| {
-                        shell.open_agent_browser_page_in(session, Some(project), url, isolated, cx)
+                    window.update(cx, |shell, window, cx| {
+                        // The Copilot's pages are Browser mode tabs; one with a
+                        // throwaway profile still opens as a project page.
+                        if shell.is_browse_copilot(session) && !isolated {
+                            return shell
+                                .open_copilot_page(session, url, window, cx)
+                                .ok_or_else(|| "the tab could not be made".to_owned());
+                        }
+                        Ok(shell.open_agent_browser_page_in(
+                            session,
+                            Some(project),
+                            url,
+                            isolated,
+                            cx,
+                        ))
                     })
                 })
-                .map_err(|_| "the window closed".to_owned())?;
+                .map_err(|_| "the window closed".to_owned())??;
             let page = AppPage { cx, window, pane };
             page.ensure_loaded().await?;
             Ok(Rc::new(page) as Rc<dyn Page>)
@@ -340,17 +379,364 @@ impl Host for AppHost {
     }
 
     /// The scope's project's visits only (K65): the store decides the
-    /// project from the scope, whatever the query says.
+    /// project from the scope, whatever the query says. The Copilot's are
+    /// Browser mode's own.
     fn history(
         &self,
         scope: &Scope,
         query: &monocode_core::browser::history::Query,
     ) -> Result<Vec<monocode_core::browser::history::Visit>, String> {
         self.cx.update(|cx| {
+            let project = if self.copilot_window(scope, cx).is_some() {
+                super::modes::BROWSE_HISTORY_PROJECT.to_owned()
+            } else {
+                scope.project.clone()
+            };
             let stores = crate::browser::history::stores(cx);
             let now = crate::browser::history::now_ms();
-            Ok(stores.borrow_mut().of_project(&scope.project, query, now))
+            Ok(stores.borrow_mut().of_project(&project, query, now))
         })
+    }
+
+    fn organize(
+        &self,
+        scope: &Scope,
+        action: &monocode_core::browser::TabsAction,
+        pages: &[PageId],
+    ) -> Result<String, String> {
+        self.cx.update(|cx| {
+            let window = self.copilot_window(scope, cx).ok_or(
+                "only the Browser Copilot organizes Browser mode's sidebar: ask the user to \
+                 open it with ⌘E in Browser mode",
+            )?;
+            window
+                .update(cx, |shell, _, cx| shell.copilot_organize(action, pages, cx))
+                .map_err(|_| "the window closed".to_owned())?
+        })
+    }
+
+    /// A Copilot chat whose access mode is Read-only (K72).
+    fn read_only(&self, scope: &Scope) -> bool {
+        self.cx.update(|cx| {
+            self.copilot_window(scope, cx).is_some_and(|window| {
+                window.read(cx).is_ok_and(|shell| {
+                    (shell.sessions.get(&scope.session)).is_some_and(|chat| {
+                        chat.read(cx).settings.access == monocode_core::agent::AccessMode::ReadOnly
+                    })
+                })
+            })
+        })
+    }
+
+    /// The Layers of the Browser mode profile of the Copilot's window (else
+    /// the window the scope's pages open in).
+    fn layers(&self, scope: &Scope, domain: Option<&str>) -> Result<Vec<LayerInfo>, String> {
+        self.cx.update(|cx| -> Result<Vec<LayerInfo>, String> {
+            let window = self.layers_window(scope, cx).ok_or("there is no window")?;
+            let site = match domain.map(str::trim).filter(|d| !d.is_empty()) {
+                Some(domain) => {
+                    Some(layer_site(domain).ok_or_else(|| format!("{domain} is not a web site"))?)
+                }
+                None => None,
+            };
+            let shell = window
+                .read(cx)
+                .map_err(|_| "the window closed".to_owned())?;
+            let owner = window.entity(&*cx).ok().map(|shell| shell.entity_id());
+            let boosts = &shell.workspace.browse.model.active_user_profile().boosts;
+            Ok((boosts.iter())
+                .filter(|boost| site.as_deref().map_or(true, |site| boost.domain() == site))
+                .map(|boost| layer_info(boost, owner))
+                .collect())
+        })
+    }
+
+    fn layer_preview(
+        &self,
+        scope: &Scope,
+        page: PageId,
+        draft: Option<&LayerDraft>,
+    ) -> LocalFuture<Result<String, String>> {
+        let prepared = self.cx.update(|cx| -> Result<_, String> {
+            let window = self.find(scope, page, cx).ok_or("there is no such page")?;
+            let shell = window
+                .read(cx)
+                .map_err(|_| "the window closed".to_owned())?;
+            let entity = (shell.browser_pages.get(&page))
+                .map(|(entity, _)| entity.clone())
+                .ok_or(LAYER_PAGE_NOT_LOADED)?;
+            let (url, cdp) = {
+                let page = entity.read(cx);
+                (page.url.clone(), page.cdp().ok_or(LAYER_PAGE_NOT_LOADED)?)
+            };
+            let Some(draft) = draft else {
+                return Ok((cdp, None));
+            };
+            let boosts = &shell.workspace.browse.model.active_user_profile().boosts;
+            let boost = boosts
+                .draft(draft.id.map(BoostId::new), &url, boost_draft(draft))
+                .map_err(|e| e.to_string())?;
+            let preview = crate::browser::layers::Preview {
+                replaces: draft.id,
+                name: boost.name.clone(),
+                css: boost.stylesheet(),
+                javascript: boost.javascript.clone(),
+            };
+            Ok((cdp, Some(preview)))
+        });
+        Box::pin(async move {
+            let (cdp, preview) = prepared?;
+            crate::browser::layers::preview(cdp, preview).await
+        })
+    }
+
+    fn layer_save(
+        &self,
+        scope: &Scope,
+        page: PageId,
+        draft: &LayerDraft,
+    ) -> Result<LayerInfo, String> {
+        self.cx.update(|cx| -> Result<LayerInfo, String> {
+            let window = self.find(scope, page, cx).ok_or("there is no such page")?;
+            window
+                .update(cx, |shell, _, cx| -> Result<LayerInfo, String> {
+                    let (url, cdp) = match shell.browser_pages.get(&page) {
+                        Some((entity, _)) => {
+                            let page = entity.read(cx);
+                            (page.url.clone(), page.cdp())
+                        }
+                        None => {
+                            let state = shell.workspace.browser_panes.get(&page);
+                            (
+                                state.map(|state| state.url.clone()).unwrap_or_default(),
+                                None,
+                            )
+                        }
+                    };
+                    let saved = shell
+                        .browse_edit(cx, |model, _| -> Result<Option<LayerInfo>, DraftError> {
+                            let boosts = &mut model.active_user_profile_mut().boosts;
+                            let id = boosts.save(
+                                draft.id.map(BoostId::new),
+                                &url,
+                                boost_draft(draft),
+                            )?;
+                            Ok(boosts.get(id).map(|boost| layer_info(boost, None)))
+                        })
+                        .map_err(|e| e.to_string())?
+                        .ok_or("the Layer was not saved")?;
+                    crate::browser::layers::clear_error(cx.entity_id(), saved.id);
+                    shell.layers_changed(cx);
+                    // The saved Layer takes the preview's place.
+                    if let Some(cdp) = cdp {
+                        crate::browser::layers::clear_preview(cdp);
+                    }
+                    Ok(saved)
+                })
+                .map_err(|_| "the window closed".to_owned())?
+        })
+    }
+
+    fn layer_change(&self, scope: &Scope, id: u64, change: LayerChange) -> Result<String, String> {
+        self.cx.update(|cx| -> Result<String, String> {
+            let window = self.layers_window(scope, cx).ok_or("there is no window")?;
+            window
+                .update(cx, |shell, _, cx| -> Result<String, String> {
+                    let answer = shell.browse_edit(cx, |model, _| -> Result<String, String> {
+                        let boosts = &mut model.active_user_profile_mut().boosts;
+                        let layer = BoostId::new(id);
+                        let boost = (boosts.get(layer))
+                            .ok_or_else(|| format!("there is no Layer {id}: see browser_layers"))?;
+                        let name = format!("Layer {id} \"{}\"", boost.name);
+                        let script = !boost.javascript.trim().is_empty();
+                        if change == LayerChange::Revert {
+                            return Ok(layer_reverted(boosts, layer, &name, script));
+                        }
+                        let (changed, state) = match change {
+                            LayerChange::Enable => (boosts.set_enabled(layer, true), "on"),
+                            LayerChange::Disable => (boosts.set_enabled(layer, false), "off"),
+                            LayerChange::Remove | LayerChange::Revert => {
+                                (boosts.remove(layer), "removed")
+                            }
+                        };
+                        if !changed {
+                            return Ok(format!("{name} was {state} already."));
+                        }
+                        let reload = match (script, change) {
+                            (false, _) => "",
+                            (true, LayerChange::Enable) => {
+                                "; reload the site's pages to run its JavaScript"
+                            }
+                            (true, _) => "; reload the site's pages to stop its JavaScript",
+                        };
+                        Ok(format!("{name} is {state}{reload}."))
+                    })?;
+                    crate::browser::layers::clear_error(cx.entity_id(), id);
+                    shell.layers_changed(cx);
+                    Ok(answer)
+                })
+                .map_err(|_| "the window closed".to_owned())?
+        })
+    }
+
+    /// Page watches (copilot-and-layers.md §8) are Automations of the
+    /// scope's project, made in the window its pages open in.
+    fn watch_create(&self, scope: &Scope, spec: &WatchSpec) -> Result<WatchInfo, String> {
+        self.cx.update(|cx| -> Result<WatchInfo, String> {
+            let window = self.target(scope, cx).ok_or("there is no window")?;
+            window
+                .update(cx, |shell, _, cx| shell.create_watch(scope, spec, cx))
+                .map_err(|_| "the window closed".to_owned())?
+        })
+    }
+
+    fn watches(&self, scope: &Scope) -> Result<Vec<WatchInfo>, String> {
+        self.cx.update(|cx| -> Result<Vec<WatchInfo>, String> {
+            let window = self.target(scope, cx).ok_or("there is no window")?;
+            let shell = window
+                .read(cx)
+                .map_err(|_| "the window closed".to_owned())?;
+            shell.project_watches(scope)
+        })
+    }
+
+    fn watch_remove(&self, scope: &Scope, id: &str) -> Result<WatchInfo, String> {
+        self.cx.update(|cx| -> Result<WatchInfo, String> {
+            let window = self.target(scope, cx).ok_or("there is no window")?;
+            window
+                .update(cx, |shell, _, cx| shell.remove_watch(scope, id, cx))
+                .map_err(|_| "the window closed".to_owned())?
+        })
+    }
+}
+
+/// What a Layer page call says of a page without a live document.
+const LAYER_PAGE_NOT_LOADED: &str =
+    "the page is not loaded: show it or load it with browser_goto first";
+
+impl AppHost {
+    /// The window whose Layers a scope sees: the Copilot's, else the one
+    /// its pages open in.
+    fn layers_window(&self, scope: &Scope, cx: &App) -> Option<WindowHandle<Shell>> {
+        self.copilot_window(scope, cx)
+            .or_else(|| self.target(scope, cx))
+    }
+}
+
+impl Shell {
+    /// After a Layer edit: saved, and on every page of the window.
+    pub(super) fn layers_changed(&mut self, cx: &mut Context<Self>) {
+        self.persist(cx);
+        let pages = self.layer_pages(cx);
+        crate::browser::layers::publish(
+            cx.entity_id(),
+            &self.workspace.browse.model.active_user_profile().boosts,
+            &pages,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The CDP clients of the window's live pages: the ones that get its
+    /// Layers.
+    pub(crate) fn layer_pages(&self, cx: &App) -> Vec<Rc<CdpClient>> {
+        (self.browser_pages.values())
+            .filter_map(|(page, _)| page.read(cx).cdp())
+            .collect()
+    }
+
+    /// The last error Layer `id`'s JavaScript threw on a page of the
+    /// window since it was saved or changed (`LayerError::summary` is one
+    /// line of it).
+    pub(super) fn layer_error(
+        &self,
+        id: u64,
+        cx: &Context<Self>,
+    ) -> Option<crate::browser::layers::LayerError> {
+        let boosts = &self.workspace.browse.model.active_user_profile().boosts;
+        let boost = boosts.get(BoostId::new(id))?;
+        crate::browser::layers::last_error(cx.entity_id(), boost)
+    }
+
+    /// Whether Layer `id` keeps an earlier version to go back to.
+    pub(super) fn layer_can_revert(&self, id: u64) -> bool {
+        let boosts = &self.workspace.browse.model.active_user_profile().boosts;
+        boosts
+            .get(BoostId::new(id))
+            .is_some_and(|boost| !boost.history().is_empty())
+    }
+
+    /// Brings back Layer `id`'s previous version as a new one (a second
+    /// revert undoes the first), saved and on the window's pages; its new
+    /// JavaScript runs from the next load. False when it keeps none.
+    pub(super) fn layer_revert(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        let reverted = self.browse_edit(cx, |model, _| {
+            (model.active_user_profile_mut().boosts).revert(BoostId::new(id))
+        });
+        if reverted {
+            crate::browser::layers::clear_error(cx.entity_id(), id);
+            self.layers_changed(cx);
+        }
+        reverted
+    }
+}
+
+/// Reverts Layer `layer` (named `name`, with JavaScript when `script`)
+/// for `browser_layer_change`, and says what happened.
+fn layer_reverted(
+    boosts: &mut socode_browser::boosts::Boosts,
+    layer: BoostId,
+    name: &str,
+    script: bool,
+) -> String {
+    if !boosts.revert(layer) {
+        return format!("{name} keeps no earlier version to go back to.");
+    }
+    let script =
+        script || (boosts.get(layer)).is_some_and(|boost| !boost.javascript.trim().is_empty());
+    let reload = if script {
+        "; reload the site's pages to run its JavaScript as it is now"
+    } else {
+        ""
+    };
+    format!("{name} is back to its previous version, saved as a new one{reload}.")
+}
+
+/// A saved Layer as agents see it, with its last error in the window of
+/// shell `window`.
+fn layer_info(boost: &socode_browser::boosts::Boost, window: Option<gpui::EntityId>) -> LayerInfo {
+    LayerInfo {
+        id: boost.id.get(),
+        name: boost.name.clone(),
+        domain: boost.domain().to_owned(),
+        enabled: boost.enabled,
+        css: boost.css.clone(),
+        javascript: boost.javascript.clone(),
+        hide: boost.zap_selectors.clone(),
+        last_error: window
+            .and_then(|window| crate::browser::layers::last_error(window, boost))
+            .map(|error| error.summary()),
+        versions: u32::try_from(boost.history().len()).unwrap_or(u32::MAX),
+    }
+}
+
+/// An agent's draft as the model takes it; a blank name keeps the Layer's
+/// own (or the default).
+fn boost_draft(draft: &LayerDraft) -> socode_browser::boosts::BoostDraft {
+    socode_browser::boosts::BoostDraft {
+        name: Some(draft.name.clone()).filter(|name| !name.trim().is_empty()),
+        css: draft.css.clone(),
+        javascript: draft.javascript.clone(),
+        zap_selectors: draft.hide.clone(),
+    }
+}
+
+/// The site of a host ("www.example.com") or an address.
+fn layer_site(domain: &str) -> Option<String> {
+    if domain.contains("://") {
+        socode_browser::boosts::domain(domain)
+    } else {
+        socode_browser::boosts::domain(&format!("https://{domain}/"))
     }
 }
 
@@ -418,6 +804,7 @@ impl Page for AppPage {
                 isolated: false,
                 discarded: false,
                 kept_visible: false,
+                place: None,
             };
             let Ok(shell) = self.window.read(cx) else {
                 return info;
@@ -439,6 +826,7 @@ impl Page for AppPage {
             }
             info.shown = shell.agent_page_shown(pane);
             info.by_agent = state.opened_by.is_some();
+            info.place = shell.browse_place_label(pane);
             info.isolated = state.ephemeral.is_some();
             info
         })

@@ -20,9 +20,10 @@ use futures_util::future::LocalBoxFuture;
 use serde_json::{Value, json};
 
 use crate::browser::{
-    Call, CdpClient, DialogInfo, Host, Page, PageId, PageInfo, Scope, ToolOutput, UserControl,
-    log::PageLog,
+    Call, CdpClient, DialogInfo, Host, LayerChange, LayerDraft, LayerInfo, Page, PageId, PageInfo,
+    Scope, TabsAction, ToolOutput, UserControl, log::PageLog,
 };
+use crate::browser::{WatchInfo, WatchSpec};
 
 type Handler = Rc<dyn Fn(&Value, Option<&str>) -> Result<Value, String>>;
 
@@ -294,6 +295,7 @@ impl FakePage {
                 isolated: false,
                 discarded: false,
                 kept_visible: false,
+                place: None,
             }),
             cdp: RefCell::new(Some(cdp)),
             log: RefCell::new(Some(log)),
@@ -464,6 +466,27 @@ pub struct FakeHost {
     pub project: RefCell<Option<String>>,
     /// Browsing history, in memory (`browser_history`).
     pub history: RefCell<crate::browser::history::Stores>,
+    /// The `organize` calls, in order; each answers "Organized.".
+    pub organized: RefCell<Vec<(TabsAction, Vec<PageId>)>>,
+    /// What `read_only` answers.
+    pub read_only: Cell<bool>,
+    /// The saved Layers; `layers` answers those of the domain asked for.
+    pub layers: RefCell<Vec<LayerInfo>>,
+    /// The domains `layers` was asked for, in order.
+    pub layer_queries: RefCell<Vec<Option<String>>>,
+    /// The `layer_preview` calls, in order; each answers "Applied.".
+    pub previews: RefCell<Vec<(PageId, Option<LayerDraft>)>>,
+    /// The `layer_save` calls, in order; each saves Layer 7 of example.com
+    /// (or the draft's id).
+    pub saves: RefCell<Vec<(PageId, LayerDraft)>>,
+    /// The `layer_change` calls, in order.
+    pub layer_changes: RefCell<Vec<(u64, LayerChange)>>,
+    /// The `watch_create` calls, in order; each saves watch `w<n>`.
+    pub watch_creates: RefCell<Vec<WatchSpec>>,
+    /// The saved watches; `watches` answers them.
+    pub watches: RefCell<Vec<WatchInfo>>,
+    /// The `watch_remove` calls, in order.
+    pub watch_removes: RefCell<Vec<String>>,
 }
 
 impl FakeHost {
@@ -548,6 +571,105 @@ impl Host for FakeHost {
             .history
             .borrow_mut()
             .of_project(&scope.project, query, now))
+    }
+
+    fn organize(
+        &self,
+        _scope: &Scope,
+        action: &TabsAction,
+        pages: &[PageId],
+    ) -> Result<String, String> {
+        self.organized
+            .borrow_mut()
+            .push((action.clone(), pages.to_vec()));
+        Ok("Organized.".to_owned())
+    }
+
+    fn read_only(&self, _scope: &Scope) -> bool {
+        self.read_only.get()
+    }
+
+    fn layers(&self, _scope: &Scope, domain: Option<&str>) -> Result<Vec<LayerInfo>, String> {
+        self.layer_queries
+            .borrow_mut()
+            .push(domain.map(str::to_owned));
+        Ok(self
+            .layers
+            .borrow()
+            .iter()
+            .filter(|l| domain.is_none_or(|d| l.domain == d))
+            .cloned()
+            .collect())
+    }
+
+    fn layer_preview(
+        &self,
+        _scope: &Scope,
+        page: PageId,
+        draft: Option<&LayerDraft>,
+    ) -> LocalBoxFuture<'static, Result<String, String>> {
+        self.previews.borrow_mut().push((page, draft.cloned()));
+        Box::pin(async { Ok("Applied.".to_owned()) })
+    }
+
+    fn layer_save(
+        &self,
+        _scope: &Scope,
+        page: PageId,
+        draft: &LayerDraft,
+    ) -> Result<LayerInfo, String> {
+        self.saves.borrow_mut().push((page, draft.clone()));
+        Ok(LayerInfo {
+            id: draft.id.unwrap_or(7),
+            name: draft.name.clone(),
+            domain: "example.com".to_owned(),
+            enabled: true,
+            css: draft.css.clone(),
+            javascript: draft.javascript.clone(),
+            hide: draft.hide.clone(),
+            last_error: None,
+            versions: u32::from(draft.id.is_some()),
+        })
+    }
+
+    fn layer_change(&self, _scope: &Scope, id: u64, change: LayerChange) -> Result<String, String> {
+        self.layer_changes.borrow_mut().push((id, change));
+        Ok(format!("Layer {id}: {change:?}."))
+    }
+
+    fn watch_create(&self, _scope: &Scope, spec: &WatchSpec) -> Result<WatchInfo, String> {
+        self.watch_creates.borrow_mut().push(spec.clone());
+        let id = format!("w{}", self.watch_creates.borrow().len());
+        let name = match spec.name.as_str() {
+            "" => format!("Watch · {}", super::watch::site_name(&spec.url)),
+            name => name.to_owned(),
+        };
+        let watch = WatchInfo {
+            id,
+            name,
+            url: spec.url.clone(),
+            what: spec.what.clone(),
+            schedule: format!("{:?}", spec.every),
+            enabled: true,
+            next_run_at: 3_600_000,
+            last_run_at: None,
+            last_status: None,
+            last_error: None,
+        };
+        self.watches.borrow_mut().insert(0, watch.clone());
+        Ok(watch)
+    }
+
+    fn watches(&self, _scope: &Scope) -> Result<Vec<WatchInfo>, String> {
+        Ok(self.watches.borrow().clone())
+    }
+
+    fn watch_remove(&self, _scope: &Scope, id: &str) -> Result<WatchInfo, String> {
+        self.watch_removes.borrow_mut().push(id.to_owned());
+        let mut watches = self.watches.borrow_mut();
+        let at = (watches.iter().position(|w| w.id == id))
+            .ok_or_else(|| format!("there is no watch {id}"))?;
+        Ok(watches.remove(at))
     }
 }
 

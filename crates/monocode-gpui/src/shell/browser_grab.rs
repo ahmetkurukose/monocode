@@ -51,6 +51,12 @@ impl Shell {
     /// The chat a grab from the page of `pane` goes to.
     pub(super) fn browser_grab_target(&self, pane: i64) -> Option<i64> {
         let known = |id: &i64| self.session_summaries.contains_key(id);
+        // Browser mode's own tabs go to its Copilot while the panel is open.
+        if let Some(copilot) = self.browse_copilot_shown().filter(known)
+            && self.workspace.browse.tab_of(pane).is_some()
+        {
+            return Some(copilot);
+        }
         let opened_by = (self.workspace.browser_panes.get(&pane))
             .and_then(|state| state.opened_by)
             .filter(known);

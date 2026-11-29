@@ -41,6 +41,144 @@ pub struct PageInfo {
     /// An agent keeps it visible to itself while it is out of sight
     /// ([`Page::keep_visible`]).
     pub kept_visible: bool,
+    /// Where the page sits in Browser mode's sidebar ("Today", "Pinned",
+    /// "Pinned › Work › Docs", "Favorites"), with " · split" when it shares
+    /// a Split View; `None` outside Browser mode.
+    pub place: Option<String>,
+}
+
+/// What `browser_tabs_organize` does to Browser mode's sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabsAction {
+    Close,
+    Archive,
+    Pin,
+    Unpin,
+    Favorite,
+    Unfavorite,
+    /// A custom title for the tab.
+    Rename(String),
+    ResetName,
+    /// A pinned folder path, segments separated by "/"; missing folders are created.
+    MoveToFolder(String),
+    MoveToToday,
+    /// Shows the pages side by side in one Split View (2–4 pages).
+    Split,
+    Unsplit,
+    Undo,
+    Redo,
+}
+
+/// A Layer as agents see it (copilot-and-layers.md §5): CSS, JS and hidden
+/// elements the app applies to every page of its site.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LayerInfo {
+    pub id: u64,
+    pub name: String,
+    /// The site's host ("www.youtube.com").
+    pub domain: String,
+    pub enabled: bool,
+    pub css: String,
+    pub javascript: String,
+    /// CSS selectors of elements the Layer hides.
+    pub hide: Vec<String>,
+    /// The last error its JavaScript threw on a page since it was last
+    /// saved or changed, with the page's address.
+    pub last_error: Option<String>,
+    /// How many earlier versions it keeps (`LayerChange::Revert`).
+    pub versions: u32,
+}
+
+/// What an agent proposes for a Layer: a new one (`id` none) or a new
+/// version of one (`id`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LayerDraft {
+    pub id: Option<u64>,
+    pub name: String,
+    pub css: String,
+    pub javascript: String,
+    pub hide: Vec<String>,
+}
+
+/// What `browser_layer_change` does to a saved Layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayerChange {
+    Enable,
+    Disable,
+    Remove,
+    /// Brings back its previous version, as a new version.
+    Revert,
+}
+
+/// A page watch (`browser_watch`, copilot-and-layers.md §8): an Automation
+/// that checks `url` on a schedule and tells the user when `what` changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchSpec {
+    /// An http(s) URL.
+    pub url: String,
+    /// What to look for, in the user's words ("the price drops below 500").
+    pub what: String,
+    pub every: WatchEvery,
+    /// When it checks, local time (hour, minute): for an hourly watch only
+    /// the minute counts. `None`: the app picks.
+    pub at: Option<(u8, u8)>,
+    /// A weekly watch's day, 0 Sunday … 6 Saturday. `None`: the app picks.
+    pub day: Option<u8>,
+    /// The Automation's name; empty: the app names it after the site.
+    pub name: String,
+    /// Check once now, so the first scheduled check has a value to compare.
+    pub check_now: bool,
+}
+
+/// How often a page watch checks: the schedules Automations have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchEvery {
+    Hourly,
+    Daily,
+    Weekdays,
+    Weekly,
+}
+
+impl WatchEvery {
+    /// The Automation schedule kind.
+    pub fn id(self) -> &'static str {
+        match self {
+            WatchEvery::Hourly => "hourly",
+            WatchEvery::Daily => "daily",
+            WatchEvery::Weekdays => "weekdays",
+            WatchEvery::Weekly => "weekly",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<WatchEvery> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "hourly" | "hour" => Some(WatchEvery::Hourly),
+            "daily" | "day" => Some(WatchEvery::Daily),
+            "weekdays" | "weekday" => Some(WatchEvery::Weekdays),
+            "weekly" | "week" => Some(WatchEvery::Weekly),
+            _ => None,
+        }
+    }
+}
+
+/// A saved page watch as agents see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchInfo {
+    /// The Automation's id.
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub what: String,
+    /// When it checks, as the Automations view says it ("Hourly at :05").
+    pub schedule: String,
+    pub enabled: bool,
+    /// Unix ms.
+    pub next_run_at: i64,
+    /// Unix ms.
+    pub last_run_at: Option<i64>,
+    /// "succeeded", "failed", "running", …
+    pub last_status: Option<String>,
+    pub last_error: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,5 +372,81 @@ pub trait Host {
     ) -> Result<Vec<super::history::Visit>, String> {
         let _ = (scope, query);
         Err("there is no browsing history here".to_owned())
+    }
+
+    /// Applies `action` to `pages` (none for Undo/Redo) in Browser mode's
+    /// sidebar; answers with what changed, for the agent.
+    fn organize(
+        &self,
+        scope: &Scope,
+        action: &TabsAction,
+        pages: &[PageId],
+    ) -> Result<String, String> {
+        let _ = (scope, action, pages);
+        Err("there is no Browser mode sidebar here".to_owned())
+    }
+
+    /// Whether `scope` may only read: tools that change pages or tabs answer
+    /// `browser_read_only`.
+    fn read_only(&self, scope: &Scope) -> bool {
+        let _ = scope;
+        false
+    }
+
+    /// The Layers of `domain`'s site, or every Layer when `None`.
+    fn layers(&self, scope: &Scope, domain: Option<&str>) -> Result<Vec<LayerInfo>, String> {
+        let _ = (scope, domain);
+        Err("there are no Layers here".to_owned())
+    }
+
+    /// Shows `draft` on page `page` now, without saving it (it replaces the
+    /// page's previous preview); `None` takes the preview away. Answers what
+    /// happened (e.g. JS errors).
+    fn layer_preview(
+        &self,
+        scope: &Scope,
+        page: PageId,
+        draft: Option<&LayerDraft>,
+    ) -> LocalBoxFuture<'static, Result<String, String>> {
+        let _ = (scope, page, draft);
+        Box::pin(async { Err("there are no Layers here".to_owned()) })
+    }
+
+    /// Saves `draft` as a Layer of page `page`'s site (or a new version of
+    /// Layer `draft.id`), on for every page of the site from now on.
+    fn layer_save(
+        &self,
+        scope: &Scope,
+        page: PageId,
+        draft: &LayerDraft,
+    ) -> Result<LayerInfo, String> {
+        let _ = (scope, page, draft);
+        Err("there are no Layers here".to_owned())
+    }
+
+    /// Turns Layer `id` on or off, removes it or brings back its previous
+    /// version; answers what changed.
+    fn layer_change(&self, scope: &Scope, id: u64, change: LayerChange) -> Result<String, String> {
+        let _ = (scope, id, change);
+        Err("there are no Layers here".to_owned())
+    }
+
+    /// Saves a page watch of `scope`'s project as an Automation (and starts
+    /// its first check when `spec.check_now`); answers the saved watch.
+    fn watch_create(&self, scope: &Scope, spec: &WatchSpec) -> Result<WatchInfo, String> {
+        let _ = (scope, spec);
+        Err("page watches are not available here".to_owned())
+    }
+
+    /// The page watches of `scope`'s project, newest first.
+    fn watches(&self, scope: &Scope) -> Result<Vec<WatchInfo>, String> {
+        let _ = scope;
+        Err("page watches are not available here".to_owned())
+    }
+
+    /// Deletes page watch `id` of `scope`'s project; answers what it removed.
+    fn watch_remove(&self, scope: &Scope, id: &str) -> Result<WatchInfo, String> {
+        let _ = (scope, id);
+        Err("page watches are not available here".to_owned())
     }
 }

@@ -82,6 +82,12 @@ fn definitions_and_instructions() {
         "browser_network",
         "browser_dialog",
         "browser_history",
+        "browser_page_read",
+        "browser_highlight",
+        "browser_layers",
+        "browser_layer_preview",
+        "browser_layer_save",
+        "browser_layer_change",
     ] {
         assert!(names.contains(&name), "{name} is missing");
     }
@@ -2513,4 +2519,619 @@ fn action_effects_mask_saved_passwords_too() {
     let click = text(&driver.run("browser_click", json!({"ref": "@e3"})));
     assert!(!click.contains("Tr0ub4dor"), "{click}");
     assert!(click.contains("[@e3] button \"Copy ••••\""), "{click}");
+}
+
+#[test]
+fn tabs_are_organized_through_the_host() {
+    let host = FakeHost::with_pages(&[1, 2, 3]);
+    let mut driver = Driver::new(&host);
+    let pinned = driver.run(
+        "browser_tabs_organize",
+        json!({"action": "pin", "pages": [1, "2", 1]}),
+    );
+    assert_eq!(text(&pinned), "Organized.");
+    let renamed = driver.run(
+        "browser_tabs_organize",
+        json!({"action": "rename", "pages": [3], "name": " Docs "}),
+    );
+    assert!(!renamed.is_error, "{}", text(&renamed));
+    let moved = driver.run(
+        "browser_tabs_organize",
+        json!({"action": "move_to_folder", "pages": [2], "folder": "Work/ Docs/"}),
+    );
+    assert!(!moved.is_error, "{}", text(&moved));
+    let split = driver.run(
+        "browser_tabs_organize",
+        json!({"action": "split", "pages": [1, 2, 3]}),
+    );
+    assert!(!split.is_error, "{}", text(&split));
+    let undo = driver.run(
+        "browser_tabs_organize",
+        json!({"action": "undo", "pages": [1]}),
+    );
+    assert!(!undo.is_error, "{}", text(&undo));
+    assert_eq!(
+        host.organized.borrow().as_slice(),
+        &[
+            (TabsAction::Pin, vec![1, 2]),
+            (TabsAction::Rename("Docs".into()), vec![3]),
+            (TabsAction::MoveToFolder("Work/Docs".into()), vec![2]),
+            (TabsAction::Split, vec![1, 2, 3]),
+            (TabsAction::Undo, vec![]),
+        ]
+    );
+}
+
+#[test]
+fn organizing_tabs_checks_its_arguments() {
+    let host = FakeHost::with_pages(&[1, 2]);
+    let mut driver = Driver::new(&host);
+    for args in [
+        json!({}),
+        json!({"action": "shuffle", "pages": [1]}),
+        json!({"action": "rename", "pages": [1]}),
+        json!({"action": "rename", "pages": [1], "name": "  "}),
+        json!({"action": "move_to_folder", "pages": [1]}),
+        json!({"action": "move_to_folder", "pages": [1], "folder": "/ /"}),
+        json!({"action": "split", "pages": [1]}),
+        json!({"action": "split", "pages": [1, 1]}),
+        json!({"action": "pin"}),
+        json!({"action": "pin", "pages": []}),
+        json!({"action": "pin", "pages": 1}),
+        json!({"action": "pin", "pages": [true]}),
+    ] {
+        let answer = driver.run("browser_tabs_organize", args.clone());
+        assert!(answer.is_error, "{args}: {}", text(&answer));
+    }
+    let missing = driver.run(
+        "browser_tabs_organize",
+        json!({"action": "archive", "pages": [1, 9]}),
+    );
+    assert_eq!(code(&missing), "browser_no_page");
+    assert!(host.organized.borrow().is_empty());
+}
+
+#[test]
+fn a_read_only_session_only_reads() {
+    let host = FakeHost::with_pages(&[1]);
+    page_with(&host, 1);
+    host.read_only.set(true);
+    let mut driver = Driver::new(&host);
+    for (tool, args) in [
+        ("browser_click", json!({"page": 1, "x": 5, "y": 5})),
+        (
+            "browser_tabs_organize",
+            json!({"action": "pin", "pages": [1]}),
+        ),
+        ("browser_tab_close", json!({"page": 1})),
+    ] {
+        let refused = driver.run(tool, args);
+        assert_eq!(code(&refused), "browser_read_only", "{tool}");
+    }
+    assert!(host.organized.borrow().is_empty());
+    assert!(host.closed.borrow().is_empty());
+    // A background tab of its own, to read, still opens.
+    let opened = driver.run("browser_tab_open", json!({"url": "example.com"}));
+    assert_ne!(code(&opened), "browser_read_only", "{}", text(&opened));
+    assert!(!driver.run("browser_tabs", json!({})).is_error);
+    let snapshot = driver.run("browser_snapshot", json!({"page": 1}));
+    assert!(!snapshot.is_error, "{}", text(&snapshot));
+    // Unknown tools still say so.
+    assert_ne!(
+        code(&driver.run("browser_fly", json!({}))),
+        "browser_read_only"
+    );
+}
+
+#[test]
+fn tabs_say_where_pages_sit_in_the_sidebar() {
+    let host = FakeHost::with_pages(&[1, 2]);
+    host.page(1).info.borrow_mut().place = Some("Pinned › Work · split".into());
+    let mut driver = Driver::new(&host);
+    let tabs = text(&driver.run("browser_tabs", json!({})));
+    assert!(
+        tabs.contains("1 \"Example\" https://example.com/ (in Pinned › Work · split)"),
+        "{tabs}"
+    );
+    assert!(
+        tabs.contains("2 \"Example\" https://example.com/\n")
+            || tabs.ends_with("2 \"Example\" https://example.com/"),
+        "{tabs}"
+    );
+}
+
+/// Answers `browser_page_read`'s reader by the selector it was given.
+fn reader_page(host: &Rc<FakeHost>) -> Rc<RefCell<Vec<String>>> {
+    let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = seen.clone();
+    host.page(1).script.on("Runtime.evaluate", move |p, _| {
+        let expression = p["expression"].as_str().unwrap();
+        if !(expression.starts_with("(function(o)") && expression.contains("const CHROME")) {
+            return Ok(json!({"result": {"type": "undefined"}}));
+        }
+        log.borrow_mut().push(expression.to_owned());
+        let value = if expression.contains(r##""selector":"#none""##) {
+            json!({"error": "no_match"})
+        } else if expression.contains(r#""selector":"[""#) {
+            json!({"error": "selector"})
+        } else if expression.contains(r##""selector":"#boom""##) {
+            json!({"error": "failed", "message": "x is null"})
+        } else if expression.contains(r##""selector":"#long""##) {
+            json!({"title": "Long", "url": "https://example.com/long", "markdown": format!("{}\n", "x".repeat(99)).repeat(10), "more": 0})
+        } else if expression.contains(r##""selector":"#huge""##) {
+            json!({"title": "Huge", "url": "https://example.com/huge", "markdown": "start", "more": 0, "partial": true})
+        } else {
+            json!({"title": " Docs \n Home ", "url": "https://example.com/docs", "markdown": "## Intro\n\nHello [world](https://example.com/w).\n", "more": 0})
+        };
+        Ok(json!({"result": {"type": "object", "value": value}}))
+    });
+    seen
+}
+
+#[test]
+fn pages_are_read_as_markdown() {
+    let host = FakeHost::with_pages(&[1]);
+    let seen = reader_page(&host);
+    let mut driver = Driver::new(&host);
+    let read = driver.run("browser_page_read", json!({"page": 1}));
+    assert!(!read.is_error, "{}", text(&read));
+    assert_eq!(
+        text(&read),
+        "# Docs Home\nURL: https://example.com/docs\n\n## Intro\n\nHello [world](https://example.com/w)."
+    );
+    assert!(
+        seen.borrow()[0].contains(r#""links":true"#),
+        "{}",
+        seen.borrow()[0]
+    );
+
+    let plain = driver.run("browser_page_read", json!({"page": 1, "links": false}));
+    assert!(!plain.is_error, "{}", text(&plain));
+    assert!(seen.borrow()[1].contains(r#""links":false"#));
+
+    // max_chars is at least 500: the cut falls at the line end before it.
+    let long = text(&driver.run(
+        "browser_page_read",
+        json!({"page": 1, "selector": "#long", "max_chars": 10}),
+    ));
+    assert!(
+        long.starts_with("# Long\nURL: https://example.com/long\n\nxxx"),
+        "{long}"
+    );
+    assert!(
+        long.ends_with("x\n\n…(truncated: 500 more characters; read a part with selector)"),
+        "{long}"
+    );
+    let huge = text(&driver.run("browser_page_read", json!({"page": 1, "selector": "#huge"})));
+    assert!(
+        huge.contains("start\n\n…(the page is too big to read whole"),
+        "{huge}"
+    );
+
+    let none = driver.run("browser_page_read", json!({"page": 1, "selector": "#none"}));
+    assert_eq!(code(&none), "browser_not_found");
+    assert!(text(&none).contains("\"#none\""), "{}", text(&none));
+    let bad = driver.run("browser_page_read", json!({"page": 1, "selector": "["}));
+    assert!(bad.is_error);
+    assert!(
+        text(&bad).contains("is not a valid CSS selector"),
+        "{}",
+        text(&bad)
+    );
+    let boom = driver.run("browser_page_read", json!({"page": 1, "selector": "#boom"}));
+    assert_eq!(code(&boom), "browser_read_failed");
+    assert!(text(&boom).contains("x is null"));
+
+    let asked = seen.borrow().len();
+    for args in [
+        json!({"page": 1, "max_chars": "lots"}),
+        json!({"page": 1, "max_chars": 0}),
+        json!({"page": 1, "links": "yes"}),
+        json!({"page": 1, "selector": 5}),
+    ] {
+        let answer = driver.run("browser_page_read", args.clone());
+        assert!(answer.is_error, "{args}: {}", text(&answer));
+    }
+    assert_eq!(seen.borrow().len(), asked, "bad arguments read nothing");
+    assert!(!NEEDS_APPROVAL.contains(&"browser_page_read"));
+}
+
+#[test]
+fn quotes_are_highlighted_for_the_user() {
+    let host = FakeHost::with_pages(&[1]);
+    let page = host.page(1);
+    page.script.on("Runtime.evaluate", |p, _| {
+        let expression = p["expression"].as_str().unwrap();
+        if !expression.contains("socode-quote") {
+            return Ok(json!({"result": {"type": "undefined"}}));
+        }
+        let value = if expression.contains(r#""clear":true"#) {
+            json!({"cleared": true})
+        } else if expression.contains("missing words") {
+            json!({"found": false})
+        } else {
+            assert!(
+                expression.contains(r#""text":"quick  brown""#),
+                "{expression}"
+            );
+            json!({"found": true, "method": "highlight", "context": "The quick brown fox jumps."})
+        };
+        Ok(json!({"result": {"type": "object", "value": value}}))
+    });
+    let mut driver = Driver::new(&host);
+    let found = text(&driver.run(
+        "browser_highlight",
+        json!({"page": 1, "text": " quick  brown "}),
+    ));
+    assert!(
+        found.starts_with(
+            "Found \"quick brown\" on page 1: scrolled to the middle of the view and highlighted."
+        ),
+        "{found}"
+    );
+    assert!(
+        found.contains("In context: \"The quick brown fox jumps.\""),
+        "{found}"
+    );
+    assert!(found.contains("browser_tab_show"), "{found}");
+    page.info.borrow_mut().shown = true;
+    let shown = text(&driver.run(
+        "browser_highlight",
+        json!({"page": 1, "text": "quick  brown"}),
+    ));
+    assert!(!shown.contains("browser_tab_show"), "{shown}");
+
+    let missing = driver.run(
+        "browser_highlight",
+        json!({"page": 1, "text": "missing words"}),
+    );
+    assert_eq!(code(&missing), "browser_not_found");
+    assert!(text(&missing).contains("browser_page_read"));
+    let cleared = driver.run("browser_highlight", json!({"page": 1, "clear": true}));
+    assert_eq!(text(&cleared), "Removed the highlight from page 1.");
+
+    let asked = page.script.calls("Runtime.evaluate").len();
+    for args in [
+        json!({"page": 1}),
+        json!({"page": 1, "text": "   "}),
+        json!({"page": 1, "text": "a".repeat(2001)}),
+    ] {
+        let answer = driver.run("browser_highlight", args.clone());
+        assert!(answer.is_error, "{args}: {}", text(&answer));
+    }
+    let after = page.script.calls("Runtime.evaluate");
+    assert!(
+        after[asked..].iter().all(|c| !c["expression"]
+            .as_str()
+            .unwrap_or("")
+            .contains("socode-quote")),
+        "bad arguments highlight nothing"
+    );
+}
+
+fn layer(id: u64, name: &str, domain: &str, enabled: bool) -> crate::browser::LayerInfo {
+    crate::browser::LayerInfo {
+        id,
+        name: name.into(),
+        domain: domain.into(),
+        enabled,
+        css: String::new(),
+        javascript: String::new(),
+        hide: Vec::new(),
+        last_error: None,
+        versions: 0,
+    }
+}
+
+#[test]
+fn layers_show_their_earlier_versions_and_last_error() {
+    let host = FakeHost::with_pages(&[1]);
+    let mut broken = layer(5, "Broken", "example.com", true);
+    broken.javascript = "boom()".into();
+    broken.versions = 2;
+    broken.last_error =
+        Some("ReferenceError: boom is not defined (on https://example.com/a)".into());
+    let mut once = layer(6, "Once", "example.com", true);
+    once.versions = 1;
+    host.layers.borrow_mut().extend([broken, once]);
+    let mut driver = Driver::new(&host);
+    let all = text(&driver.run("browser_layers", json!({})));
+    assert!(
+        all.contains(
+            "5 \"Broken\" example.com on (CSS none, JavaScript 6 B, hides 0, 2 earlier versions) \
+             JavaScript error: \"ReferenceError: boom is not defined (on https://example.com/a)\""
+        ),
+        "{all}"
+    );
+    assert!(
+        all.ends_with(
+            "6 \"Once\" example.com on (CSS none, JavaScript none, hides 0, 1 earlier version)"
+        ),
+        "{all}"
+    );
+    let full = text(&driver.run("browser_layers", json!({"id": 5})));
+    assert!(
+        full.contains(
+            "It keeps 2 earlier versions; browser_layer_change revert brings back the previous one.\n"
+        ),
+        "{full}"
+    );
+    assert!(
+        full.contains("Its JavaScript last threw: \"ReferenceError: boom is not defined"),
+        "{full}"
+    );
+}
+
+#[test]
+fn layers_are_listed_by_site_and_shown_in_full() {
+    let host = FakeHost::with_pages(&[1]);
+    let mut focus = layer(3, "Focus", "www.youtube.com", true);
+    focus.css = "#related{display:none}".into();
+    focus.hide = vec!["#comments".into()];
+    let mut dark = layer(4, "Dark", "example.com", false);
+    dark.css = "x".repeat(2048);
+    dark.javascript = "console.log(1)".into();
+    host.layers.borrow_mut().extend([focus, dark]);
+    let mut driver = Driver::new(&host);
+
+    let all = text(&driver.run("browser_layers", json!({})));
+    assert!(
+        all.contains("3 \"Focus\" www.youtube.com on (CSS 22 B, JavaScript none, hides 1)"),
+        "{all}"
+    );
+    assert!(
+        all.contains("4 \"Dark\" example.com off (CSS 2.0 KB, JavaScript 14 B, hides 0)"),
+        "{all}"
+    );
+    let site = text(&driver.run(
+        "browser_layers",
+        json!({"domain": "https://WWW.YouTube.com/watch?v=1"}),
+    ));
+    assert!(site.starts_with("Layers of www.youtube.com"), "{site}");
+    assert!(!site.contains("Dark"), "{site}");
+    let of_page = text(&driver.run("browser_layers", json!({"page": 1})));
+    assert!(of_page.contains("\"Dark\""), "{of_page}");
+    let empty = text(&driver.run("browser_layers", json!({"domain": "nothing.test"})));
+    assert!(
+        empty.starts_with("There are no Layers for nothing.test yet"),
+        "{empty}"
+    );
+    assert_eq!(
+        host.layer_queries.borrow().as_slice(),
+        &[
+            None,
+            Some("www.youtube.com".to_owned()),
+            Some("example.com".to_owned()),
+            Some("nothing.test".to_owned()),
+        ]
+    );
+
+    let full = text(&driver.run("browser_layers", json!({"id": 3})));
+    assert!(
+        full.starts_with("Layer 3 \"Focus\" for www.youtube.com, on.\nHides:\n- #comments\n"),
+        "{full}"
+    );
+    assert!(
+        full.contains("CSS:\n```css\n#related{display:none}\n```"),
+        "{full}"
+    );
+    assert!(full.ends_with("JavaScript: none."), "{full}");
+    assert_eq!(
+        code(&driver.run("browser_layers", json!({"id": 9}))),
+        "browser_no_layer"
+    );
+    assert_eq!(
+        code(&driver.run("browser_layers", json!({"page": 99}))),
+        "browser_no_page"
+    );
+    for args in [
+        json!({"domain": "a.test", "page": 1}),
+        json!({"domain": 5}),
+        json!({"domain": " "}),
+        json!({"id": "x"}),
+    ] {
+        let answer = driver.run("browser_layers", args.clone());
+        assert!(answer.is_error, "{args}: {}", text(&answer));
+    }
+    assert!(!NEEDS_APPROVAL.contains(&"browser_layers"));
+}
+
+#[test]
+fn layer_previews_check_their_draft() {
+    use crate::browser::LayerDraft;
+    let host = FakeHost::with_pages(&[1]);
+    let mut driver = Driver::new(&host);
+    let shown = driver.run(
+        "browser_layer_preview",
+        json!({"page": 1, "css": "body{color:red}", "hide": ["#ad", " ", "#ad", ".x"], "name": "  Red   text ", "id": "3"}),
+    );
+    assert_eq!(
+        text(&shown),
+        "Previewing the Layer on page 1 (not saved; a reload takes it away). Applied."
+    );
+    let cleared = driver.run("browser_layer_preview", json!({"page": 1, "clear": true}));
+    assert_eq!(
+        text(&cleared),
+        "Took the Layer preview away from page 1. Applied."
+    );
+    for args in [
+        json!({"page": 1}),
+        json!({"page": 1, "css": " ", "javascript": ""}),
+        json!({"page": 1, "hide": "#ad"}),
+        json!({"page": 1, "hide": [1]}),
+        json!({"page": 1, "css": 5}),
+        json!({"page": 1, "css": "a", "id": "x"}),
+        json!({"page": 1, "css": "a".repeat(256 * 1024 + 1)}),
+    ] {
+        let answer = driver.run("browser_layer_preview", args.clone());
+        assert!(answer.is_error, "{args}: {}", text(&answer));
+    }
+    assert_eq!(
+        host.previews.borrow().as_slice(),
+        &[
+            (
+                1,
+                Some(LayerDraft {
+                    id: Some(3),
+                    name: "Red text".into(),
+                    css: "body{color:red}".into(),
+                    javascript: String::new(),
+                    hide: vec!["#ad".into(), ".x".into()],
+                })
+            ),
+            (1, None),
+        ]
+    );
+    assert!(!NEEDS_APPROVAL.contains(&"browser_layer_preview"));
+}
+
+#[test]
+fn layers_are_saved_for_a_pages_site_with_approval() {
+    use crate::browser::LayerDraft;
+    let host = FakeHost::with_pages(&[1, 2]);
+    host.page(2).info.borrow_mut().url = "file:///tmp/a.html".into();
+    let mut driver = Driver::new(&host);
+    let saved = text(&driver.run(
+        "browser_layer_save",
+        json!({"page": 1, "javascript": "document.title = 'x'", "name": "Title"}),
+    ));
+    assert_eq!(
+        saved,
+        "Saved Layer 7 \"Title\": it is on for every page of example.com from now on.\n7 \"Title\" example.com on (CSS none, JavaScript 20 B, hides 0)"
+    );
+    let again = text(&driver.run(
+        "browser_layer_save",
+        json!({"page": 1, "id": 3, "hide": ["#ad"]}),
+    ));
+    assert!(
+        again.starts_with("Saved a new version of Layer 3 "),
+        "{again}"
+    );
+    assert_eq!(
+        host.saves.borrow().as_slice(),
+        &[
+            (
+                1,
+                LayerDraft {
+                    id: None,
+                    name: "Title".into(),
+                    css: String::new(),
+                    javascript: "document.title = 'x'".into(),
+                    hide: Vec::new(),
+                }
+            ),
+            (
+                1,
+                LayerDraft {
+                    id: Some(3),
+                    hide: vec!["#ad".into()],
+                    ..LayerDraft::default()
+                }
+            ),
+        ]
+    );
+    let no_page = driver.run("browser_layer_save", json!({"css": "a"}));
+    assert!(no_page.is_error);
+    assert!(
+        text(&no_page).starts_with("page is required"),
+        "{}",
+        text(&no_page)
+    );
+    assert!(
+        driver
+            .run("browser_layer_save", json!({"page": 1}))
+            .is_error
+    );
+    assert_eq!(
+        code(&driver.run("browser_layer_save", json!({"page": 9, "css": "a"}))),
+        "browser_no_page"
+    );
+    assert_eq!(
+        code(&driver.run("browser_layer_save", json!({"page": 2, "css": "a"}))),
+        "browser_no_site"
+    );
+    assert_eq!(
+        code(&driver.run(
+            "browser_layer_save",
+            json!({"page": 1, "css": "a", "expect_url": "https://other.test/"}),
+        )),
+        "browser_expected_url_mismatch"
+    );
+    assert_eq!(host.saves.borrow().len(), 2);
+    // The user sees and approves each save and each change (K76).
+    assert!(NEEDS_APPROVAL.contains(&"browser_layer_save"));
+    assert!(NEEDS_APPROVAL.contains(&"browser_layer_change"));
+}
+
+#[test]
+fn layers_are_turned_on_off_and_removed() {
+    use crate::browser::LayerChange;
+    let host = FakeHost::with_pages(&[1]);
+    let mut driver = Driver::new(&host);
+    let off = driver.run(
+        "browser_layer_change",
+        json!({"id": 3, "change": "disable"}),
+    );
+    assert_eq!(text(&off), "Layer 3: Disable.");
+    let removed = driver.run(
+        "browser_layer_change",
+        json!({"id": "4", "change": "remove"}),
+    );
+    assert!(!removed.is_error, "{}", text(&removed));
+    assert!(
+        !driver
+            .run("browser_layer_change", json!({"id": 5, "change": "enable"}))
+            .is_error
+    );
+    assert_eq!(
+        text(&driver.run(
+            "browser_layer_change",
+            json!({"id": 6, "change": "revert"})
+        )),
+        "Layer 6: Revert."
+    );
+    for args in [
+        json!({"id": 3}),
+        json!({"change": "enable"}),
+        json!({"id": 3, "change": "pause"}),
+        json!({"id": -1, "change": "enable"}),
+    ] {
+        let answer = driver.run("browser_layer_change", args.clone());
+        assert!(answer.is_error, "{args}: {}", text(&answer));
+    }
+    assert_eq!(
+        host.layer_changes.borrow().as_slice(),
+        &[
+            (3, LayerChange::Disable),
+            (4, LayerChange::Remove),
+            (5, LayerChange::Enable),
+            (6, LayerChange::Revert),
+        ]
+    );
+}
+
+#[test]
+fn a_read_only_session_reads_and_highlights_but_changes_no_layer() {
+    let host = FakeHost::with_pages(&[1]);
+    reader_page(&host);
+    host.read_only.set(true);
+    let mut driver = Driver::new(&host);
+    for (tool, args) in [
+        ("browser_layer_preview", json!({"page": 1, "css": "a{}"})),
+        ("browser_layer_save", json!({"page": 1, "css": "a{}"})),
+        ("browser_layer_change", json!({"id": 1, "change": "remove"})),
+    ] {
+        assert_eq!(code(&driver.run(tool, args)), "browser_read_only", "{tool}");
+    }
+    assert!(host.previews.borrow().is_empty());
+    assert!(host.saves.borrow().is_empty());
+    assert!(host.layer_changes.borrow().is_empty());
+    for (tool, args) in [
+        ("browser_layers", json!({})),
+        ("browser_page_read", json!({"page": 1})),
+        ("browser_highlight", json!({"page": 1, "clear": true})),
+    ] {
+        let answer = driver.run(tool, args);
+        assert!(!answer.is_error, "{tool}: {}", text(&answer));
+    }
 }

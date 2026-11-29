@@ -299,6 +299,9 @@ struct Protocol {
     /// request reports its own size. The compacting turn's result counts the
     /// summarizing request, which read the whole old context.
     compacted_used: Option<u64>,
+    /// The size of the turn's latest top-level request, from its assistant
+    /// message: a result without `iterations` only has the turn's sum.
+    claude_request_used: Option<u64>,
     active_turn: Option<String>,
     previous_turn: Option<String>,
     interrupt_id: Option<String>,
@@ -344,6 +347,7 @@ impl Protocol {
             command_probe: false,
             compact_confirmed: false,
             compacted_used: None,
+            claude_request_used: None,
             active_turn: None,
             previous_turn: None,
             interrupt_id: None,
@@ -596,6 +600,19 @@ impl Protocol {
                                 "{}\n\n{}",
                                 params["developerInstructions"].as_str().unwrap_or_default(),
                                 crate::mono::instructions(&mono.mono, &mono.executable)
+                            )
+                            .into();
+                        }
+                        if let Some(extra) = self
+                            .request
+                            .settings
+                            .extra_instructions
+                            .as_deref()
+                            .filter(|text| !text.trim().is_empty())
+                        {
+                            params["developerInstructions"] = format!(
+                                "{}\n\n{extra}",
+                                params["developerInstructions"].as_str().unwrap_or_default()
                             )
                             .into();
                         }
@@ -913,6 +930,7 @@ impl Protocol {
                             if let Some(used) = crate::context::claude_used(&v["message"]["usage"])
                             {
                                 self.compacted_used = None;
+                                self.claude_request_used = Some(used);
                                 events.push(Event::Context {
                                     used: Some(used),
                                     window: None,
@@ -1004,10 +1022,21 @@ impl Protocol {
                             .as_array()
                             .and_then(|iterations| iterations.last())
                             .unwrap_or(&v["usage"]);
-                        let used = self
-                            .compacted_used
-                            .take()
-                            .or_else(|| crate::context::claude_used(last));
+                        // The context is the last request's size. Without
+                        // `iterations` the result's usage adds up every
+                        // request of the turn (a tool-heavy turn would read
+                        // as full): the last assistant message's counts.
+                        let request = self.claude_request_used.take();
+                        let has_iterations = v["usage"]["iterations"]
+                            .as_array()
+                            .is_some_and(|i| !i.is_empty());
+                        let used = self.compacted_used.take().or_else(|| {
+                            if has_iterations {
+                                crate::context::claude_used(last)
+                            } else {
+                                request.or_else(|| crate::context::claude_used(last))
+                            }
+                        });
                         let window = v["modelUsage"]
                             .as_object()
                             .into_iter()
@@ -1594,6 +1623,13 @@ fn run_operation(
                     allowed.push(tools);
                 }
             }
+            if let Some(extra) = settings
+                .extra_instructions
+                .as_deref()
+                .filter(|text| !settings.text_only && !text.trim().is_empty())
+            {
+                system.push(extra.to_owned());
+            }
             if !system.is_empty() {
                 command.args(["--append-system-prompt", &system.join("\n\n")]);
             }
@@ -2124,6 +2160,28 @@ mod tests {
         }));
     }
     #[test]
+    fn a_tool_heavy_claude_turn_reads_as_its_last_request_not_its_sum() {
+        let mut claude = protocol(Kind::Claude);
+        for input in [40_000, 41_000, 42_000] {
+            claude
+                .frame(json!({"type":"assistant","message":{"content":[],"usage":{"cache_read_input_tokens":input}}}),&mut Vec::new())
+                .unwrap();
+        }
+        // The result adds up every request of the turn.
+        let events = claude.frame(json!({"type":"result","subtype":"success","is_error":false,"usage":{"cache_read_input_tokens":123_000},"modelUsage":{"m":{"contextWindow":200000}}}),&mut Vec::new()).unwrap();
+        assert!(events.contains(&Event::Context {
+            used: Some(42_000),
+            window: Some(200000)
+        }));
+        // A result alone (no assistant message seen) still counts.
+        let mut alone = protocol(Kind::Claude);
+        let events = alone.frame(json!({"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":500}}),&mut Vec::new()).unwrap();
+        assert!(events.contains(&Event::Context {
+            used: Some(500),
+            window: None
+        }));
+    }
+    #[test]
     fn claude_compaction_reports_the_context_it_left() {
         let mut claude = protocol(Kind::Claude);
         let events = claude.frame(json!({"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":851299,"post_tokens":21522}}),&mut Vec::new()).unwrap();
@@ -2149,9 +2207,11 @@ mod tests {
             used: Some(30000),
             window: None
         }));
+        // The result's usage without iterations is the turn's sum: the last
+        // request's own size stands.
         let events = claude.frame(json!({"type":"result","subtype":"success","is_error":false,"usage":{"input_tokens":31000}}),&mut Vec::new()).unwrap();
         assert!(events.contains(&Event::Context {
-            used: Some(31000),
+            used: Some(30000),
             window: None
         }));
     }

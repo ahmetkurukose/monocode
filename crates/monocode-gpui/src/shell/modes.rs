@@ -97,6 +97,12 @@ pub(super) fn bind(cx: &mut App) {
         KeyBinding::new(&format!("{m}-shift-c"), BrowseCopyLink, browse),
         KeyBinding::new("alt-d", BrowseDuplicate, browse),
         KeyBinding::new(&format!("{m}-shift-z"), BrowseRedo, browse),
+        // Also from the Copilot's own composer, outside the page's context.
+        KeyBinding::new(
+            &format!("{m}-e"),
+            super::browse_copilot::ToggleBrowseCopilot,
+            workspace,
+        ),
     ];
     for n in 1..=8 {
         bindings.push(KeyBinding::new(
@@ -782,7 +788,7 @@ impl Shell {
 
     /// The page of a pane of the user's own closes; it opens again, at the
     /// model's address, when shown.
-    fn browse_unload_page(&mut self, pane: i64) {
+    pub(super) fn browse_unload_page(&mut self, pane: i64) {
         self.browser_pages.remove(&pane);
         if let Some(tab) = self.workspace.browse.tab(pane).cloned()
             && let Some(state) = self.workspace.browser_panes.get_mut(&pane)
@@ -1225,6 +1231,10 @@ impl Shell {
                 input.set_text(text, cx);
             })
         });
+        if self.browse_copilot_shown() == Some(id) {
+            self.reveal_browse_copilot(cx);
+            return;
+        }
         self.set_mode(AppMode::Dev, window, cx);
         self.pending_chat_reveal = Some(id);
         self.pending_composer_focus = Some(id);
@@ -1572,6 +1582,11 @@ impl Shell {
                 this.run_browse_tab_menu(pane, "duplicate", window, cx);
             }
         }))
+        .on_action(cx.listener(
+            |this, _: &super::browse_copilot::ToggleBrowseCopilot, window, cx| {
+                this.toggle_browse_copilot(window, cx)
+            },
+        ))
         .on_action(cx.listener(|this, _: &BrowseUndo, window, cx| {
             if this.browser_mode() {
                 this.browse_undo(false, window, cx);

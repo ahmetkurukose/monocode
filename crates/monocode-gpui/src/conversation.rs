@@ -5,6 +5,7 @@ mod background_tasks;
 mod btw;
 mod changes_shelf;
 mod commands;
+pub(crate) mod copilot_hero;
 pub(crate) mod composer_features;
 mod composer_shelf;
 mod edit_last_turn;
@@ -170,6 +171,15 @@ pub(crate) struct Conversation {
     app_environment: std::collections::HashMap<String, String>,
     /// The running turn's policy, independent of the next composer's mode.
     pub(crate) app_read_only: bool,
+    /// A chat of Browser mode's Copilot (`shell/browse_copilot.rs`), with
+    /// its site memory's folder: each turn carries its instructions, by the
+    /// turn's access mode.
+    pub(crate) browser_copilot: Option<String>,
+    /// The Copilot's quick actions, for its empty chat (`copilot_hero.rs`).
+    pub(crate) copilot_actions: Vec<copilot_hero::CopilotAction>,
+    /// The Browser mode page on screen, kept current by the shell: a
+    /// Copilot message sent now is about it (`copilot_hero::page_context`).
+    pub(crate) copilot_page: Option<copilot_hero::CopilotPage>,
     planning_orchestration: bool,
     pub(crate) orchestration_plan: Option<monocode_core::orchestration::Plan>,
     orchestration_error: Option<String>,
@@ -640,6 +650,9 @@ impl Conversation {
             attachment_error: None,
             app_environment: Default::default(),
             app_read_only: false,
+            browser_copilot: None,
+            copilot_actions: Vec::new(),
+            copilot_page: None,
             planning_orchestration: false,
             orchestration_plan: None,
             orchestration_error: None,
@@ -1173,12 +1186,27 @@ impl Conversation {
                 settings.prepared_prompt = Some(prepared);
             }
         }
+        // A Copilot message is about the tab on screen as it is sent, not
+        // whichever is on screen while the agent works.
+        if from_composer
+            && self.browser_copilot.is_some()
+            && let Some(page) = &self.copilot_page
+        {
+            let base = (settings.prepared_prompt.clone()).unwrap_or_else(|| prompt.to_string());
+            settings.prepared_prompt = Some(copilot_hero::page_context(page, &base));
+        }
         settings.disable_claude_hooks = cx
             .try_global::<crate::settings::Preferences>()
             .is_some_and(|p| !p.claude_hooks);
         settings.claude_chrome = cx
             .try_global::<crate::settings::Preferences>()
             .is_some_and(|p| p.claude_chrome);
+        settings.extra_instructions = self.browser_copilot.as_deref().map(|memory| {
+            crate::modes::copilot_instructions(
+                crate::modes::CopilotMode::from_access(settings.access),
+                memory,
+            )
+        });
         settings.model = self.model.clone();
         settings.environment.extend(self.transport_environment(cx));
         if from_composer {
@@ -3553,6 +3581,10 @@ impl Conversation {
             ),
             _ => None,
         };
+        // The Copilot's empty chat is calm: no ink, its own heading.
+        let copilot = self.browser_copilot.is_some();
+        let canvas_fill = canvas_fill.filter(|_| !copilot);
+        let hero = copilot.then(|| self.copilot_hero(cx));
         let this = cx.entity().downgrade();
         let narrow = self.narrow;
         let docked = narrow && self.beside_pane;
@@ -3590,7 +3622,8 @@ impl Conversation {
                     .pt(px(24.))
                     .pb(px(6.))
                     .child(div().flex_grow(1.).flex_basis(px(0.)))
-                    .when(!docked, |d| {
+                    .children(hero)
+                    .when(!docked && !copilot, |d| {
                         d.child(
                             div()
                                 .id("empty-session-title")

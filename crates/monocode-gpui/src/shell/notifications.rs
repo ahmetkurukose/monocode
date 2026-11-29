@@ -600,6 +600,10 @@ impl Shell {
         cue: Option<crate::sound::Cue>,
         cx: &mut Context<Self>,
     ) {
+        // A page watch's check that found nothing stays quiet.
+        if self.quiet_automation_notice(summary, category, body) {
+            return;
+        }
         if category == "agentFinished" {
             self.notification_state.finished.insert(summary.id);
         }

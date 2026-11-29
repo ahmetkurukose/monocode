@@ -46,6 +46,8 @@ pub(crate) mod extensions;
 #[path = "browser/extensions_stub.rs"]
 pub(crate) mod extensions;
 mod grab;
+/// The user's Layers in every page (copilot-and-layers.md §5).
+pub(crate) mod layers;
 pub(crate) mod site_controls;
 pub(crate) use capture::{CaptureTo, Captured};
 pub(crate) use site_controls::{ClearSiteData, SiteAsk};
@@ -2385,6 +2387,8 @@ fn listen(
     events: async_channel::Receiver<monocode_cef::BrowserEvent>,
     cx: &mut App,
 ) {
+    // The first page of the run reads the Layers.
+    layers::ensure_published(cx);
     cx.spawn(async move |cx| {
         while let Ok(event) = events.recv().await {
             if page
@@ -3661,6 +3665,7 @@ impl Host<monocode_cef::BrowserView> {
         // The old client, if any, is gone already.
         let log = PageLog::start(&cdp);
         discard::watch_edits(&cdp);
+        layers::attach(&cdp);
         let audio = (self.watch_audio(&cdp), self.watch_playback(&cdp));
         let passwords = self.watch_passwords(&cdp);
         let passkeys = self.watch_passkeys(&cdp);

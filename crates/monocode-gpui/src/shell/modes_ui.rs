@@ -577,6 +577,14 @@ impl Shell {
             }),
             None => (None, None, false, None),
         };
+        // The site's Layers that are on, for the badge.
+        let layers = (has_url)
+            .then(|| {
+                (self.workspace.browse.model.active_user_profile().boosts)
+                    .matching(&url)
+                    .count()
+            })
+            .unwrap_or(0);
         // Opaque enough to hide the host's end under the buttons.
         let strip = if light {
             gpui::hsla(0., 0., 0.97, 1.)
@@ -647,6 +655,43 @@ impl Shell {
                         })
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .id("browse-layers-badge")
+                                .debug_selector(|| "browse-layers-badge".into())
+                                .role(Role::Button)
+                                .aria_label(if layers > 0 {
+                                    SharedString::from(format!("Layers: {layers} on"))
+                                } else {
+                                    "Layers".into()
+                                })
+                                .flex_shrink_0()
+                                .h(px(24.))
+                                .px(px(5.))
+                                .gap(px(3.))
+                                .rounded(px(7.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(content(0.08)))
+                                .child(icon("wand", 13.).text_color(if layers > 0 {
+                                    crate::theme::accent_color()
+                                } else {
+                                    content(0.5)
+                                }))
+                                .when(layers > 0, |d| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(content(0.7))
+                                            .child(layers.to_string()),
+                                    )
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.browse_open_layers(cx);
+                                })),
+                        )
                         .child(
                             div()
                                 .id("browse-copy-url")
@@ -1963,6 +2008,7 @@ impl Shell {
         let drop_preview = self.browse_split_drop_fallback(window, cx);
         // Without a window of its own, Peek stands in for the page: a page
         // under it would cover it (the pinned tab waits, unpainted).
+        let copilot = self.browse_copilot_panel(window, cx);
         let cards = match self.browse_peek_card(cx) {
             Some(peek) => vec![
                 div()
@@ -2002,37 +2048,48 @@ impl Shell {
             )
             .child(
                 div()
-                    .id("browse-cards")
                     .flex_1()
                     .min_h_0()
                     .min_w_0()
                     .flex()
-                    .when(vertical, |d| d.flex_col())
-                    .relative()
-                    .children(cards)
-                    .on_drag_move::<super::browse_split::DividerDrag>(cx.listener(
-                        |this, event: &gpui::DragMoveEvent<_>, _, cx| {
-                            this.browse_split_drag_move(event, cx)
-                        },
-                    ))
-                    .on_drop(
-                        cx.listener(|this, _: &super::browse_split::DividerDrag, _, cx| {
-                            this.persist(cx)
-                        }),
+                    .child(
+                        div()
+                            .id("browse-cards")
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex()
+                            .when(vertical, |d| d.flex_col())
+                            .relative()
+                            .children(cards)
+                            .on_drag_move::<super::browse_split::DividerDrag>(cx.listener(
+                                |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                                    this.browse_split_drag_move(event, cx)
+                                },
+                            ))
+                            .on_drop(cx.listener(
+                                |this, _: &super::browse_split::DividerDrag, _, cx| {
+                                    this.persist(cx)
+                                },
+                            ))
+                            // A tab held over the page joins it on the edge nearest
+                            // the pointer, as SOCode's.
+                            .on_drag_move::<DraggedBrowseTab>(cx.listener(
+                                |this, event: &gpui::DragMoveEvent<_>, _, cx| {
+                                    this.browse_tab_drag_move(event, cx)
+                                },
+                            ))
+                            .on_drop(cx.listener(
+                                |this, dragged: &DraggedBrowseTab, window, cx| {
+                                    if this.browse_live.drop.is_some() {
+                                        cx.stop_propagation();
+                                    }
+                                    this.browse_tab_drop(dragged.pane, window, cx)
+                                },
+                            )),
                     )
-                    // A tab held over the page joins it on the edge nearest
-                    // the pointer, as SOCode's.
-                    .on_drag_move::<DraggedBrowseTab>(cx.listener(
-                        |this, event: &gpui::DragMoveEvent<_>, _, cx| {
-                            this.browse_tab_drag_move(event, cx)
-                        },
-                    ))
-                    .on_drop(cx.listener(|this, dragged: &DraggedBrowseTab, window, cx| {
-                        if this.browse_live.drop.is_some() {
-                            cx.stop_propagation();
-                        }
-                        this.browse_tab_drop(dragged.pane, window, cx)
-                    })),
+                    // The Copilot beside the page (`browse_copilot.rs`).
+                    .children(copilot),
             )
             .children(drop_preview)
             .into_any_element()
@@ -2222,6 +2279,13 @@ impl Shell {
                                 page.clone().update(cx, |page, _| page.reload_or_stop());
                             }
                         })),
+                    )
+                    .child(
+                        nav("browse-copilot-toggle", "Copilot", "sparkles", true)
+                            .when(self.workspace.browse.copilot.open, |d| d.bg(content(0.1)))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_browse_copilot(window, cx)
+                            })),
                     )
             })
             .into_any_element()
