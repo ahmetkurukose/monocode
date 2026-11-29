@@ -43,6 +43,8 @@ impl dialog_resize::Resizable for CommitDialog {
 
 /// The size the user last dragged the dialog to; the next one opens that big.
 static REMEMBERED_SIZE: dialog_resize::Remembered = dialog_resize::remembered();
+/// The width the message has until the line beside it is dragged.
+const MESSAGE_WIDTH: f32 = 340.;
 impl Focusable for CommitDialog {
     fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
         self.focus.clone()
@@ -233,6 +235,9 @@ impl Render for CommitDialog {
         // buttons take the rest.
         let split_room = height - 110.;
         let top = self.size.top_height(split_room, height * 0.38);
+        // The message beside the list takes what the list leaves; the line
+        // between them can be dragged.
+        let side = self.size.side_width(width, width - MESSAGE_WIDTH);
         let form_entity = self.form.clone();
         let form = self.form.read(cx);
         let checked = form.checked.len();
@@ -314,17 +319,19 @@ impl Render for CommitDialog {
                     .flex()
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
+                            .w(px(side))
+                            .flex_shrink_0()
                             .flex()
                             .flex_col()
                             .when(busy, |d| d.opacity(0.6))
                             .child(tree),
                     )
+                    .child(dialog_resize::side_handle("commit-side", side, width, cx))
                     .child(
                         div()
-                            .w(px(340.))
-                            .flex_shrink_0()
+                            .debug_selector(|| "commit-message".into())
+                            .flex_1()
+                            .min_w_0()
                             .border_l_1()
                             .border_color(stroke())
                             .p_3()
@@ -559,6 +566,61 @@ mod tests {
         let visual = &mut VisualTestContext::from_window(again.into(), cx);
         visual.run_until_parked();
         assert_eq!(visual.debug_bounds("commit-diff").unwrap().size, most.size);
+        *REMEMBERED_SIZE.lock().unwrap() = Default::default();
+    }
+
+    #[gpui::test]
+    fn the_line_beside_the_message_drags_to_make_it_wider_or_narrower(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{MouseButton, VisualTestContext, point};
+        cx.update(input::bind);
+        let _serial = SIZE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        *REMEMBERED_SIZE.lock().unwrap() = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_string_lossy().to_string();
+        let open = |cx: &mut gpui::TestAppContext| {
+            let cwd = cwd.clone();
+            cx.update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    open_dialog(cwd.clone(), window, cx)
+                })
+                .unwrap()
+            })
+        };
+        let window = open(cx);
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        visual.run_until_parked();
+        let message = visual.debug_bounds("commit-message").expect("the message");
+        // Less the card's border.
+        assert!((message.size.width - px(MESSAGE_WIDTH)).abs() <= px(2.));
+        let drag = |visual: &mut VisualTestContext, by: f32| {
+            let at = visual.debug_bounds("commit-side").unwrap().center();
+            visual.simulate_mouse_down(at, MouseButton::Left, Default::default());
+            let to = at + point(px(by), px(0.));
+            visual.simulate_mouse_move(to, MouseButton::Left, Default::default());
+            visual.simulate_mouse_up(to, MouseButton::Left, Default::default());
+            visual.run_until_parked();
+            visual.debug_bounds("commit-message").unwrap()
+        };
+        // Left: the message grows by as much, and its right edge stays put.
+        let wider = drag(visual, -80.);
+        assert_eq!(wider.size.width, message.size.width + px(80.));
+        assert_eq!(wider.right(), message.right());
+        // Far to either side, the message and the list both keep some room.
+        let card = visual.debug_bounds("commit-card").unwrap();
+        let least = drag(visual, 4000.);
+        assert!(least.size.width >= px(200.));
+        let most = drag(visual, -4000.);
+        assert!(most.left() - card.left() >= px(100.));
+        // The next dialog opens with the same widths.
+        let again = open(cx);
+        let visual = &mut VisualTestContext::from_window(again.into(), cx);
+        visual.run_until_parked();
+        assert_eq!(
+            visual.debug_bounds("commit-message").unwrap().size,
+            most.size
+        );
         *REMEMBERED_SIZE.lock().unwrap() = Default::default();
     }
 }
