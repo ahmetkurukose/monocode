@@ -10,10 +10,7 @@ use crate::{
     theme::*,
 };
 use gpui::{AnyElement, Context, ElementId, PathPromptOptions, SharedString, div, prelude::*, px};
-use monocode_core::plugins::{
-    Plugin,
-    socode_plugins::{Tier, consent::State},
-};
+use monocode_core::plugins::{Plugin, socode_plugins::consent::State};
 
 impl SettingsView {
     pub(super) fn plugins_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -171,9 +168,21 @@ impl SettingsView {
                     0.6,
                 ));
             }
-            if m.execution != Tier::Data {
+            let editors: Vec<String> = m
+                .contributes
+                .custom_editors
+                .iter()
+                .flat_map(|e| e.extensions.iter().cloned())
+                .collect();
+            if !editors.is_empty() {
                 details = details.child(small(
-                    "This SOCode runs only content-only plugins so far; its code will not start yet.".into(),
+                    format!("Opens {} files in its own editor.", editors.join(", ")),
+                    0.6,
+                ));
+            }
+            if m.execution.has_worker() {
+                details = details.child(small(
+                    "This SOCode does not run plugin workers yet; its code will not start.".into(),
                     0.5,
                 ));
             }

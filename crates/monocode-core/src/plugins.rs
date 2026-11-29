@@ -257,19 +257,20 @@ pub fn install_folder(
     let root = plugins_root(data_dir);
     let staged = install::stage_folder(&root, folder, &host_version()).map_err(|e| e.message)?;
     let fingerprint = staged.fingerprint.clone();
-    let approved = match approved {
-        Some(approved) => approved.to_owned(),
-        // Content-only plugins are installed and approved in one step.
-        None if staged.manifest.execution == Tier::Data => fingerprint.clone(),
-        None => {
-            return Err(format!(
-                "approval_required: {} needs review; approve {fingerprint}",
-                staged.key
-            ));
-        }
+    // Content-only plugins are installed and approved in one step. Others
+    // are installed turned off: nothing of theirs runs until the user
+    // reviews their access and turns them on (with that fingerprint).
+    let consent = match approved {
+        Some(approved) => Some(approved.to_owned()),
+        None if staged.manifest.execution == Tier::Data => Some(fingerprint.clone()),
+        None => None,
     };
-    let installed = staged.commit(&approved).map_err(|e| e.message)?;
-    approve(store, &installed.key, &approved)?;
+    let installed = staged
+        .commit(consent.as_deref().unwrap_or(&fingerprint))
+        .map_err(|e| e.message)?;
+    if let Some(consent) = consent {
+        approve(store, &installed.key, &consent)?;
+    }
     Ok(installed.key)
 }
 

@@ -102,7 +102,30 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
             let store = open()?;
             match plugins::install_folder(&store, Path::new(folder), flag("--approve")) {
-                Ok(key) => Ok(json!({ "ok": true, "key": key })),
+                Ok(key) => {
+                    let plugin = plugins::load(&store, Verify::Lockfile)
+                        .into_iter()
+                        .find(|p| p.key() == key);
+                    let pending = plugin
+                        .as_ref()
+                        .is_some_and(|p| p.state != socode_plugins::consent::State::Approved);
+                    let fingerprint = plugin
+                        .as_ref()
+                        .and_then(|p| p.fingerprint().map(str::to_owned));
+                    Ok(if pending {
+                        json!({
+                            "ok": true,
+                            "key": key,
+                            "state": "pending",
+                            "next": format!(
+                                "installed turned off: show the user its access, then run monocode-gpui plugin enable {key} --approve {}",
+                                fingerprint.unwrap_or_default()
+                            ),
+                        })
+                    } else {
+                        json!({ "ok": true, "key": key, "state": "approved" })
+                    })
+                }
                 Err(message) => Err(approval_or("install_failed", message)),
             }
         }
