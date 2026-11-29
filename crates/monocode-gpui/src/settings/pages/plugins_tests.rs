@@ -190,3 +190,37 @@ fn plugin_shortcuts_add_free_keys_and_aliases_reach_builtin_actions(cx: &mut Tes
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(binding_for("cmd-alt-shift-y", cx), None));
 }
+
+#[gpui::test]
+fn a_native_plugin_offers_its_commands_and_its_worker_waits_for_use(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = tempfile::tempdir().unwrap();
+    std::fs::write(
+        plugin.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
+            "engines":{"socode":">=0.16.0"},"execution":"native","pluginApi":1,
+            "main":"main.py","runtime":"python3",
+            "contributes":{"commands":[{"id":"deploy","title":"Ops: Deploy"},
+                                       {"id":"palette","title":"Palette","action":"App: Command Palette"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(plugin.path().join("main.py"), "").unwrap();
+    let store = Store::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    monocode_core::plugins::add_dev_folder(&store, plugin.path()).unwrap();
+    let found = monocode_core::plugins::load(
+        &store,
+        monocode_core::plugins::socode_plugins::discovery::Verify::Lockfile,
+    );
+    monocode_core::plugins::approve(&store, found[0].key(), found[0].fingerprint().unwrap())
+        .unwrap();
+    cx.update(|cx| crate::plugins::init(Arc::new(Mutex::new(store)), cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let commands = cx.global::<crate::plugins::Plugins>().handler_commands();
+        assert_eq!(commands.len(), 1, "aliases are not worker commands");
+        assert_eq!(commands[0].title, "Ops: Deploy");
+        // No status items: nothing starts until a command runs.
+        assert!(!crate::plugin_workers::running("local.ops", cx));
+        assert!(cx.has_global::<crate::plugin_workers::Workers>());
+    });
+}

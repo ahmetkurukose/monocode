@@ -243,6 +243,7 @@ mod tests {
     #[derive(Default)]
     struct TestApp {
         shown: Mutex<Vec<String>>,
+        statuses: Mutex<Vec<Value>>,
     }
     impl App for TestApp {
         fn notify(&self, _key: &str, title: &str, _body: &str) {
@@ -252,7 +253,9 @@ mod tests {
         fn context(&self) -> Value {
             json!({ "project": "/p" })
         }
-        fn status_item(&self, _key: &str, _id: &str, _update: Value) {}
+        fn status_item(&self, _key: &str, _id: &str, update: Value) {
+            self.statuses.lock().unwrap().push(update);
+        }
         fn event(&self, _key: &str, _event: &str, _payload: Value) {}
         fn exited(&self, _key: &str) {}
     }
@@ -348,5 +351,65 @@ mod tests {
                 .code,
             ErrorCode::ConsentRequired
         );
+    }
+    /// The example native plugin, run for real against this host.
+    #[test]
+    fn the_hello_native_example_runs_through_the_host() {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        if crate::process::program_on_path("python3", path)
+            .as_os_str()
+            .is_empty()
+        {
+            return;
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/plugins/hello-native")
+            .canonicalize()
+            .unwrap();
+        let manifest = socode_plugins::Manifest::read(&root).unwrap();
+        manifest.validate().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(TestApp::default());
+        let host = Arc::new(HostApi::new(dir.path().to_owned(), app.clone()));
+        host.grant(
+            "local.hello-native",
+            Granted {
+                tier: manifest.execution,
+                capabilities: manifest.capabilities.clone(),
+                status_items: vec!["count".into()],
+                settings: json!({}),
+            },
+        );
+        let spec = crate::plugin_worker::Spec {
+            key: "local.hello-native".into(),
+            root: root.clone(),
+            data_dir: dir.path().join("data"),
+            manifest,
+            development: true,
+            settings: json!({}),
+            dark: true,
+        };
+        let env: HashMap<String, String> = std::env::vars().collect();
+        let worker = crate::plugin_worker::Worker::start(&spec, &env, host.clone()).unwrap();
+        for expected in [1, 2] {
+            let answer = worker
+                .request(
+                    "command.invoke",
+                    json!({ "command": "say-hi", "context": { "project": "/p" } }),
+                    crate::plugin_worker::REQUEST_TIMEOUT,
+                )
+                .unwrap();
+            assert_eq!(
+                answer["message"],
+                format!("Hello from a native plugin ({expected})")
+            );
+        }
+        assert_eq!(app.shown.lock().unwrap().as_slice(), ["Hi!", "Hi!"]);
+        assert_eq!(
+            app.statuses.lock().unwrap().last().unwrap()["text"],
+            "Hello ×2"
+        );
+        assert!(worker.log().iter().any(|l| l == "info: said hi (2)"));
+        worker.stop();
     }
 }

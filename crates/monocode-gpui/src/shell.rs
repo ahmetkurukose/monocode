@@ -7907,6 +7907,7 @@ impl Render for Shell {
             cx.window_appearance(),
             gpui::WindowAppearance::Light | gpui::WindowAppearance::VibrantLight
         );
+        crate::plugin_workers::set_context(&self.workspace.project);
         let project = &self.workspace.project;
         let animate = !cx.reduce_motion()
             && self

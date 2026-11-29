@@ -81,6 +81,7 @@ mod particle_text;
 mod phase_tile;
 mod pickers;
 mod plugin_editors;
+mod plugin_workers;
 mod plugins;
 mod popover;
 mod pr_dialog;

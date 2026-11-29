@@ -180,11 +180,36 @@ impl SettingsView {
                     0.6,
                 ));
             }
-            if m.execution.has_worker() {
+            if m.execution == monocode_core::plugins::socode_plugins::Tier::Script {
                 details = details.child(small(
-                    "This SOCode does not run plugin workers yet; its code will not start.".into(),
+                    "This SOCode does not run script plugins yet; its code will not start.".into(),
                     0.5,
                 ));
+            }
+        }
+        // A worker's state, once the plugin is on.
+        if plugin.active()
+            && manifest
+                .as_ref()
+                .is_some_and(|m| m.contributes.needs_worker() && m.execution.has_worker())
+        {
+            let failure = cx
+                .try_global::<crate::plugin_workers::Workers>()
+                .and_then(|w| w.failures.get(&key).cloned());
+            let line = if crate::plugin_workers::running(&key, cx) {
+                small("Its program is running.".into(), 0.55)
+            } else if let Some(failure) = failure {
+                div()
+                    .text_size(px(12.))
+                    .line_height(px(17.))
+                    .text_color(red(0.9))
+                    .child(failure)
+            } else {
+                small("Its program starts when you use it.".into(), 0.45)
+            };
+            details = details.child(line);
+            if let Some(last) = crate::plugin_workers::log(&key, cx).last() {
+                details = details.child(small(format!("Log: {last}"), 0.4));
             }
         }
 

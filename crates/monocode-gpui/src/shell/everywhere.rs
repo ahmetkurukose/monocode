@@ -360,6 +360,25 @@ impl Shell {
                 run: Rc::new(move |window, cx| window.dispatch_action(action.boxed_clone(), cx)),
             });
         }
+        // Commands plugin workers run.
+        let handlers = cx
+            .try_global::<crate::plugins::Plugins>()
+            .map(|p| p.handler_commands())
+            .unwrap_or_default();
+        for command in handlers {
+            let (key, id) = (command.key.clone(), command.id.clone());
+            items.push(ActionItem {
+                id: format!("plugin:{}/{}", command.key, command.id).into(),
+                group: command.plugin_name.into(),
+                title: command.title.into(),
+                keys: None,
+                note: None,
+                glyph: "package",
+                run: Rc::new(move |_, cx| {
+                    crate::plugin_workers::invoke(key.clone(), id.clone(), cx)
+                }),
+            });
+        }
         // What the code features offer right now (run configurations…).
         let scope = crate::code_shell::context::scope(self.working_copy(), cx);
         for command in crate::code_shell::commands::commands(&scope, cx) {

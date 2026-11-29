@@ -50,6 +50,52 @@ pub(crate) struct EditorChoice {
     pub bytes: bool,
 }
 
+/// What starting each active plugin's worker needs: plugins whose
+/// contributions are served by a worker and whose tier runs one. `script`
+/// workers (QuickJS) come later; until then only `native` ones start.
+fn worker_specs(data_dir: &std::path::Path, cx: &App) -> Vec<monocode_core::plugin_worker::Spec> {
+    let Some(plugins) = cx.try_global::<Plugins>() else {
+        return Vec::new();
+    };
+    plugins
+        .list
+        .iter()
+        .filter(|p| p.active())
+        .filter_map(|p| Some((p, p.manifest()?)))
+        .filter(|(_, m)| {
+            m.execution == monocode_core::plugins::socode_plugins::Tier::Native
+                && m.contributes.needs_worker()
+        })
+        .map(|(plugin, manifest)| monocode_core::plugin_worker::Spec {
+            key: plugin.key().to_owned(),
+            root: plugin.discovered.root.clone(),
+            data_dir: plugins::plugin_data_dir(data_dir, plugin.key()),
+            manifest: manifest.clone(),
+            development: plugin.dev_folder().is_some(),
+            // Declared settings at their defaults until the settings page
+            // stores values (`plugins.settings.<key>`).
+            settings: serde_json::Value::Object(
+                manifest
+                    .contributes
+                    .settings
+                    .iter()
+                    .filter_map(|s| Some((s.key.clone(), s.default.clone()?)))
+                    .collect(),
+            ),
+            dark: !crate::theme::is_light(),
+        })
+        .collect()
+}
+
+/// A command a plugin's worker runs, for the command palette.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct HandlerCommand {
+    pub key: String,
+    pub plugin_name: String,
+    pub id: String,
+    pub title: String,
+}
+
 /// Where Chromium keeps its profiles in this data mode, as browser pages
 /// use it: plugin editor pages start the same engine.
 pub(crate) fn browser_profiles(cx: &App) -> Option<PathBuf> {
@@ -154,6 +200,26 @@ impl Plugins {
                         action: c.action.clone()?,
                     })
                 })
+            })
+            .collect()
+    }
+
+    /// Commands active native plugins run in their workers.
+    pub(crate) fn handler_commands(&self) -> Vec<HandlerCommand> {
+        self.active()
+            .filter(|(_, m)| m.execution == monocode_core::plugins::socode_plugins::Tier::Native)
+            .flat_map(|(key, manifest)| {
+                manifest
+                    .contributes
+                    .commands
+                    .iter()
+                    .filter(|c| c.action.is_none())
+                    .map(move |c| HandlerCommand {
+                        key: key.to_owned(),
+                        plugin_name: manifest.name.clone(),
+                        id: c.id.clone(),
+                        title: c.title.clone(),
+                    })
             })
             .collect()
     }
@@ -266,12 +332,12 @@ fn reload_with(verify: Verify, cx: &mut App) {
         if let Err(error) = plugins::publish_agent_contributions(&stored.data_dir, &list) {
             problems.push(format!("agent skills and MCP servers: {error}"));
         }
-        Ok::<_, String>((list, themes, problems))
+        Ok::<_, String>((list, themes, problems, stored.data_dir))
     });
     cx.spawn(async move |cx| {
         let result = task.await;
         cx.update(|cx| match result {
-            Ok((list, themes, problems)) => apply(list, themes, problems, cx),
+            Ok((list, themes, problems, data_dir)) => apply(list, themes, problems, data_dir, cx),
             Err(error) => {
                 let this = cx.global_mut::<Plugins>();
                 this.loading = false;
@@ -282,7 +348,13 @@ fn reload_with(verify: Verify, cx: &mut App) {
     .detach();
 }
 
-fn apply(list: Vec<Plugin>, themes: Vec<LoadedTheme>, problems: Vec<String>, cx: &mut App) {
+fn apply(
+    list: Vec<Plugin>,
+    themes: Vec<LoadedTheme>,
+    problems: Vec<String>,
+    data_dir: PathBuf,
+    cx: &mut App,
+) {
     for problem in &problems {
         log::warn!("plugins: {problem}");
     }
@@ -311,6 +383,13 @@ fn apply(list: Vec<Plugin>, themes: Vec<LoadedTheme>, problems: Vec<String>, cx:
         watch_dev_folders(folders, cx);
     }
     crate::settings::reapply_keybindings(cx);
+    // Workers of active native plugins: started when needed, stopped when
+    // their plugin goes.
+    if !cx.has_global::<crate::plugin_workers::Workers>() {
+        crate::plugin_workers::init(data_dir.clone(), cx);
+    }
+    let specs = worker_specs(&data_dir, cx);
+    crate::plugin_workers::reconcile(specs, cx);
     cx.refresh_windows();
 }
 

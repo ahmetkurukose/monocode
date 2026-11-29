@@ -538,6 +538,39 @@ P1, done:
 - [x] Verified by the user in the running app: Excalidraw draws, saves,
       hides on tab switch, and the close prompt shows over it.
 
+P2, done:
+
+- [x] `socode_plugins::protocol` (envelope, closed error set) and
+      `host_api` (method table, gate: method, tier, capability).
+- [x] `monocode_core::plugin_worker`: native workers (program per target, or
+      a single file with `runtime`), env allowlist plus what the manifest
+      asks, `init`/`ready` with handlers checked against the manifest,
+      requests both ways with timeouts and cancel, a 200-line log.
+- [x] `monocode_core::plugin_host`: the gate for every call, then storage
+      (per plugin JSON in its data folder), settings, and what the app shows
+      (notifications as notices, clipboard, workspace context, status
+      items).
+- [x] `crate::plugin_workers`: workers start when used (commands) or at once
+      for plugins with status items; a crashed resident one restarts after
+      0.5 s, 2 s, 5 s, then gives up; changed plugins restart; removed ones
+      stop; all stop (and are waited for) at quit.
+- [x] Worker commands in the command palette; status items as footer chips
+      that run their command on click; the plugin card shows whether its
+      program runs, why it did not start, and its last log line.
+- [x] `examples/plugins/hello-native` (Python, no SDK), run end to end in a
+      core test.
+
+P2, to do:
+
+- [ ] `script` tier: the `plugin-host` subcommand with one QuickJS runtime
+      per plugin.
+- [ ] Events (`event.deliver`), idle stops for non-resident workers, the
+      rest of host API 1 (`fs`, `net`, `process`, `terminal`, `run`,
+      `agents`, `editor`, `secrets`).
+- [ ] Authoring: `plugin dev watch`, `plugin logs`, MCP tools for agents,
+      the TypeScript and Go SDKs.
+- [ ] Settings values (`plugins.settings.<key>`) edited on the plugin page.
+
 P1, to do (smaller follow-ups):
 
 - [ ] Ask for the new file's name (and the right-clicked folder) instead of

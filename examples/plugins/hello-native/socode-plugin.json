@@ -1,0 +1,24 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-native",
+  "name": "Hello Native",
+  "version": "0.1.0",
+  "description": "A native plugin in Python: a command, a counter in its storage, a status item and a notification.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "native",
+  "pluginApi": 1,
+  "main": "main.py",
+  "runtime": "python3",
+  "contributes": {
+    "commands": [{ "id": "say-hi", "title": "Hello: Say hi" }],
+    "statusItems": [
+      { "id": "count", "text": "Hello", "tooltip": "Times Hello said hi", "command": "say-hi" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" }
+  ]
+}
