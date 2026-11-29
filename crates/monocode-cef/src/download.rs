@@ -247,10 +247,14 @@ wrap_download_handler! {
     impl DownloadHandler {
         fn can_download(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             _url: Option<&CefString>,
             _request_method: Option<&CefString>,
         ) -> ::std::os::raw::c_int {
+            // A sealed page (a plugin editor) downloads nothing.
+            if browser.is_some_and(|b| crate::dialogs::sealed_origin(b.identifier()).is_some()) {
+                return 0;
+            }
             // The default the bindings return (0) would refuse every one.
             1
         }

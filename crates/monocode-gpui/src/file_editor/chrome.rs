@@ -8,7 +8,7 @@ use gpui::{AnyElement, App, Context, Role, div, prelude::*, px};
 use std::path::{Component, Path};
 
 const HEADER_HEIGHT: f32 = 30.;
-const CONTROL_HEIGHT: f32 = 20.;
+pub(super) const CONTROL_HEIGHT: f32 = 20.;
 const CONTROL_INSET: f32 = (HEADER_HEIGHT - 1. - CONTROL_HEIGHT) / 2.;
 
 impl FileEditor {

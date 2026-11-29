@@ -8165,7 +8165,14 @@ impl Render for Shell {
                     // In Browser mode a page (HTML, PDF, an image) opens as a
                     // tab there; any other file in Dev mode's editor, shown.
                     if this.browser_mode() && !loose {
-                        if let Some(url) = browse_copilot::browsable_file_url(&path) {
+                        // A file a plugin editor opens (a drawing in an
+                        // .excalidraw.svg) goes to that editor, not a page.
+                        let plugin_edits = cx
+                            .try_global::<crate::plugins::Plugins>()
+                            .is_some_and(|p| p.editor_for(&path).is_some());
+                        if !plugin_edits
+                            && let Some(url) = browse_copilot::browsable_file_url(&path)
+                        {
                             this.browse_new_tab(Some(url), None, true, window, cx);
                             return;
                         }

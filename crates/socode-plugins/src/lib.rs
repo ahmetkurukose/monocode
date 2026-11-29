@@ -16,6 +16,7 @@ pub mod identity;
 pub mod install;
 pub mod lockfile;
 pub mod manifest;
+pub mod orca;
 pub mod theme;
 pub mod tier;
 pub mod version;

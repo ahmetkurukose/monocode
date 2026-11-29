@@ -39,6 +39,65 @@ pub(crate) struct Binding {
     pub action: String,
 }
 
+/// The plugin editor chosen for a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EditorChoice {
+    pub key: String,
+    pub title: String,
+    /// The HTML page inside the plugin.
+    pub entry: String,
+}
+
+/// A new-file template an active plugin offers in the "+" menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NewFile {
+    pub key: String,
+    pub id: String,
+    pub title: String,
+    /// With the dot: `.excalidraw`.
+    pub extension: String,
+    pub template: PathBuf,
+}
+
+/// Largest template a new file is made from.
+const MAX_TEMPLATE_BYTES: u64 = 1024 * 1024;
+
+/// Copies `new_file`'s template into `folder` as `<id><extension>`, or
+/// `<id>-2<extension>`… when taken. Never overwrites.
+pub(crate) fn create_from_template(
+    new_file: &NewFile,
+    folder: &std::path::Path,
+) -> Result<PathBuf, String> {
+    let meta = std::fs::symlink_metadata(&new_file.template).map_err(|e| e.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_TEMPLATE_BYTES {
+        return Err("the template is missing or larger than 1 MiB".into());
+    }
+    let bytes = std::fs::read(&new_file.template).map_err(|e| e.to_string())?;
+    for n in 1..1000 {
+        let name = if n == 1 {
+            format!("{}{}", new_file.id, new_file.extension)
+        } else {
+            format!("{}-{n}{}", new_file.id, new_file.extension)
+        };
+        let path = folder.join(name);
+        // `create_new` refuses a name that exists, so two clicks never race.
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(&bytes).map_err(|e| e.to_string())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no free file name".into())
+}
+
 /// A palette entry an active plugin adds for a built-in action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Alias {
@@ -87,6 +146,67 @@ impl Plugins {
                 })
             })
             .collect()
+    }
+
+    /// New-file templates of active plugins.
+    pub(crate) fn new_files(&self) -> Vec<NewFile> {
+        self.list
+            .iter()
+            .filter(|p| p.active())
+            .filter_map(|p| Some((p, p.manifest()?)))
+            .flat_map(|(plugin, manifest)| {
+                manifest.contributes.new_files.iter().map(move |f| NewFile {
+                    key: plugin.key().to_owned(),
+                    id: f.id.clone(),
+                    title: f.title.clone(),
+                    extension: f.extension.clone(),
+                    template: plugin.discovered.root.join(&f.template),
+                })
+            })
+            .collect()
+    }
+
+    /// The plugin editor that opens `path` by default: the active
+    /// `customEditors` entry whose extension matches the longest, or whose
+    /// file name matches exactly. Editors of bytes come later (P1 follow-up).
+    pub(crate) fn editor_for(&self, path: &str) -> Option<EditorChoice> {
+        use monocode_core::plugins::socode_plugins::contributions::{ContentKind, EditorPriority};
+        let name = std::path::Path::new(path)
+            .file_name()?
+            .to_string_lossy()
+            .to_lowercase();
+        let mut best: Option<(usize, EditorChoice)> = None;
+        for (key, manifest) in self.active() {
+            for editor in &manifest.contributes.custom_editors {
+                if editor.priority != EditorPriority::Default
+                    || editor.content_kind != ContentKind::Text
+                {
+                    continue;
+                }
+                let score = if editor.filenames.iter().any(|f| f.to_lowercase() == name) {
+                    usize::MAX
+                } else {
+                    editor
+                        .extensions
+                        .iter()
+                        .filter(|ext| name.ends_with(&ext.to_lowercase()))
+                        .map(|ext| ext.len())
+                        .max()
+                        .unwrap_or(0)
+                };
+                if score > 0 && best.as_ref().is_none_or(|(s, _)| score > *s) {
+                    best = Some((
+                        score,
+                        EditorChoice {
+                            key: key.to_owned(),
+                            title: editor.title.clone(),
+                            entry: editor.entry.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        best.map(|(_, choice)| choice)
     }
 
     fn active(
@@ -163,6 +283,17 @@ fn apply(list: Vec<Plugin>, themes: Vec<LoadedTheme>, problems: Vec<String>, cx:
         .iter()
         .filter_map(|p| p.dev_folder().map(|f| f.to_owned()))
         .collect();
+    // The files of active plugins with editors are served to their pages.
+    crate::plugin_editors::publish(
+        list.iter()
+            .filter(|p| p.active())
+            .filter(|p| {
+                p.manifest()
+                    .is_some_and(|m| !m.contributes.custom_editors.is_empty())
+            })
+            .map(|p| (p.key().to_owned(), p.discovered.root.clone()))
+            .collect(),
+    );
     let this = cx.global_mut::<Plugins>();
     this.list = list;
     this.problems = problems;

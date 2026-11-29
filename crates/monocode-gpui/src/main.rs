@@ -80,6 +80,7 @@ mod pane_motion;
 mod particle_text;
 mod phase_tile;
 mod pickers;
+mod plugin_editors;
 mod plugins;
 mod popover;
 mod pr_dialog;

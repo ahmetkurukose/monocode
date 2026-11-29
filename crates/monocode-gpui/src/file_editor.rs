@@ -26,6 +26,7 @@ mod media;
 #[cfg(test)]
 #[path = "file_editor/tests.rs"]
 mod parity_tests;
+mod plugin_editor;
 mod run_actions;
 mod search;
 mod selection;
@@ -248,6 +249,10 @@ pub(crate) struct FileEditor {
     reported_caret: Option<usize>,
     /// This pane's part in the editor's extension points (`code_editor`).
     extensions: extensions::Extensions,
+    /// A plugin's editor for this kind of file, and whether it shows
+    /// (rather than the text, in Source).
+    plugin_editor: Option<plugin_editor::PluginEditor>,
+    plugin_view: bool,
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
 }
@@ -399,6 +404,8 @@ impl FileEditor {
             dirty: false,
             visible: false,
             preview: false,
+            plugin_editor: None,
+            plugin_view: false,
             markdown: None,
             markdown_source: "".into(),
             navigation: None,
@@ -524,8 +531,17 @@ impl FileEditor {
                             input.reload_file(text, !first && !force, cx);
                         });
                         this.document_loaded(cx);
+                        if first {
+                            this.attach_plugin_editor(cx);
+                        } else {
+                            this.sync_plugin_document(cx);
+                        }
                         this.dirty = false;
-                        if first && !this.show_diff && (this.is_markdown() || this.is_svg()) {
+                        if first
+                            && !this.show_diff
+                            && !this.has_plugin_editor()
+                            && (this.is_markdown() || this.is_svg())
+                        {
                             this.preview = cx
                                 .try_global::<crate::settings::Preferences>()
                                 .is_none_or(|prefs| prefs.file_view_mode != "source");
@@ -842,6 +858,20 @@ impl FileEditor {
         }));
     }
     pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
+        // A plugin editor hands over its pending edits first.
+        if !self.saving
+            && let Some(flushed) = self.flush_plugin_editor(cx)
+        {
+            cx.spawn(async move |this, cx| {
+                flushed.await;
+                let _ = this.update(cx, |this, cx| this.save_now(cx));
+            })
+            .detach();
+            return;
+        }
+        self.save_now(cx);
+    }
+    fn save_now(&mut self, cx: &mut Context<Self>) {
         if self.saving || self.input.read(cx).is_composing() || self.document.is_none() {
             return;
         }
@@ -1168,10 +1198,14 @@ impl gpui::Render for FileEditor {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .when(!self.preview, |d| d.child(self.word_wrap_control(cx)))
-                .when(self.is_markdown() || self.is_svg(), |d| {
-                    d.child(self.view_mode_control(cx))
+                .when(!self.preview && !self.shows_plugin_editor(), |d| {
+                    d.child(self.word_wrap_control(cx))
                 })
+                .when(
+                    (self.is_markdown() || self.is_svg()) && !self.has_plugin_editor(),
+                    |d| d.child(self.view_mode_control(cx)),
+                )
+                .children(self.plugin_mode_control(cx))
                 .when(self.opens_in_browser(), |d| {
                     d.child(self.open_in_browser_control(cx))
                 })
@@ -1190,7 +1224,7 @@ impl gpui::Render for FileEditor {
         {
             window.focus(&self.focus, cx);
         }
-        if ready && !self.preview && self.focus.is_focused(window) {
+        if ready && !self.preview && !self.shows_plugin_editor() && self.focus.is_focused(window) {
             window.focus(&self.input.focus_handle(cx), cx);
         }
         self.report_caret(window, cx);
@@ -1204,6 +1238,10 @@ impl gpui::Render for FileEditor {
             None if self.preview => self.svg_preview.clone().map(ImageSource::Render),
             None => None,
         };
+        self.sync_plugin_theme_if_changed();
+        let plugin_body = (ready && self.shows_plugin_editor())
+            .then(|| self.plugin_editor_body())
+            .flatten();
         let body: AnyElement = if let Some(media) = &self.media {
             media.clone().into_any_element()
         } else if let Some(image) = preview_image {
@@ -1226,6 +1264,8 @@ impl gpui::Render for FileEditor {
                         }),
                 )
                 .into_any_element()
+        } else if let Some(body) = plugin_body {
+            body
         } else if ready {
             if self.preview {
                 self.markdown

@@ -34,10 +34,24 @@ fn scheme_options() -> i32 {
         | SchemeOptions::FETCH_ENABLED.get_raw()) as i32
 }
 
+/// The scheme plugin editors are served from: `socode-plugin://<key>/…`.
+/// It answers through the same [`ExtensionRequests`] handler; the app tells
+/// the two apart by the URL. Unlike `mcext` it does not bypass page CSP:
+/// the app sends a strict one with every document.
+pub const PLUGIN_SCHEME: &str = "socode-plugin";
+
+fn plugin_scheme_options() -> i32 {
+    (SchemeOptions::STANDARD.get_raw()
+        | SchemeOptions::SECURE.get_raw()
+        | SchemeOptions::CORS_ENABLED.get_raw()
+        | SchemeOptions::FETCH_ENABLED.get_raw()) as i32
+}
+
 /// Every process: `OnRegisterCustomSchemes`.
 pub(crate) fn register_scheme(registrar: Option<&mut SchemeRegistrar>) {
     if let Some(registrar) = registrar {
         registrar.add_custom_scheme(Some(&SCHEME.into()), scheme_options());
+        registrar.add_custom_scheme(Some(&PLUGIN_SCHEME.into()), plugin_scheme_options());
     }
 }
 
@@ -111,6 +125,21 @@ pub trait ExtensionRequests: Send + Sync {
 }
 
 static HANDLER: OnceLock<Arc<dyn ExtensionRequests>> = OnceLock::new();
+/// The app's handler for [`PLUGIN_SCHEME`], set by the plugin service.
+static PLUGIN_HANDLER: OnceLock<Arc<dyn ExtensionRequests>> = OnceLock::new();
+
+/// Sets the handler for plugin pages, once, before any of them loads.
+pub fn set_plugin_handler(handler: Arc<dyn ExtensionRequests>) {
+    let _ = PLUGIN_HANDLER.set(handler);
+}
+
+fn handler_for(url: &str) -> Option<&'static Arc<dyn ExtensionRequests>> {
+    if url.starts_with(&format!("{PLUGIN_SCHEME}://")) {
+        PLUGIN_HANDLER.get()
+    } else {
+        HANDLER.get()
+    }
+}
 
 /// Sets the app's handler, once, before any page loads.
 pub fn set_handler(handler: Arc<dyn ExtensionRequests>) {
@@ -175,6 +204,8 @@ wrap_scheme_handler_factory! {
 pub(crate) fn on_context_initialized() {
     let mut factory = ExtFactory::new(None);
     cef::register_scheme_handler_factory(Some(&SCHEME.into()), None, Some(&mut factory));
+    let mut plugins = ExtFactory::new(None);
+    cef::register_scheme_handler_factory(Some(&PLUGIN_SCHEME.into()), None, Some(&mut plugins));
 }
 
 /// A profile's own request context (crate::profile) gets its handler; a
@@ -185,6 +216,8 @@ pub(crate) fn register_on(context: &RequestContext, profile: &crate::Profile) {
         crate::Profile::Isolated(id) => Some(id.clone()),
         crate::Profile::Ephemeral(_) => Some(String::new()),
     };
+    let mut plugins = ExtFactory::new(profile.clone());
+    context.register_scheme_handler_factory(Some(&PLUGIN_SCHEME.into()), None, Some(&mut plugins));
     let mut factory = ExtFactory::new(profile);
     context.register_scheme_handler_factory(Some(&SCHEME.into()), None, Some(&mut factory));
 }
@@ -388,7 +421,8 @@ wrap_resource_handler! {
         ) -> i32 {
             let Some(handle_request) = handle_request else { return 0 };
             let request = self.request.lock().unwrap().take();
-            let (Some(request), Some(handler)) = (request, HANDLER.get()) else {
+            let handler = request.as_ref().and_then(|r| handler_for(&r.url));
+            let (Some(request), Some(handler)) = (request, handler) else {
                 *handle_request = 1;
                 let mut s = self.stream.lock().unwrap();
                 s.head = Some(Head::new(404, "text/plain"));

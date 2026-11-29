@@ -501,6 +501,40 @@ P0, done:
 - [x] `mcpServers` from `native` plugins reach Claude (`--mcp-config`) and
       Codex (`-c mcp_servers.…`); their tools are not pre-allowed.
 
+P1, done:
+
+- [x] `socode-plugin://` scheme in every CEF process with its own handler
+      slot (`monocode_cef::extensions::set_plugin_handler`).
+- [x] Sealed pages (`BrowserView::seal_to`): every request outside the
+      plugin's origin, `data:` and `blob:` is cancelled; downloads refused.
+- [x] `crate::plugin_editors`: serves active plugins' files, puts the
+      document bridge first in each editor page with a strict CSP, one
+      session per open editor (token in the page address, long-poll events).
+- [x] `plugin_editors/bridge.js`: `window.socode` = `window.orca`
+      (`document.session`, `onDidChange`, `get`, `on('editor.flush')`,
+      `host.has`, `locale`), theme class and tokens, ⌘S to save.
+- [x] `FileEditor` shows the plugin's page for files it claims (longest
+      extension wins), with an Editor / Source switch; the file editor keeps
+      the buffer, dirty state, save (after a flush) and outside changes.
+- [x] `browser::EmbeddedPage`: a bare CEF page in a GPUI element, with
+      per-plugin isolated storage (`Profile::Isolated("plugin-<key>")`).
+- [x] `newFiles` in the "+" menu: creates `<id><ext>` (or `-2`, …) from the
+      template in the working copy's root and opens it.
+- [x] Orca compatibility (`socode_plugins::orca`): an `orca-plugin.json`
+      with data or editors only is read as a SOCode manifest; Orca's
+      Excalidraw plugin validates as a `web` plugin.
+
+P1, to do:
+
+- [ ] Editors of bytes (`contentKind: bytes`, `.excalidraw.png`): byte
+      buffer and save path.
+- [ ] Ask for the new file's name (and the right-clicked folder) instead of
+      the working copy's root.
+- [ ] `editor.document` with `ancestor` for three-way merges of outside
+      changes while the page has unsent edits (the bridge merges against its
+      own base today).
+- [ ] Verify Excalidraw end to end in the running app.
+
 P0, to do (smaller follow-ups):
 
 - [ ] Plugin skills listed in Settings → Skills; Codex sessions (no

@@ -1690,18 +1690,29 @@ impl Shell {
         } else {
             &NewTerminal
         };
-        (
-            "New tab".into(),
-            vec![
-                row("session", "New Session", "plus", &NewCodex).into(),
-                row("terminal", "New Terminal", "terminal", terminal).into(),
-                row("browser", "New Browser", "globe", &NewBrowser).into(),
-                MenuItem::Separator,
-                row("file", "Open File\u{2026}", "search", &GoToFile).into(),
-            ],
-            220.,
-            MenuStyle::Explorer,
-        )
+        let mut items: Vec<MenuItem> = vec![
+            row("session", "New Session", "plus", &NewCodex).into(),
+            row("terminal", "New Terminal", "terminal", terminal).into(),
+            row("browser", "New Browser", "globe", &NewBrowser).into(),
+        ];
+        // New files from active plugins ("New Excalidraw drawing").
+        let new_files = cx
+            .try_global::<crate::plugins::Plugins>()
+            .map(|p| p.new_files())
+            .unwrap_or_default();
+        for new_file in new_files {
+            items.push(
+                MenuAction::new(
+                    format!("newfile:{}/{}", new_file.key, new_file.id),
+                    new_file.title,
+                )
+                .icon("file-add")
+                .into(),
+            );
+        }
+        items.push(MenuItem::Separator);
+        items.push(row("file", "Open File\u{2026}", "search", &GoToFile).into());
+        ("New tab".into(), items, 220., MenuStyle::Explorer)
     }
 
     pub(super) fn run_group_add_menu(
@@ -1717,7 +1728,32 @@ impl Shell {
             "terminal" => self.new_title_terminal(window, cx),
             "browser" => self.new_browser_pane(None, window, cx),
             "file" => self.open_everywhere(Some(crate::everywhere::Tab::Files), None, window, cx),
-            _ => {}
+            _ => {
+                if let Some(id) = action.strip_prefix("newfile:") {
+                    self.new_plugin_file(id, window, cx);
+                }
+            }
+        }
+    }
+
+    /// Creates a file from a plugin's template in the working copy's root
+    /// (`drawing.excalidraw`, then `drawing-2.excalidraw`, …) and opens it.
+    fn new_plugin_file(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(new_file) = cx.try_global::<crate::plugins::Plugins>().and_then(|p| {
+            p.new_files()
+                .into_iter()
+                .find(|f| format!("{}/{}", f.key, f.id) == id)
+        }) else {
+            return;
+        };
+        let cwd = self.working_copy().to_owned();
+        let created = crate::plugins::create_from_template(&new_file, std::path::Path::new(&cwd));
+        match created {
+            Ok(path) => {
+                let path = path.to_string_lossy().into_owned();
+                self.open_file_at(cwd, path, None, window, cx);
+            }
+            Err(error) => log::warn!("plugins: {} could not create a file: {error}", new_file.key),
         }
     }
 

@@ -89,6 +89,9 @@ pub struct Manifest {
     pub contributes: Contributes,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<Capability>,
+    /// Read from an Orca plugin's `orca-plugin.json` (crate::orca).
+    #[serde(skip)]
+    pub orca: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,6 +178,9 @@ impl Manifest {
 
     /// Reads and parses `<root>/socode-plugin.json`.
     pub fn read(root: &Path) -> Result<Self> {
+        if crate::orca::is_orca_plugin(root) {
+            return crate::orca::read(root);
+        }
         let path = root.join(MANIFEST_FILE);
         let meta = std::fs::symlink_metadata(&path).map_err(|e| Error::io(path.display(), e))?;
         if !meta.is_file() {

@@ -4324,6 +4324,84 @@ pub(crate) fn take_swept() -> Vec<Bounds<Pixels>> {
     SWEPT.with(|s| std::mem::take(&mut *s.borrow_mut()))
 }
 
+/// Where an embedded page's events go, on the main thread.
+pub(crate) type PageEvents = Rc<dyn Fn(monocode_cef::BrowserEvent, &mut App)>;
+
+/// A bare Chromium page drawn in a GPUI element, for plugin editors
+/// (docs/native/plugins/ui.md §10): no address bar and no agent tools. It
+/// shows and hides with the frames that paint it, like a browser tab, and
+/// closes when dropped.
+pub(crate) struct EmbeddedPage {
+    host: Rc<Host<monocode_cef::BrowserView>>,
+}
+
+impl EmbeddedPage {
+    pub(crate) fn new(profile: monocode_cef::Profile) -> Self {
+        let host = Host::with_shared(Rc::default());
+        *host.options.borrow_mut() = monocode_cef::CreateOptions {
+            profile,
+            clipboard: true,
+        };
+        Self { host }
+    }
+
+    /// The element that places the page. The first paint makes it: blank,
+    /// then `ready` (to seal it, say) before `url` loads; its events go to
+    /// `events` on the main thread.
+    pub(crate) fn element(
+        &self,
+        url: String,
+        ready: Rc<dyn Fn(&monocode_cef::BrowserView)>,
+        events: PageEvents,
+    ) -> gpui::AnyElement {
+        let host = self.host.clone();
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                let options = host.options.borrow().clone();
+                let (ready, events, url) = (ready.clone(), events.clone(), url.clone());
+                host.paint(bounds, window, cx, move |parent, frame, cx| {
+                    match monocode_cef::BrowserView::create_with(
+                        parent,
+                        frame,
+                        "about:blank",
+                        &options,
+                    ) {
+                        Ok((view, receiver)) => {
+                            ready(&view);
+                            view.load_url(&url);
+                            cx.spawn(async move |cx| {
+                                while let Ok(event) = receiver.recv().await {
+                                    cx.update(|cx| events(event, cx));
+                                }
+                            })
+                            .detach();
+                            Some(view)
+                        }
+                        Err(error) => {
+                            log::warn!("plugins: an editor page did not open: {error}");
+                            None
+                        }
+                    }
+                })
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    /// Gives the keyboard back to GPUI if the page has it.
+    pub(crate) fn release_keyboard(&self) {
+        self.host.release_keyboard();
+    }
+}
+
+impl Drop for EmbeddedPage {
+    fn drop(&mut self) {
+        self.host.close();
+    }
+}
+
 /// Painted after everything else in a window: hides the views that were not
 /// painted in this frame, moves away the ones an overlay covers, and starts
 /// the next frame. Overlays are what called [`cover`], and every deferred

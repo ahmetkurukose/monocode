@@ -276,6 +276,22 @@ wrap_request_handler! {
             )
         }
 
+        // A sealed page (a plugin editor) may load only its own origin and
+        // in-memory data; everything else is cancelled before it leaves.
+        fn resource_request_handler(
+            &self,
+            browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            _request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            let origin = sealed_origin(browser?.identifier())?;
+            Some(SealedRequests::new(origin))
+        }
+
         fn on_render_process_terminated(
             &self,
             _browser: Option<&mut Browser>,
@@ -347,6 +363,60 @@ wrap_jsdialog_handler! {
     }
 }
 
+wrap_resource_request_handler! {
+    struct SealedRequests {
+        origin: String,
+    }
+
+    impl ResourceRequestHandler {
+        fn on_before_resource_load(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _callback: Option<&mut cef::Callback>,
+        ) -> ReturnValue {
+            let Some(request) = request else {
+                return ReturnValue::CANCEL;
+            };
+            let url = CefString::from(&request.url()).to_string();
+            if sealed_allows(&self.origin, &url) {
+                ReturnValue::CONTINUE
+            } else {
+                ReturnValue::CANCEL
+            }
+        }
+    }
+}
+
+/// Pages that may load only their own origin, by browser id.
+static SEALED: std::sync::LazyLock<Mutex<std::collections::HashMap<i32, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn set_sealed(browser: i32, origin: Option<String>) {
+    if let Ok(mut sealed) = SEALED.lock() {
+        match origin {
+            Some(origin) => sealed.insert(browser, origin),
+            None => sealed.remove(&browser),
+        };
+    }
+}
+
+pub(crate) fn sealed_origin(browser: i32) -> Option<String> {
+    SEALED.lock().ok()?.get(&browser).cloned()
+}
+
+/// Whether a sealed page to `origin` (`scheme://host/`) may load `url`:
+/// that origin, `data:` and `blob:` (its own in-memory resources), and
+/// `about:blank`.
+pub(crate) fn sealed_allows(origin: &str, url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with(&origin.to_ascii_lowercase())
+        || lower.starts_with("data:")
+        || lower.starts_with("blob:")
+        || lower == "about:blank"
+}
+
 /// The site each peeking page keeps to, by browser id.
 static PEEK_HOSTS: std::sync::LazyLock<Mutex<std::collections::HashMap<i32, String>>> =
     std::sync::LazyLock::new(Default::default);
@@ -384,6 +454,33 @@ pub(crate) fn peeks(home: &str, url: &str) -> bool {
     let home = home.trim().to_ascii_lowercase();
     let home = home.strip_prefix("www.").unwrap_or(&home);
     host(url).is_some_and(|host| !host.is_empty() && host != home)
+}
+
+#[cfg(test)]
+mod sealed_tests {
+    #[test]
+    fn sealed_pages_reach_only_their_origin() {
+        let origin = "socode-plugin://local.excalidraw/";
+        assert!(super::sealed_allows(
+            origin,
+            "socode-plugin://local.excalidraw/editor/index.html"
+        ));
+        assert!(super::sealed_allows(origin, "data:image/png;base64,AAA"));
+        assert!(super::sealed_allows(
+            origin,
+            "blob:socode-plugin://local.excalidraw/1-2"
+        ));
+        assert!(!super::sealed_allows(origin, "https://excalidraw.com/"));
+        assert!(!super::sealed_allows(
+            origin,
+            "socode-plugin://local.other/x.js"
+        ));
+        assert!(!super::sealed_allows(
+            origin,
+            "socode-plugin://local.excalidraw.evil/x"
+        ));
+        assert!(!super::sealed_allows(origin, "mcext://abc/x"));
+    }
 }
 
 #[cfg(test)]

@@ -938,6 +938,13 @@ impl BrowserView {
     /// Chromium's id of the page's browser, unique for the app's run.
     /// Clicks to sites other than `host` (a pinned tab's own) stop and are
     /// reported as [`BrowserEvent::PeekRequested`]; `None` lets them load.
+    /// Seals the page to `origin` (`scheme://host/`): every other request
+    /// and every download is cancelled. For plugin editors; set it before
+    /// loading the page.
+    pub fn seal_to(&self, origin: Option<String>) {
+        crate::dialogs::set_sealed(self.browser_id(), origin);
+    }
+
     pub fn set_peek_host(&self, host: Option<String>) {
         crate::dialogs::set_peek_host(self.browser_id(), host);
     }
@@ -977,6 +984,7 @@ impl Drop for BrowserView {
             return;
         }
         self.close();
+        crate::dialogs::set_sealed(self.browser.identifier(), None);
         // SAFETY: dropped once, here; the field is not used again.
         unsafe { ManuallyDrop::drop(&mut self.browser) };
     }
