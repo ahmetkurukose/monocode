@@ -524,16 +524,27 @@ P1, done:
       with data or editors only is read as a SOCode manifest; Orca's
       Excalidraw plugin validates as a `web` plugin.
 
-P1, to do:
+- [x] Chromium starts when a plugin editor opens; the page says
+      "Opening …" until it runs.
+- [x] Plugin pages hide and step aside for overlays like browser tabs (the
+      window paints its sweep whenever any Chromium view lives), and a pane
+      showing one is not drawn from GPUI's view cache (no blinking).
+- [x] Editors of bytes (`contentKind: bytes`, `.excalidraw.png`): the file
+      editor holds the bytes and saves them atomically
+      (`document::save_bytes`); the bridge carries base64 and gives pages
+      ArrayBuffers.
+- [x] Open files follow plugin changes (editor added when plugins load
+      after a restore, removed when a plugin is turned off).
+- [x] Verified by the user in the running app: Excalidraw draws, saves,
+      hides on tab switch, and the close prompt shows over it.
 
-- [ ] Editors of bytes (`contentKind: bytes`, `.excalidraw.png`): byte
-      buffer and save path.
+P1, to do (smaller follow-ups):
+
 - [ ] Ask for the new file's name (and the right-clicked folder) instead of
       the working copy's root.
 - [ ] `editor.document` with `ancestor` for three-way merges of outside
       changes while the page has unsent edits (the bridge merges against its
       own base today).
-- [ ] Verify Excalidraw end to end in the running app.
 
 P0, to do (smaller follow-ups):
 
