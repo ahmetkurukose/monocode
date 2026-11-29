@@ -320,7 +320,8 @@ fn watch_dev_folders(folders: Vec<PathBuf>, cx: &mut App) {
     let this = cx.global_mut::<Plugins>();
     this.watched = folders.clone();
     this.watch = None;
-    if folders.is_empty() {
+    // FSEvents' own thread would wake GPUI's deterministic test scheduler.
+    if folders.is_empty() || cfg!(test) {
         return;
     }
     let Some((watch, changes)) = crate::fs_watch::watch(&folders) else {

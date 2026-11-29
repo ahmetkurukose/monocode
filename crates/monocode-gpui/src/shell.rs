@@ -3047,7 +3047,16 @@ impl Shell {
                 div()
                     .id("review-content")
                     .size_full()
-                    .child(review.cached(StyleRefinement::default().size_full())),
+                    // A plugin editor's page is a native view: replaying a
+                    // cached frame would skip placing it, and the sweep would
+                    // hide it until the next real paint (a blink).
+                    .child(if review.read(cx).shows_native_page(cx) {
+                        review.clone().into_any_element()
+                    } else {
+                        review
+                            .cached(StyleRefinement::default().size_full())
+                            .into_any_element()
+                    }),
             )
             .into_any_element()
     }

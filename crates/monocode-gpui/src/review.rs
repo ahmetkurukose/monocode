@@ -773,6 +773,13 @@ impl ReviewPane {
             .filter_map(|s| s.editor.as_ref())
             .any(|e| e.read(cx).dirty || e.read(cx).saving)
     }
+    /// Whether a file here shows a plugin's page: a Chromium view that
+    /// must be placed on every paint, so the pane is not drawn from cache.
+    pub(crate) fn shows_native_page(&self, cx: &gpui::App) -> bool {
+        (self.sources.iter())
+            .filter_map(|s| s.editor.as_ref())
+            .any(|e| e.read(cx).shows_plugin_editor())
+    }
     /// The editors with edits not yet on disk.
     pub(crate) fn unsaved_editors(&self, cx: &gpui::App) -> Vec<Entity<FileEditor>> {
         (self.sources.iter())

@@ -101,7 +101,7 @@ impl FileEditor {
         self.plugin_editor.is_some()
     }
 
-    pub(super) fn shows_plugin_editor(&self) -> bool {
+    pub(crate) fn shows_plugin_editor(&self) -> bool {
         self.plugin_editor.is_some() && self.plugin_view
     }
 
