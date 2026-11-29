@@ -51,6 +51,8 @@ pub mod contributions;
 pub mod orchestration;
 pub mod plugins;
 pub mod plugins_cli;
+pub mod plugin_host;
+pub mod plugin_worker;
 pub mod skills;
 
 pub mod search;

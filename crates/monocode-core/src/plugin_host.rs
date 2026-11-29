@@ -1,0 +1,352 @@
+//! The host side of worker calls (docs/native/plugins/host-api.md): every
+//! call passes the gate (method, tier, capability) of the plugin's approved
+//! manifest, then runs here (storage, settings) or in the app (what shows
+//! on screen). Implements [`crate::plugin_worker::Host`].
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde_json::{json, Map, Value};
+use socode_plugins::capabilities::Capability;
+use socode_plugins::host_api::{self, param_str};
+use socode_plugins::protocol::{ErrorCode, WireError};
+use socode_plugins::Tier;
+
+use crate::plugin_worker::Host;
+
+/// Storage limits per plugin.
+pub const MAX_VALUE_BYTES: usize = 256 * 1024;
+pub const MAX_STORAGE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_KEYS: usize = 4096;
+
+/// What the app does for workers: what shows on screen and what lives in
+/// the UI.
+pub trait App: Send + Sync {
+    fn notify(&self, key: &str, title: &str, body: &str);
+    fn clipboard(&self, key: &str, text: &str);
+    /// `workspace.readContext`: the active project and file.
+    fn context(&self) -> Value;
+    /// `statusItem.update` for a declared item.
+    fn status_item(&self, key: &str, id: &str, update: Value);
+    /// Any other event a worker sent.
+    fn event(&self, key: &str, event: &str, payload: Value);
+    fn exited(&self, key: &str);
+}
+
+/// What a running plugin was granted, from its approved manifest.
+#[derive(Debug, Clone)]
+pub struct Granted {
+    pub tier: Tier,
+    pub capabilities: Vec<Capability>,
+    pub status_items: Vec<String>,
+    /// Current values of its declared settings.
+    pub settings: Value,
+}
+
+pub struct HostApi {
+    data_root: PathBuf,
+    plugins: RwLock<HashMap<String, Granted>>,
+    /// One lock per plugin's storage file.
+    storage: Mutex<()>,
+    app: Arc<dyn App>,
+}
+
+impl HostApi {
+    pub fn new(data_root: PathBuf, app: Arc<dyn App>) -> Self {
+        Self {
+            data_root,
+            plugins: RwLock::new(HashMap::new()),
+            storage: Mutex::new(()),
+            app,
+        }
+    }
+
+    /// Records what `key` may do; calls from a key not here are refused.
+    pub fn grant(&self, key: &str, granted: Granted) {
+        if let Ok(mut plugins) = self.plugins.write() {
+            plugins.insert(key.to_owned(), granted);
+        }
+    }
+
+    pub fn revoke(&self, key: &str) {
+        if let Ok(mut plugins) = self.plugins.write() {
+            plugins.remove(key);
+        }
+    }
+
+    fn storage_path(&self, key: &str) -> PathBuf {
+        crate::plugins::plugin_data_dir(&self.data_root, key).join("storage.json")
+    }
+
+    fn read_storage(&self, key: &str) -> Map<String, Value> {
+        std::fs::read(self.storage_path(key))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_storage(&self, key: &str, values: &Map<String, Value>) -> Result<(), WireError> {
+        let path = self.storage_path(key);
+        let bytes = serde_json::to_vec(values).map_err(|e| failed(e.to_string()))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| failed(e.to_string()))?;
+        }
+        socode_plugins::lockfile::write_atomic(&path, &bytes).map_err(|e| failed(e.message))
+    }
+
+    fn storage(&self, key: &str, method: &str, params: &Value) -> Result<Value, WireError> {
+        let _lock = self
+            .storage
+            .lock()
+            .map_err(|_| failed("storage is unavailable"))?;
+        let mut values = self.read_storage(key);
+        match method {
+            "storage.get" => {
+                let name = param_str(params, "key")?;
+                Ok(json!({ "value": values.get(name).cloned().unwrap_or(Value::Null) }))
+            }
+            "storage.keys" => Ok(json!({ "keys": values.keys().collect::<Vec<_>>() })),
+            "storage.delete" => {
+                let name = param_str(params, "key")?;
+                if values.remove(name).is_some() {
+                    self.write_storage(key, &values)?;
+                }
+                Ok(json!({}))
+            }
+            "storage.set" => {
+                let name = param_str(params, "key")?;
+                let value = params.get("value").cloned().unwrap_or(Value::Null);
+                let size = serde_json::to_vec(&value).map_or(0, |v| v.len());
+                if name.is_empty() || name.len() > 256 {
+                    return Err(invalid("\"key\" must be 1–256 characters"));
+                }
+                if size > MAX_VALUE_BYTES {
+                    return Err(WireError::new(
+                        ErrorCode::TooLarge,
+                        "A stored value is at most 256 KiB.",
+                    ));
+                }
+                if !values.contains_key(name) && values.len() >= MAX_KEYS {
+                    return Err(WireError::new(
+                        ErrorCode::TooLarge,
+                        "A plugin stores at most 4096 keys.",
+                    ));
+                }
+                values.insert(name.to_owned(), value);
+                let total = serde_json::to_vec(&values).map_or(0, |v| v.len());
+                if total > MAX_STORAGE_BYTES {
+                    return Err(WireError::new(
+                        ErrorCode::TooLarge,
+                        "A plugin stores at most 10 MiB.",
+                    ));
+                }
+                self.write_storage(key, &values)?;
+                Ok(json!({}))
+            }
+            _ => Err(WireError::new(ErrorCode::UnknownMethod, method.to_owned())),
+        }
+    }
+}
+
+fn invalid(message: &str) -> WireError {
+    WireError::new(ErrorCode::InvalidParams, message)
+}
+
+fn failed(message: impl Into<String>) -> WireError {
+    WireError::new(ErrorCode::ActionFailed, message)
+}
+
+impl Host for HostApi {
+    fn call(&self, key: &str, method: &str, params: Value) -> Result<Value, WireError> {
+        // The plugin must still be running with its approval: a revoked one
+        // is refused even mid-call.
+        let granted = self
+            .plugins
+            .read()
+            .ok()
+            .and_then(|p| p.get(key).cloned())
+            .ok_or_else(|| {
+                WireError::new(ErrorCode::ConsentRequired, "The plugin is not turned on.")
+            })?;
+        host_api::gate(method, granted.tier, &granted.capabilities)?;
+        if !params.is_object() {
+            return Err(invalid("params must be an object"));
+        }
+        match method {
+            m if m.starts_with("storage.") => self.storage(key, m, &params),
+            "settings.get" => match params.get("key").and_then(Value::as_str) {
+                Some(name) => Ok(
+                    json!({ "value": granted.settings.get(name).cloned().unwrap_or(Value::Null) }),
+                ),
+                None => Ok(json!({ "values": granted.settings })),
+            },
+            "notifications.show" => {
+                let title = param_str(&params, "title")?;
+                let body = params
+                    .get("body")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if title.chars().count() > 120 || body.chars().count() > 1000 {
+                    return Err(WireError::new(
+                        ErrorCode::TooLarge,
+                        "Title 120, body 1000 characters at most.",
+                    ));
+                }
+                self.app.notify(key, title, body);
+                Ok(json!({}))
+            }
+            "clipboard.write" => {
+                let text = param_str(&params, "text")?;
+                if text.len() > 1024 * 1024 {
+                    return Err(WireError::new(
+                        ErrorCode::TooLarge,
+                        "At most 1 MiB of text.",
+                    ));
+                }
+                self.app.clipboard(key, text);
+                Ok(json!({}))
+            }
+            "workspace.readContext" => Ok(self.app.context()),
+            "statusItem.update" => {
+                let id = param_str(&params, "id")?;
+                if !granted.status_items.iter().any(|item| item == id) {
+                    return Err(WireError::new(
+                        ErrorCode::NotFound,
+                        format!("\"{id}\" is not one of this plugin's status items"),
+                    ));
+                }
+                self.app.status_item(key, id, params.clone());
+                Ok(json!({}))
+            }
+            _ => Err(WireError::new(
+                ErrorCode::UnknownMethod,
+                format!("SOCode does not serve \"{method}\" yet"),
+            )),
+        }
+    }
+
+    fn event(&self, key: &str, event: &str, payload: Value) {
+        self.app.event(key, event, payload);
+    }
+
+    fn exited(&self, key: &str) {
+        self.app.exited(key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use socode_plugins::capabilities::Kind;
+
+    #[derive(Default)]
+    struct TestApp {
+        shown: Mutex<Vec<String>>,
+    }
+    impl App for TestApp {
+        fn notify(&self, _key: &str, title: &str, _body: &str) {
+            self.shown.lock().unwrap().push(title.to_owned());
+        }
+        fn clipboard(&self, _key: &str, _text: &str) {}
+        fn context(&self) -> Value {
+            json!({ "project": "/p" })
+        }
+        fn status_item(&self, _key: &str, _id: &str, _update: Value) {}
+        fn event(&self, _key: &str, _event: &str, _payload: Value) {}
+        fn exited(&self, _key: &str) {}
+    }
+
+    fn host(capabilities: &[Kind]) -> (tempfile::TempDir, HostApi, Arc<TestApp>) {
+        let dir = tempfile::tempdir().unwrap();
+        let app = Arc::new(TestApp::default());
+        let host = HostApi::new(dir.path().to_owned(), app.clone());
+        host.grant(
+            "local.p",
+            Granted {
+                tier: Tier::Native,
+                capabilities: capabilities.iter().map(|k| Capability::new(*k)).collect(),
+                status_items: vec!["count".into()],
+                settings: json!({ "namespace": "socradar" }),
+            },
+        );
+        (dir, host, app)
+    }
+
+    #[test]
+    fn storage_persists_per_plugin_within_limits() {
+        let (_dir, host, _) = host(&[Kind::Storage]);
+        host.call(
+            "local.p",
+            "storage.set",
+            json!({"key": "n", "value": [1, 2]}),
+        )
+        .unwrap();
+        assert_eq!(
+            host.call("local.p", "storage.get", json!({"key": "n"}))
+                .unwrap()["value"],
+            json!([1, 2])
+        );
+        assert_eq!(
+            host.call("local.p", "storage.keys", json!({})).unwrap()["keys"],
+            json!(["n"])
+        );
+        let big = "x".repeat(MAX_VALUE_BYTES + 1);
+        assert_eq!(
+            host.call("local.p", "storage.set", json!({"key": "b", "value": big}))
+                .unwrap_err()
+                .code,
+            ErrorCode::TooLarge
+        );
+        host.call("local.p", "storage.delete", json!({"key": "n"}))
+            .unwrap();
+        assert_eq!(
+            host.call("local.p", "storage.get", json!({"key": "n"}))
+                .unwrap()["value"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn calls_pass_the_gate_of_the_approved_manifest() {
+        let (_dir, host, app) = host(&[Kind::NotificationsShow]);
+        assert_eq!(
+            host.call("local.p", "storage.get", json!({"key": "n"}))
+                .unwrap_err()
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+        host.call(
+            "local.p",
+            "notifications.show",
+            json!({"title": "Deployed"}),
+        )
+        .unwrap();
+        assert_eq!(app.shown.lock().unwrap().as_slice(), ["Deployed"]);
+        assert_eq!(
+            host.call("local.p", "notifications.show", json!({}))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidParams
+        );
+        assert_eq!(
+            host.call("local.p", "statusItem.update", json!({"id": "other"}))
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+        assert_eq!(
+            host.call("local.p", "settings.get", json!({"key": "namespace"}))
+                .unwrap_err()
+                .code,
+            ErrorCode::CapabilityDenied
+        );
+        host.revoke("local.p");
+        assert_eq!(
+            host.call("local.p", "notifications.show", json!({"title": "x"}))
+                .unwrap_err()
+                .code,
+            ErrorCode::ConsentRequired
+        );
+    }
+}
