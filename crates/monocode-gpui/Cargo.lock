@@ -4285,6 +4285,7 @@ dependencies = [
  "sha2 0.10.9",
  "shlex",
  "similar",
+ "socode-plugins",
  "tempfile",
  "tokio",
  "tokio-postgres",
@@ -4340,6 +4341,7 @@ dependencies = [
  "signal-hook",
  "similar",
  "socode-browser",
+ "socode-plugins",
  "streaming-iterator",
  "syntect",
  "tempfile",
@@ -6680,6 +6682,16 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "url",
+]
+
+[[package]]
+name = "socode-plugins"
+version = "0.16.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

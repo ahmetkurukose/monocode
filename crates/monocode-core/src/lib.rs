@@ -49,6 +49,8 @@ pub mod visual_bridge;
 pub mod composer;
 pub mod contributions;
 pub mod orchestration;
+pub mod plugins;
+pub mod plugins_cli;
 pub mod skills;
 
 pub mod search;

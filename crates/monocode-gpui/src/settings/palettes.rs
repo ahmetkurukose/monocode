@@ -1,5 +1,5 @@
 //! Preset colors from workspaceThemes.ts, including surface tints and accents.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Palette {
     pub surface: u32,
     pub panel: u32,
@@ -208,6 +208,93 @@ pub(crate) const PALETTES: &[(&str, &str, Palette, Palette)] = &[
     ),
 ];
 pub(crate) fn palette(id: &str, light: bool) -> Palette {
+    if let Some(palette) = plugin_theme(id, |theme| theme.palette(light)) {
+        return palette;
+    }
     let row = PALETTES.iter().find(|r| r.0 == id).unwrap_or(&PALETTES[0]);
     if light { row.3 } else { row.2 }
+}
+
+/// A theme a plugin contributes, stored under `plugin:<key>/<theme id>`.
+/// A variant the theme lacks falls back to the default palette's.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PluginTheme {
+    pub id: String,
+    pub label: String,
+    pub dark: Option<PluginVariant>,
+    pub light: Option<PluginVariant>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PluginVariant {
+    pub palette: Palette,
+    pub syntax: Option<[u32; 11]>,
+    pub ansi: Option<[u32; 16]>,
+}
+
+impl PluginTheme {
+    fn variant(&self, light: bool) -> Option<&PluginVariant> {
+        if light {
+            self.light.as_ref()
+        } else {
+            self.dark.as_ref()
+        }
+    }
+    fn palette(&self, light: bool) -> Palette {
+        self.variant(light).map_or_else(
+            || {
+                let row = &PALETTES[0];
+                if light { row.3 } else { row.2 }
+            },
+            |v| v.palette,
+        )
+    }
+}
+
+/// Plugin themes, replaced as a whole when plugins change. Read from paint
+/// code without an `App`, so it is a process-wide lock, not a GPUI global.
+static PLUGIN_THEMES: std::sync::RwLock<Vec<PluginTheme>> = std::sync::RwLock::new(Vec::new());
+
+pub(crate) fn set_plugin_themes(themes: Vec<PluginTheme>) {
+    if let Ok(mut current) = PLUGIN_THEMES.write() {
+        *current = themes;
+    }
+}
+
+fn plugin_theme<T>(id: &str, read: impl FnOnce(&PluginTheme) -> T) -> Option<T> {
+    if !id.starts_with("plugin:") {
+        return None;
+    }
+    let themes = PLUGIN_THEMES.read().ok()?;
+    themes.iter().find(|t| t.id == id).map(read)
+}
+
+/// The syntax colors of a plugin theme's variant, when it has them.
+pub(crate) fn plugin_syntax(id: &str, light: bool) -> Option<[u32; 11]> {
+    plugin_theme(id, |t| t.variant(light).and_then(|v| v.syntax)).flatten()
+}
+
+/// The terminal ANSI colors of a plugin theme's variant, when it has them.
+pub(crate) fn plugin_ansi(id: &str, light: bool) -> Option<[u32; 16]> {
+    plugin_theme(id, |t| t.variant(light).and_then(|v| v.ansi)).flatten()
+}
+
+/// Every theme the pickers offer: built-in presets, then plugin themes.
+/// `(id, label, dark, light)`.
+pub(crate) fn theme_options() -> Vec<(String, String, Palette, Palette)> {
+    let mut options: Vec<_> = PALETTES
+        .iter()
+        .map(|&(id, label, dark, light)| (id.to_owned(), label.to_owned(), dark, light))
+        .collect();
+    if let Ok(themes) = PLUGIN_THEMES.read() {
+        options.extend(themes.iter().map(|t| {
+            (
+                t.id.clone(),
+                t.label.clone(),
+                t.palette(false),
+                t.palette(true),
+            )
+        }));
+    }
+    options
 }

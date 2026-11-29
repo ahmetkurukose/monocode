@@ -9,10 +9,10 @@ mod management;
 mod model;
 mod notification_preferences;
 mod pages;
-mod palettes;
+pub(crate) mod palettes;
 mod preferences;
 mod skill_document;
-pub(crate) use palettes::{PALETTES, palette};
+pub(crate) use palettes::{palette, theme_options};
 pub(crate) mod widgets;
 
 pub(crate) use keymap::apply as apply_keybindings;
@@ -283,6 +283,8 @@ pub(crate) struct SettingsView {
     /// The link routing rule being made (Settings → Browser).
     link_draft: pages::LinkDraft,
     extensions: pages::ExtensionsState,
+    /// The plugin whose removal waits for a second click.
+    plugin_confirm_remove: Option<String>,
     /// What "Copy endpoint" last said: copied, or why not.
     browser_endpoint: Option<Result<(), String>>,
     /// "Import from another browser" (K61).
@@ -440,6 +442,7 @@ impl SettingsView {
             passwords: pages::PasswordsState::default(),
             link_draft: pages::LinkDraft::default(),
             extensions: pages::ExtensionsState::default(),
+            plugin_confirm_remove: None,
             browser_endpoint: None,
             browser_import: pages::ImportPanel::default(),
             _subscriptions: subscriptions,

@@ -107,12 +107,12 @@ impl SettingsView {
                 |this, v, cx| this.update(cx, |p| p.theme = v.into()),
             )],
         )];
-        let options = crate::settings::palettes::PALETTES
-            .iter()
-            .map(|&(id, label, dark, pale)| {
+        let options = crate::settings::theme_options()
+            .into_iter()
+            .map(|(id, label, dark, pale)| {
                 let palette = if light { pale } else { dark };
                 (
-                    id.to_owned(),
+                    id,
                     SharedString::from(label),
                     Some(swatch(
                         palette.surface,

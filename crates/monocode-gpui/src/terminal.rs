@@ -1558,9 +1558,14 @@ const ANSI: [u32; 16] = [
 const OSC_FOREGROUND: u32 = TEXT;
 const OSC_BACKGROUND: u32 = 0x171717;
 
+/// The theme's 16 colors when it brings them, else the built-in ones.
+fn ansi() -> [u32; 16] {
+    crate::theme::terminal_ansi().unwrap_or(ANSI)
+}
+
 fn indexed_rgb(index: u8) -> u32 {
     match index {
-        0..=15 => ANSI[index as usize],
+        0..=15 => ansi()[index as usize],
         16..=231 => {
             let i = index - 16;
             let level = |v: u8| if v == 0 { 0 } else { 55 + v as u32 * 40 };
@@ -1620,15 +1625,15 @@ fn color(value: AnsiColor, colors: &Colors, foreground: bool) -> Hsla {
                     }
                 }
                 NamedColor::Cursor => accent_color(),
-                NamedColor::DimBlack => dim(ANSI[0]),
-                NamedColor::DimRed => dim(ANSI[1]),
-                NamedColor::DimGreen => dim(ANSI[2]),
-                NamedColor::DimYellow => dim(ANSI[3]),
-                NamedColor::DimBlue => dim(ANSI[4]),
-                NamedColor::DimMagenta => dim(ANSI[5]),
-                NamedColor::DimCyan => dim(ANSI[6]),
-                NamedColor::DimWhite => dim(ANSI[7]),
-                other => rgb(ANSI[(other as usize).min(15)]).into(),
+                NamedColor::DimBlack => dim(ansi()[0]),
+                NamedColor::DimRed => dim(ansi()[1]),
+                NamedColor::DimGreen => dim(ansi()[2]),
+                NamedColor::DimYellow => dim(ansi()[3]),
+                NamedColor::DimBlue => dim(ansi()[4]),
+                NamedColor::DimMagenta => dim(ansi()[5]),
+                NamedColor::DimCyan => dim(ansi()[6]),
+                NamedColor::DimWhite => dim(ansi()[7]),
+                other => rgb(ansi()[(other as usize).min(15)]).into(),
             }
         }
     }
