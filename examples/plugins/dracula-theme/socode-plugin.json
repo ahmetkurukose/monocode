@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 1,
+  "id": "dracula-theme",
+  "name": "Dracula for SOCode",
+  "version": "1.0.0",
+  "description": "Dracula's dark palette, and its light Alucard sibling, for the app, the editor and terminals.",
+  "license": "MIT",
+  "categories": ["themes"],
+  "keywords": ["dracula", "alucard", "dark", "theme"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "data",
+  "contributes": {
+    "themes": [{ "id": "dracula", "title": "Dracula", "path": "themes/dracula.json" }]
+  }
+}

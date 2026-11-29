@@ -3,7 +3,7 @@
 use crate::{
     popover::AnchorSlot,
     project_settings::{Event, button},
-    settings::{ACCENTS, PALETTES, swatch},
+    settings::{ACCENTS, swatch, theme_options},
     theme::*,
 };
 use gpui::{
@@ -161,54 +161,52 @@ impl ThemeDialog {
                     .flex()
                     .flex_wrap()
                     .gap(px(6.))
-                    .children(
-                        PALETTES
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, &(id, label, dark, pale))| {
-                                let palette = if light { pale } else { dark };
-                                let selected = theme.workspace_theme == id;
-                                div()
-                                    .id(("project-theme-palette", ix))
-                                    .debug_selector(move || format!("project-theme-palette-{id}"))
-                                    .role(Role::RadioButton)
-                                    .aria_label(label)
-                                    .aria_selected(selected)
-                                    .h(px(28.))
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(content(if selected { 0.35 } else { 0.1 }))
-                                    .when(selected, |d| d.bg(content(0.08)))
-                                    .text_size(px(12.))
-                                    .text_color(content(if selected { 1. } else { 0.7 }))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
-                                    .child(swatch(
-                                        palette.surface,
-                                        palette.panel,
-                                        palette.solid,
-                                        palette.accent,
-                                    ))
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        // As Appearance's preset picker: the preset's
-                                        // dark surface sets the window tint too.
-                                        let surface: gpui::Hsla =
-                                            rgb(crate::settings::palette(id, false).surface).into();
-                                        this.change(cx, |theme| {
-                                            theme.workspace_theme = id.into();
-                                            theme.hue = (surface.h * 360.).round() as u32;
-                                            theme.saturation = (surface.s * 100.).round() as u32;
-                                            theme.dark_lightness =
-                                                ((surface.l * 100.).round() as u32).min(30);
-                                        });
-                                    }))
-                            }),
-                    ),
+                    .children(theme_options().into_iter().enumerate().map(
+                        |(ix, (id, label, dark, pale))| {
+                            let palette = if light { pale } else { dark };
+                            let selected = theme.workspace_theme == id;
+                            let selector = format!("project-theme-palette-{id}");
+                            div()
+                                .id(("project-theme-palette", ix))
+                                .debug_selector(move || selector.clone())
+                                .role(Role::RadioButton)
+                                .aria_label(label.clone())
+                                .aria_selected(selected)
+                                .h(px(28.))
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .rounded_md()
+                                .border_1()
+                                .border_color(content(if selected { 0.35 } else { 0.1 }))
+                                .when(selected, |d| d.bg(content(0.08)))
+                                .text_size(px(12.))
+                                .text_color(content(if selected { 1. } else { 0.7 }))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(content(0.06)).text_color(content(1.)))
+                                .child(swatch(
+                                    palette.surface,
+                                    palette.panel,
+                                    palette.solid,
+                                    palette.accent,
+                                ))
+                                .child(label)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    // As Appearance's preset picker: the preset's
+                                    // dark surface sets the window tint too.
+                                    let surface: gpui::Hsla =
+                                        rgb(crate::settings::palette(&id, false).surface).into();
+                                    this.change(cx, |theme| {
+                                        theme.workspace_theme = id.clone();
+                                        theme.hue = (surface.h * 360.).round() as u32;
+                                        theme.saturation = (surface.s * 100.).round() as u32;
+                                        theme.dark_lightness =
+                                            ((surface.l * 100.).round() as u32).min(30);
+                                    });
+                                }))
+                        },
+                    )),
             )
             .into_any_element()
     }

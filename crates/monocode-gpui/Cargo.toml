@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 monocode-core = { path = "../monocode-core" }
 socode-browser = { path = "../socode-browser" }
+socode-plugins = { path = "../socode-plugins" }
 # Link routing rules match parsed addresses (socode_browser::routing).
 url = "2"
 log = "0.4"
@@ -103,7 +104,7 @@ parking_lot = "0.12"
 # The app's crates resolve as one workspace.
 [workspace]
 resolver = "2"
-members = [".", "../monocode-core", "../monocode-cef", "../socode-browser", "../socode-ai"]
+members = [".", "../monocode-core", "../monocode-cef", "../socode-browser", "../socode-ai", "../socode-plugins"]
 
 [workspace.package]
 version = "0.16.0"

@@ -49,8 +49,15 @@ struct Tokens {
     pane: Hsla,
     inset_pane: Hsla,
     syntax: [u32; 11],
+    /// A plugin theme's terminal colors; `None` keeps the built-in ones.
+    ansi: Option<[u32; 16]>,
     diff: [u32; 4],
     diff_strong: bool,
+}
+
+/// The 16 terminal colors of the painted theme, if it brings its own.
+pub(crate) fn terminal_ansi() -> Option<[u32; 16]> {
+    TOKENS.with(|t| t.borrow().as_ref().and_then(|t| t.ansi))
 }
 thread_local! {
     /// What views paint with: the target, or a step of the tween toward it.
@@ -131,6 +138,7 @@ pub(crate) fn configure_project(
         diff: diff_palette(&p.diff_palette, light),
         diff_strong: p.diff_palette == "high-contrast",
         syntax: syntax_palette(workspace_theme, light),
+        ansi: crate::settings::palettes::plugin_ansi(workspace_theme, light),
     };
     let now = std::time::Instant::now();
     if TARGET.with(|t| t.replace(Some(tokens))) != Some(tokens) {
@@ -614,6 +622,9 @@ const SYNTAX_KEYS: [&str; 11] = [
     "invalid", "heading",
 ];
 fn syntax_palette(theme: &str, light: bool) -> [u32; 11] {
+    if let Some(syntax) = crate::settings::palettes::plugin_syntax(theme, light) {
+        return syntax;
+    }
     static PALETTES: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
     let palettes = PALETTES.get_or_init(|| {
         serde_json::from_str(include_str!("../assets/editor-palettes.json"))

@@ -19,6 +19,7 @@ pub(crate) enum Section {
     Mcp,
     Skills,
     Monos,
+    Plugins,
     Inbox,
     Archive,
     Worktrees,
@@ -34,6 +35,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Terminal,
             Section::Keybindings,
             Section::Browser,
+            Section::Plugins,
         ],
     ),
     (
@@ -53,7 +55,7 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 14] = [
+    pub(crate) const ALL: [Section; 15] = [
         Section::General,
         Section::Integrations,
         Section::Appearance,
@@ -65,6 +67,7 @@ impl Section {
         Section::Mcp,
         Section::Skills,
         Section::Monos,
+        Section::Plugins,
         Section::Inbox,
         Section::Archive,
         Section::Worktrees,
@@ -82,6 +85,7 @@ impl Section {
             Section::Mcp => "mcp",
             Section::Skills => "skills",
             Section::Monos => "monos",
+            Section::Plugins => "plugins",
             Section::Inbox => "inbox",
             Section::Archive => "archive",
             Section::Worktrees => "worktrees",
@@ -100,6 +104,7 @@ impl Section {
             Section::Mcp => "MCP",
             Section::Skills => "Skills",
             Section::Monos => "Monos",
+            Section::Plugins => "Plugins",
             Section::Inbox => "Inbox",
             Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
@@ -136,6 +141,9 @@ impl Section {
                 "Discover and manage file skills from project, personal, and harness folders."
             }
             Section::Monos => "The resident agent beside your tabs, and which projects have one.",
+            Section::Plugins => {
+                "Themes and other additions from plugins: what each may do, turning them on and off, and installing them."
+            }
             Section::Inbox => "Notification preferences for each project's Inbox.",
             Section::Archive => "Projects and conversations you have archived.",
             Section::Worktrees => "Manage additional worktrees for each project.",
@@ -166,6 +174,9 @@ impl Section {
             }
             Section::Skills => "skill instructions prompt",
             Section::Monos => "mono resident agent mascot claim project title bar",
+            Section::Plugins => {
+                "plugin extension addon theme install development folder dracula excalidraw approve enable disable"
+            }
             Section::Inbox => "notifications mute resume sounds banners reminders",
             Section::Archive => "archived restore delete hidden",
             Section::Worktrees => "git branch worktree working copy project create delete",
@@ -185,6 +196,7 @@ impl Section {
             Section::Mcp => "globe",
             Section::Skills => "sparkles",
             Section::Monos => "ghost",
+            Section::Plugins => "package",
             Section::Inbox => "inbox-hi",
             Section::Archive => "archive",
             Section::Worktrees => "folder-tree",

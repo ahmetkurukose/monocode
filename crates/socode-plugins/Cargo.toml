@@ -1,0 +1,21 @@
+[package]
+workspace = "../monocode-gpui"
+name = "socode-plugins"
+version.workspace = true
+edition = "2024"
+license.workspace = true
+publish = false
+
+[lib]
+name = "socode_plugins"
+
+# UI-free: manifest, validation, contribution table, hashing, consent,
+# lockfile, installs and theme files. Kept free of GPUI and monocode-core so
+# it builds and tests on its own in seconds.
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+tempfile = "3"

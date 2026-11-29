@@ -80,6 +80,7 @@ mod pane_motion;
 mod particle_text;
 mod phase_tile;
 mod pickers;
+mod plugins;
 mod popover;
 mod pr_dialog;
 mod pr_metadata;
@@ -315,6 +316,25 @@ fn main() {
         }
         return;
     }
+    if cli_args.first().is_some_and(|a| a == "plugin") {
+        let rest = &cli_args[1..];
+        let database = match rest.iter().position(|a| a == "--data-dir") {
+            Some(i) => rest
+                .get(i + 1)
+                .map(|dir| PathBuf::from(dir).join("monocode.db"))
+                .unwrap_or_default(),
+            None if bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)) => {
+                monocode_core::store::monocode_database()
+            }
+            None => data_dir().join("monocode.db"),
+        };
+        let value = monocode_core::plugins_cli::run(rest, &database);
+        println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+        if value.get("ok") != Some(&serde_json::Value::Bool(true)) {
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut args = std::env::args().skip(1);
     let mut fixture = false;
     let mut chat_fixture = false;
@@ -545,6 +565,7 @@ fn main() {
         fonts::init(cx);
         terminal::bind(cx);
         code_shell::register(cx);
+        plugins::init(db.clone(), cx);
         let modifier = if cfg!(target_os = "macos") {
             "cmd"
         } else {

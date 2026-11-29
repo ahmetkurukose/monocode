@@ -589,6 +589,7 @@ mod tests {
             "settings-nav-mcp",
             "settings-nav-skills",
             "settings-nav-monos",
+            "settings-nav-plugins",
             "settings-nav-inbox",
             "settings-nav-archive",
             "settings-nav-worktrees",
