@@ -1240,7 +1240,7 @@ impl gpui::Render for FileEditor {
         };
         self.sync_plugin_theme_if_changed();
         let plugin_body = (ready && self.shows_plugin_editor())
-            .then(|| self.plugin_editor_body())
+            .then(|| self.plugin_editor_body(cx))
             .flatten();
         let body: AnyElement = if let Some(media) = &self.media {
             media.clone().into_any_element()

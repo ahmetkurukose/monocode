@@ -48,6 +48,14 @@ pub(crate) struct EditorChoice {
     pub entry: String,
 }
 
+/// Where Chromium keeps its profiles in this data mode, as browser pages
+/// use it: plugin editor pages start the same engine.
+pub(crate) fn browser_profiles(cx: &App) -> Option<PathBuf> {
+    let store = cx.try_global::<Plugins>()?.store.clone();
+    let store = locked(&store).ok()?;
+    Some(store.data_dir()?.join("Browser"))
+}
+
 /// A new-file template an active plugin offers in the "+" menu.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NewFile {

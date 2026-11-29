@@ -30,6 +30,8 @@ pub(super) struct PluginEditor {
     flushes: HashMap<u64, async_channel::Sender<()>>,
     next_flush: u64,
     _calls: Task<()>,
+    engine: gpui::Entity<crate::browser::Engine>,
+    _engine_watch: gpui::Subscription,
 }
 
 impl Drop for PluginEditor {
@@ -69,7 +71,16 @@ impl FileEditor {
         // Plugin pages keep their own storage, apart from the browser's
         // and from each other's.
         let profile = monocode_cef::Profile::Isolated(format!("plugin-{}", choice.key));
+        // The page needs Chromium, which starts the first time anything
+        // asks for it; the editor draws again once it runs.
+        let engine = crate::browser::Engine::global(cx);
+        if let Some(profiles) = crate::plugins::browser_profiles(cx) {
+            engine.update(cx, |engine, cx| engine.ensure(profiles, cx));
+        }
+        let engine_watch = cx.observe(&engine, |_, _, cx| cx.notify());
         self.plugin_editor = Some(PluginEditor {
+            engine,
+            _engine_watch: engine_watch,
             url: plugin_editors::page_url(&choice.key, &choice.entry, &token),
             key: choice.key,
             title: choice.title,
@@ -249,8 +260,28 @@ impl FileEditor {
     }
 
     /// The page, in place of the text.
-    pub(super) fn plugin_editor_body(&self) -> Option<AnyElement> {
+    pub(super) fn plugin_editor_body(&self, cx: &gpui::App) -> Option<AnyElement> {
         let editor = self.plugin_editor.as_ref()?;
+        // Until Chromium runs, say so rather than show an empty pane.
+        if !crate::browser::engine_started() {
+            let message = match &editor.engine.read(cx).state {
+                crate::browser::EngineState::Failed(error) => {
+                    format!("The editor could not start: {error}")
+                }
+                _ => format!("Opening {}…", editor.title),
+            };
+            return Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(content(0.5))
+                    .child(message)
+                    .into_any_element(),
+            );
+        }
         let origin = plugin_editors::origin(&editor.key);
         Some(
             div()
