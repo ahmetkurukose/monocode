@@ -23,8 +23,85 @@ pub(crate) struct Plugins {
     /// The last action's error, shown on the Plugins page.
     pub error: Option<String>,
     pub loading: bool,
+    /// The development folders being watched, and the watch itself. Saving
+    /// a file in one reloads plugins; dropping the watch ends its task.
+    watched: Vec<PathBuf>,
+    watch: Option<crate::fs_watch::Watch>,
 }
 impl Global for Plugins {}
+
+/// A shortcut an active plugin adds to a built-in action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub plugin: String,
+    pub key: String,
+    /// The action's keymap name (`App: Command Palette`).
+    pub action: String,
+}
+
+/// A palette entry an active plugin adds for a built-in action.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Alias {
+    pub plugin: String,
+    pub plugin_name: String,
+    pub id: String,
+    pub title: String,
+    pub action: String,
+}
+
+impl Plugins {
+    /// Shortcuts of active plugins, in plugin order (first installed first).
+    pub(crate) fn bindings(&self) -> Vec<Binding> {
+        self.active()
+            .flat_map(|(key, manifest)| {
+                manifest
+                    .contributes
+                    .keybindings
+                    .iter()
+                    .filter_map(move |b| {
+                        // Bindings to the plugin's own commands need its worker
+                        // (P2); view-scoped ones need its views (P3).
+                        let action = b.action.clone()?;
+                        b.when.is_none().then(|| Binding {
+                            plugin: key.to_owned(),
+                            key: b.key.clone(),
+                            action,
+                        })
+                    })
+            })
+            .collect()
+    }
+
+    /// Command palette aliases of active plugins.
+    pub(crate) fn aliases(&self) -> Vec<Alias> {
+        self.active()
+            .flat_map(|(key, manifest)| {
+                manifest.contributes.commands.iter().filter_map(move |c| {
+                    Some(Alias {
+                        plugin: key.to_owned(),
+                        plugin_name: manifest.name.clone(),
+                        id: c.id.clone(),
+                        title: c.title.clone(),
+                        action: c.action.clone()?,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    fn active(
+        &self,
+    ) -> impl Iterator<Item = (&str, &monocode_core::plugins::socode_plugins::Manifest)> {
+        self.list
+            .iter()
+            .filter(|p| p.active())
+            .filter_map(|p| Some((p.key(), p.manifest()?)))
+    }
+}
+
+/// Saves arrive in bursts (an editor writes, renames, touches); one reload
+/// after the burst settles.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Starts the plugin service: the first load trusts the lockfile so startup
 /// costs only reading JSON; a second pass rehashes installed trees in the
@@ -36,6 +113,8 @@ pub(crate) fn init(store: Database, cx: &mut App) {
         problems: Vec::new(),
         error: None,
         loading: true,
+        watched: Vec::new(),
+        watch: None,
     });
     reload_with(Verify::Lockfile, cx);
     reload_with(Verify::Rehash, cx);
@@ -53,7 +132,11 @@ fn reload_with(verify: Verify, cx: &mut App) {
     let task = cx.background_executor().spawn(async move {
         let stored = plugins::stored(&*locked(&store)?).ok_or("the app has no data folder")?;
         let list = plugins::load_stored(&stored, verify);
-        let (themes, problems) = plugins::themes(&list);
+        let (themes, mut problems) = plugins::themes(&list);
+        // Skills and MCP servers reach agents started from now on.
+        if let Err(error) = plugins::publish_agent_contributions(&stored.data_dir, &list) {
+            problems.push(format!("agent skills and MCP servers: {error}"));
+        }
         Ok::<_, String>((list, themes, problems))
     });
     cx.spawn(async move |cx| {
@@ -76,11 +159,44 @@ fn apply(list: Vec<Plugin>, themes: Vec<LoadedTheme>, problems: Vec<String>, cx:
     }
     let themes: Vec<PluginTheme> = themes.into_iter().map(plugin_theme).collect();
     set_plugin_themes(themes);
+    let folders: Vec<PathBuf> = list
+        .iter()
+        .filter_map(|p| p.dev_folder().map(|f| f.to_owned()))
+        .collect();
     let this = cx.global_mut::<Plugins>();
     this.list = list;
     this.problems = problems;
     this.loading = false;
+    if this.watched != folders {
+        watch_dev_folders(folders, cx);
+    }
+    crate::settings::reapply_keybindings(cx);
     cx.refresh_windows();
+}
+
+/// Watches development folders so a save reloads plugins, as `dev watch`
+/// promises authors. Replacing the watch drops the old one, which ends its
+/// task.
+fn watch_dev_folders(folders: Vec<PathBuf>, cx: &mut App) {
+    let this = cx.global_mut::<Plugins>();
+    this.watched = folders.clone();
+    this.watch = None;
+    if folders.is_empty() {
+        return;
+    }
+    let Some((watch, changes)) = crate::fs_watch::watch(&folders) else {
+        log::warn!("plugins: cannot watch development folders; use Reload");
+        return;
+    };
+    this.watch = Some(watch);
+    cx.spawn(async move |cx| {
+        while changes.recv().await.is_ok() {
+            cx.background_executor().timer(SETTLE).await;
+            while changes.try_recv().is_ok() {}
+            cx.update(reload);
+        }
+    })
+    .detach();
 }
 
 fn plugin_theme(theme: LoadedTheme) -> PluginTheme {

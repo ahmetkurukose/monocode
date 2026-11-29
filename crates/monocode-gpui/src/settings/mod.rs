@@ -16,6 +16,7 @@ pub(crate) use palettes::{palette, theme_options};
 pub(crate) mod widgets;
 
 pub(crate) use keymap::apply as apply_keybindings;
+pub(crate) use keymap::{builtin_action, reapply as reapply_keybindings};
 pub(crate) use model::Section;
 pub(crate) use pages::{ACCENTS, command_shortcut, shortcut_label, swatch};
 pub(crate) use preferences::{ModelChoice, Preferences, UI_SCALE_PERCENTS};

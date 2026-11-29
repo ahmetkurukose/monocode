@@ -6,28 +6,67 @@ use std::collections::{HashMap, HashSet};
 struct Defaults {
     bindings: Vec<KeyBinding>,
     applied: HashMap<String, Option<String>>,
+    /// The plugin shortcuts the current keymap was built with.
+    applied_plugins: Vec<crate::plugins::Binding>,
 }
 impl Global for Defaults {}
-pub(crate) fn apply(prefs: &Preferences, cx: &mut App) {
+
+fn capture_defaults(cx: &mut App) {
     if !cx.has_global::<Defaults>() {
         let bindings = cx.key_bindings().borrow().bindings().cloned().collect();
         cx.set_global(Defaults {
             bindings,
             applied: HashMap::new(),
+            applied_plugins: Vec::new(),
         });
     }
-    if cx.global::<Defaults>().applied == prefs.keybindings {
+}
+
+pub(crate) fn apply(prefs: &Preferences, cx: &mut App) {
+    apply_overrides(&prefs.keybindings, cx);
+}
+
+/// Rebuilds with the overrides last applied, after plugins changed.
+pub(crate) fn reapply(cx: &mut App) {
+    // Before the shell's first `apply`, the defaults are not captured yet
+    // and the shell's own apply will pick plugin bindings up.
+    if let Some(defaults) = cx.try_global::<Defaults>() {
+        let overrides = defaults.applied.clone();
+        apply_overrides(&overrides, cx);
+    }
+}
+
+/// The built-in action behind a keymap name (`App: Command Palette`), for
+/// plugin aliases and shortcuts.
+pub(crate) fn builtin_action(name: &str, cx: &mut App) -> Option<Box<dyn gpui::Action>> {
+    capture_defaults(cx);
+    cx.global::<Defaults>()
+        .bindings
+        .iter()
+        .find(|b| command(b) == Some(name))
+        .map(|b| b.action().boxed_clone())
+}
+
+fn apply_overrides(overrides: &HashMap<String, Option<String>>, cx: &mut App) {
+    capture_defaults(cx);
+    let plugin_bindings = cx
+        .try_global::<crate::plugins::Plugins>()
+        .map(|p| p.bindings())
+        .unwrap_or_default();
+    let defaults = cx.global::<Defaults>();
+    if defaults.applied == *overrides && defaults.applied_plugins == plugin_bindings {
         return;
     }
-    let baseline = cx.global::<Defaults>().bindings.clone();
+    let baseline = defaults.bindings.clone();
+    let prefs_keybindings = overrides;
     let mut bindings = Vec::new();
     let mut rebound = HashSet::new();
-    for binding in baseline {
+    for binding in baseline.iter().cloned() {
         let Some(command) = command(&binding) else {
             bindings.push(binding);
             continue;
         };
-        let Some(override_) = prefs.keybindings.get(command) else {
+        let Some(override_) = prefs_keybindings.get(command) else {
             bindings.push(binding);
             continue;
         };
@@ -45,9 +84,62 @@ pub(crate) fn apply(prefs: &Preferences, cx: &mut App) {
             bindings.push(custom);
         }
     }
+    // Plugin shortcuts come last and only on keys nothing else uses, so
+    // they never take a key from the app or from the user's overrides.
+    let mut taken: HashSet<String> = bindings.iter().map(keys_of).collect();
+    for plugin_binding in &plugin_bindings {
+        let Some(builtin) = baseline
+            .iter()
+            .find(|b| command(b) == Some(plugin_binding.action.as_str()))
+        else {
+            log::warn!(
+                "plugins: {} binds {} to unknown action \"{}\"",
+                plugin_binding.plugin,
+                plugin_binding.key,
+                plugin_binding.action
+            );
+            continue;
+        };
+        let Ok(binding) = KeyBinding::load(
+            &plugin_binding.key,
+            builtin.action().boxed_clone(),
+            builtin.predicate(),
+            false,
+            builtin.action_input(),
+            &gpui::DummyKeyboardMapper,
+        ) else {
+            log::warn!(
+                "plugins: {} has an unreadable shortcut \"{}\"",
+                plugin_binding.plugin,
+                plugin_binding.key
+            );
+            continue;
+        };
+        if !taken.insert(keys_of(&binding)) {
+            log::warn!(
+                "plugins: {} shortcut {} is already in use; skipped",
+                plugin_binding.plugin,
+                plugin_binding.key
+            );
+            continue;
+        }
+        bindings.push(binding);
+    }
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
-    cx.global_mut::<Defaults>().applied = prefs.keybindings.clone();
+    let defaults = cx.global_mut::<Defaults>();
+    defaults.applied = overrides.clone();
+    defaults.applied_plugins = plugin_bindings;
+}
+
+/// The keystrokes of a binding as one comparable string.
+fn keys_of(binding: &KeyBinding) -> String {
+    binding
+        .keystrokes()
+        .iter()
+        .map(|k| k.unparse())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 fn command(binding: &KeyBinding) -> Option<&'static str> {
     let keys = binding.keystrokes().first()?.unparse();

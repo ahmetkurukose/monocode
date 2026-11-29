@@ -180,6 +180,39 @@ impl SettingsView {
         }
 
         let mut buttons = div().flex().flex_shrink_0().items_center().gap_2();
+        // Installing a theme only offers it; one click here applies it.
+        if plugin.active()
+            && let Some(m) = &manifest
+        {
+            for (theme_ix, theme) in m.contributes.themes.iter().enumerate() {
+                let id = format!("plugin:{key}/{}", theme.id);
+                let label = if self.prefs.workspace_theme == id {
+                    format!("{} in use", theme.title)
+                } else {
+                    format!("Use {}", theme.title)
+                };
+                let in_use = self.prefs.workspace_theme == id;
+                buttons = buttons.child(
+                    secondary_button(
+                        ElementId::NamedInteger(
+                            "plugin-use-theme".into(),
+                            (ix * 64 + theme_ix) as u64,
+                        ),
+                        label.clone(),
+                        false,
+                        in_use,
+                    )
+                    .debug_selector(move || format!("settings-plugin-use-theme-{ix}-{theme_ix}"))
+                    .child(label)
+                    .when(!in_use, |b| {
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            let id = id.clone();
+                            this.update(cx, |p| p.apply_workspace_theme(id));
+                        }))
+                    }),
+                );
+            }
+        }
         if plugin.error().is_none() {
             if plugin.state == State::Approved {
                 let off_key = key.clone();

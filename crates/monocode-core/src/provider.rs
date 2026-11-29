@@ -1521,6 +1521,7 @@ fn run_operation(
                 &request.settings.environment,
             );
             if let Some(mono) = &request.settings.mono {
+            crate::plugins::configure_codex(&mut command);
                 if let Some(home) =
                     crate::mono::codex_home(&mono.root, &request.settings.account.id)?
                 {
@@ -1629,6 +1630,17 @@ fn run_operation(
                 .filter(|text| !settings.text_only && !text.trim().is_empty())
             {
                 system.push(extra.to_owned());
+            // MCP servers and skills of active plugins. Their tools are not
+            // allowed up front: Claude asks the user before each call.
+            if !settings.text_only {
+                let plugins = crate::plugins::agent_contributions();
+                for (name, server) in crate::plugins::claude_mcp_servers() {
+                    servers.insert(name, server);
+                }
+                if let Some(dir) = plugins.claude_plugin_dir {
+                    command.arg("--plugin-dir").arg(dir);
+                }
+            }
             }
             if !system.is_empty() {
                 command.args(["--append-system-prompt", &system.join("\n\n")]);

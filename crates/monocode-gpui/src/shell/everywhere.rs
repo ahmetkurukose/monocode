@@ -340,6 +340,26 @@ impl Shell {
                 }),
             });
         }
+        // Commands plugins add for built-in actions, under the plugin's name.
+        let aliases = cx
+            .try_global::<crate::plugins::Plugins>()
+            .map(|p| p.aliases())
+            .unwrap_or_default();
+        for alias in aliases {
+            let Some(action) = crate::settings::builtin_action(&alias.action, cx) else {
+                continue;
+            };
+            let shortcut = keys(&*action);
+            items.push(ActionItem {
+                id: format!("plugin:{}/{}", alias.plugin, alias.id).into(),
+                group: alias.plugin_name.into(),
+                title: alias.title.into(),
+                keys: shortcut,
+                note: None,
+                glyph: "package",
+                run: Rc::new(move |window, cx| window.dispatch_action(action.boxed_clone(), cx)),
+            });
+        }
         // What the code features offer right now (run configurations…).
         let scope = crate::code_shell::context::scope(self.working_copy(), cx);
         for command in crate::code_shell::commands::commands(&scope, cx) {

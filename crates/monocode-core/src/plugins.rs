@@ -287,6 +287,201 @@ pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+// ---- What active plugins give agents ---------------------------------------
+
+/// An MCP server an active `native` plugin contributes, with
+/// `${pluginRoot}` already replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentMcpServer {
+    /// `plugin_<id>_<publisher>` (or `…_<name>` when a plugin has several).
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+}
+
+/// Skills and MCP servers from active plugins, read when an agent starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AgentContributions {
+    pub mcp_servers: Vec<AgentMcpServer>,
+    /// A folder of generated Claude Code plugins holding plugin skills, for
+    /// `claude --plugin-dir`. `None` when no active plugin has skills.
+    pub claude_plugin_dir: Option<PathBuf>,
+}
+
+static AGENT_CONTRIBUTIONS: std::sync::RwLock<Option<AgentContributions>> =
+    std::sync::RwLock::new(None);
+
+/// What agents started from now on receive.
+pub fn agent_contributions() -> AgentContributions {
+    AGENT_CONTRIBUTIONS
+        .read()
+        .ok()
+        .and_then(|c| c.clone())
+        .unwrap_or_default()
+}
+
+/// Collects active plugins' skills and MCP servers, writes the Claude
+/// plugin folder under `<data>/Plugin Data/.agents/claude`, and publishes
+/// the result for provider launches. Runs off the main thread.
+pub fn publish_agent_contributions(data_dir: &Path, plugins: &[Plugin]) -> Result<(), String> {
+    let contributions = build_agent_contributions(data_dir, plugins)?;
+    if let Ok(mut current) = AGENT_CONTRIBUTIONS.write() {
+        *current = Some(contributions);
+    }
+    Ok(())
+}
+
+pub fn build_agent_contributions(
+    data_dir: &Path,
+    plugins: &[Plugin],
+) -> Result<AgentContributions, String> {
+    let mut mcp_servers = Vec::new();
+    let claude_root = data_dir.join("Plugin Data").join(".agents").join("claude");
+    // Rebuilt from scratch so turned-off plugins disappear.
+    if claude_root.exists() {
+        std::fs::remove_dir_all(&claude_root).map_err(|e| e.to_string())?;
+    }
+    let mut any_skills = false;
+    for plugin in plugins.iter().filter(|p| p.active()) {
+        let Some(manifest) = plugin.manifest() else {
+            continue;
+        };
+        let root = plugin.discovered.root.to_string_lossy().into_owned();
+        let data = plugin_data_dir(data_dir, plugin.key())
+            .to_string_lossy()
+            .into_owned();
+        let target = socode_plugins::manifest::current_target();
+        let substitute = |text: &str| {
+            text.replace("${pluginRoot}", &root)
+                .replace("${pluginData}", &data)
+                .replace("${target}", target)
+        };
+        let publisher = plugin.key().split('.').next().unwrap_or("local");
+        let several = manifest.contributes.mcp_servers.len() > 1;
+        for server in &manifest.contributes.mcp_servers {
+            let mut name = format!("plugin_{}_{}", manifest.id, publisher).replace('-', "_");
+            if several {
+                name = format!("{name}_{}", server.name.replace('-', "_"));
+            }
+            mcp_servers.push(AgentMcpServer {
+                name,
+                command: substitute(&server.command),
+                args: server.args.iter().map(|a| substitute(a)).collect(),
+                env: server
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), substitute(v)))
+                    .collect(),
+            });
+        }
+        if manifest.contributes.skills.is_empty() {
+            continue;
+        }
+        // One generated Claude Code plugin per SOCode plugin; its skills
+        // folder links to the plugin's own skill folders.
+        let generated = claude_root.join(format!("socode-{}", plugin.key().replace('.', "-")));
+        let skills_dir = generated.join("skills");
+        std::fs::create_dir_all(generated.join(".claude-plugin")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&skills_dir).map_err(|e| e.to_string())?;
+        let description = manifest
+            .description
+            .clone()
+            .unwrap_or_else(|| format!("Skills from the SOCode plugin {}", manifest.name));
+        let plugin_json = serde_json::json!({
+            "name": format!("socode-{}", manifest.id),
+            "version": manifest.version,
+            "description": description,
+        });
+        std::fs::write(
+            generated.join(".claude-plugin").join("plugin.json"),
+            serde_json::to_string_pretty(&plugin_json).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        for skill in &manifest.contributes.skills {
+            let source = plugin.discovered.root.join(&skill.path);
+            let name = Path::new(&skill.path)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "skill".into());
+            link_dir(&source, &skills_dir.join(name))?;
+            any_skills = true;
+        }
+    }
+    Ok(AgentContributions {
+        mcp_servers,
+        claude_plugin_dir: any_skills.then_some(claude_root),
+    })
+}
+
+#[cfg(unix)]
+fn link_dir(source: &Path, link: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(source, link).map_err(|e| e.to_string())
+}
+
+#[cfg(not(unix))]
+fn link_dir(source: &Path, link: &Path) -> Result<(), String> {
+    // No symlink rights by default on Windows: copy the skill instead.
+    std::fs::create_dir_all(link).map_err(|e| e.to_string())?;
+    for entry in std::fs::read_dir(source).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.path().is_file() {
+            std::fs::copy(entry.path(), link.join(entry.file_name())).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// `-c mcp_servers.<name>.…` arguments for Codex.
+pub fn configure_codex(command: &mut std::process::Command) {
+    for server in agent_contributions().mcp_servers {
+        let toml_string = |text: &str| serde_json::Value::from(text).to_string();
+        command.args([
+            "-c",
+            &format!(
+                "mcp_servers.{}.command={}",
+                server.name,
+                toml_string(&server.command)
+            ),
+        ]);
+        command.args([
+            "-c",
+            &format!(
+                "mcp_servers.{}.args={}",
+                server.name,
+                serde_json::json!(server.args)
+            ),
+        ]);
+        if !server.env.is_empty() {
+            // A TOML inline table: { KEY = "value", … }.
+            let table = server
+                .env
+                .iter()
+                .map(|(k, v)| format!("{k} = {}", toml_string(v)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            command.args([
+                "-c",
+                &format!("mcp_servers.{}.env={{ {table} }}", server.name),
+            ]);
+        }
+    }
+}
+
+/// `mcpServers` entries for Claude's `--mcp-config`.
+pub fn claude_mcp_servers() -> Vec<(String, serde_json::Value)> {
+    agent_contributions()
+        .mcp_servers
+        .into_iter()
+        .map(|s| {
+            (
+                s.name,
+                serde_json::json!({ "command": s.command, "args": s.args, "env": s.env }),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +520,77 @@ mod tests {
 
     fn themes_of(plugins: &[Plugin]) -> Vec<LoadedTheme> {
         themes(plugins).0
+    }
+
+    #[test]
+    fn agents_get_skills_and_mcp_servers_of_active_plugins_only() {
+        let (dir, store) = store();
+        let plugin = tempfile::tempdir().unwrap();
+        std::fs::write(
+            plugin.path().join("socode-plugin.json"),
+            r#"{"manifestVersion":1,"id":"ops","name":"Ops","version":"1.0.0",
+                "engines":{"socode":">=0.16.0"},"execution":"native",
+                "contributes":{
+                  "skills":[{"path":"skills/deploy"}],
+                  "mcpServers":[{"name":"k8s","command":"${pluginRoot}/bin/k8s-mcp",
+                                 "args":["--stdio"],"env":{"KUBE_CONTEXT":"prod"}}]
+                }}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(plugin.path().join("skills/deploy")).unwrap();
+        std::fs::write(
+            plugin.path().join("skills/deploy/SKILL.md"),
+            "---\nname: deploy\ndescription: Deploy\n---\n",
+        )
+        .unwrap();
+        add_dev_folder(&store, plugin.path()).unwrap();
+
+        // Not approved yet: agents get nothing.
+        let plugins = load(&store, Verify::Lockfile);
+        let none = build_agent_contributions(dir.path(), &plugins).unwrap();
+        assert_eq!(none, AgentContributions::default());
+
+        approve(&store, plugins[0].key(), plugins[0].fingerprint().unwrap()).unwrap();
+        let plugins = load(&store, Verify::Lockfile);
+        let built = build_agent_contributions(dir.path(), &plugins).unwrap();
+        let root = plugin.path().canonicalize().unwrap();
+        assert_eq!(
+            built.mcp_servers,
+            vec![AgentMcpServer {
+                name: "plugin_ops_local".into(),
+                command: format!("{}/bin/k8s-mcp", root.display()),
+                args: vec!["--stdio".into()],
+                env: [("KUBE_CONTEXT".to_owned(), "prod".to_owned())].into(),
+            }]
+        );
+        let claude = built.claude_plugin_dir.unwrap();
+        let generated = claude.join("socode-local-ops");
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(generated.join(".claude-plugin/plugin.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(manifest["name"], "socode-ops");
+        assert!(generated.join("skills/deploy/SKILL.md").is_file());
+
+        // Codex gets the same server through -c overrides.
+        publish_agent_contributions(dir.path(), &plugins).unwrap();
+        let mut command = std::process::Command::new("codex");
+        configure_codex(&mut command);
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"mcp_servers.plugin_ops_local.args=[\"--stdio\"]".to_owned()));
+        assert!(args
+            .contains(&"mcp_servers.plugin_ops_local.env={ KUBE_CONTEXT = \"prod\" }".to_owned()));
+
+        // Turned off: the generated folder goes away.
+        set_disabled(&store, "local.ops", true).unwrap();
+        let plugins = load(&store, Verify::Lockfile);
+        let off = build_agent_contributions(dir.path(), &plugins).unwrap();
+        assert!(off.mcp_servers.is_empty() && off.claude_plugin_dir.is_none());
+        assert!(!claude.exists());
+        publish_agent_contributions(dir.path(), &plugins).unwrap();
     }
 
     #[test]

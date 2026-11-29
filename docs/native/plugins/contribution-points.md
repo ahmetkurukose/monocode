@@ -234,11 +234,17 @@ is shown as a toast.
 "skills": [{ "path": "skills/kubectl-triage" }]
 ```
 
-`path` is a folder with a `SKILL.md` (Claude Code skill format). The skills
-are added to `monocode_core::skills` discovery
-(`crates/monocode-core/src/skills.rs`), shown in Settings → Skills under the
-plugin, and offered to agent sessions the same way Claude plugins' skills are.
-At most 1 MiB per skill folder.
+`path` is a folder with a `SKILL.md` (Claude Code skill format). At most
+1 MiB per skill folder.
+
+Agents find skills themselves, so SOCode hands them over at launch:
+whenever plugins change, `monocode_core::plugins::publish_agent_contributions`
+writes one generated Claude Code plugin per SOCode plugin under
+`<data>/Plugin Data/.agents/claude/socode-<key>/` (a `.claude-plugin/plugin.json`
+and a `skills/` folder linking to the plugin's skill folders), and Claude
+sessions start with `--plugin-dir` pointing at that folder. Codex has no
+per-session skill option, so plugin skills reach Claude sessions only for
+now. Listing plugin skills in Settings → Skills is still to do.
 
 ## 6. `mcpServers` (P0, native)
 
@@ -257,7 +263,7 @@ At most 1 MiB per skill folder.
 |---|---|
 | `name` | unique within the plugin |
 | `command` | a program on `PATH`, or a path under `${pluginRoot}`. `${target}` expands to `darwin-arm64` etc. |
-| `args` | strings; `${pluginRoot}`, `${pluginData}`, `${project}` expand |
+| `args` | strings; `${pluginRoot}`, `${pluginData}` and `${target}` expand (also in `command` and `env` values) |
 | `env` | fixed `NAME: value` pairs set for the server; variables the manifest lists in its top-level `env` are passed through as well |
 
 Starting an MCP server runs a program with the user's access, so this point
@@ -267,11 +273,10 @@ needs `execution: "native"`. A plugin that only ships MCP servers has no
 The server is added to agent sessions by `run_operation` in
 `crates/monocode-core/src/provider.rs`, beside the built-in bridges: into
 `--mcp-config` for Claude (the shape `mcp_server()` produces), through
-`-c mcp_servers.<name>.…` for Codex (`configure_codex()`), and to ACP
-providers' server lists. The server name agents see is
-`plugin_<id>_<publisher>` with `-` folded to `_`. The user enables each server
-per project in Settings → MCP, where plugin servers are listed under their
-plugin. A server whose command or args change counts as growth on update.
+`-c mcp_servers.<name>.…` for Codex (`plugins::configure_codex()`). ACP
+providers do not get them yet. The server name agents see is
+`plugin_<id>_<publisher>` with `-` folded to `_`. Their tools are not pre-allowed, so Claude asks before each call. A per-project
+on/off switch in Settings → MCP is still to do. A server whose command or args change counts as growth on update.
 
 ## 7. `newFiles` (P1, data)
 

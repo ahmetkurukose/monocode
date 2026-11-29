@@ -486,15 +486,29 @@ P0, done:
 - [x] Settings → Plugins: install from a folder, development folders,
       turn on (with the shown fingerprint), turn off, remove, reload.
 - [x] `examples/plugins/dracula-theme`.
+- [x] A "Use <theme>" button on an active plugin's row applies its theme in
+      one click (installing only offers it).
+- [x] Development folders are watched (`fs_watch`); a save reloads plugins
+      after a 200 ms settle.
 
-P0, to do:
+- [x] `keybindings` to built-in actions (by keymap name) are added after
+      the user's overrides, only on keys nothing else uses
+      (`settings/keymap.rs`).
+- [x] `commands` aliasing built-in actions appear in the command palette
+      under the plugin's name.
+- [x] `skills` reach Claude sessions through a generated Claude Code plugin
+      folder and `--plugin-dir`.
+- [x] `mcpServers` from `native` plugins reach Claude (`--mcp-config`) and
+      Codex (`-c mcp_servers.…`); their tools are not pre-allowed.
 
-- [ ] `keybindings` from plugins (`settings/keymap.rs`, view contexts).
-- [ ] `commands` aliasing built-in actions in the command palette.
-- [ ] `skills` from plugins in `monocode_core::skills` discovery.
-- [ ] `mcpServers` from `native` plugins in provider launches.
-- [ ] Reload development folders on save (`fs_watch`) instead of the
-      Reload button.
+P0, to do (smaller follow-ups):
+
+- [ ] Plugin skills listed in Settings → Skills; Codex sessions (no
+      per-session skill option yet).
+- [ ] Plugin MCP servers for ACP providers, and a per-project on/off switch
+      in Settings → MCP.
+- [ ] `keybindings` to a plugin's own commands and `when: view:<id>` (need
+      workers and views, P2–P3).
 
 ## 15. Phases
 

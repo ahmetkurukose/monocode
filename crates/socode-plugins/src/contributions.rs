@@ -733,6 +733,36 @@ impl Contributes {
                 )));
             }
         }
+        for server in &self.mcp_servers {
+            let name_ok = !server.name.is_empty()
+                && server.name.len() <= 48
+                && server.name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-'
+                });
+            if !name_ok {
+                return Err(Error::invalid(format!(
+                    "MCP server name \"{}\" must be lowercase letters, digits, \"-\" or \"_\"",
+                    server.name
+                )));
+            }
+            check_text("MCP server command", &server.command, 1024)?;
+            for key in server.env.keys() {
+                let ok = !key.is_empty()
+                    && key
+                        .bytes()
+                        .next()
+                        .is_some_and(|b| b.is_ascii_uppercase() || b == b'_')
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+                if !ok {
+                    return Err(Error::invalid(format!(
+                        "MCP server \"{}\" env name \"{key}\" must be an uppercase variable name",
+                        server.name
+                    )));
+                }
+            }
+        }
         for setting in &self.settings {
             if setting.kind == SettingType::Enum && setting.options.is_empty() {
                 return Err(Error::invalid(format!(

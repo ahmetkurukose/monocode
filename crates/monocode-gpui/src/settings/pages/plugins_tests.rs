@@ -82,6 +82,13 @@ fn turning_a_theme_plugin_on_offers_its_theme_and_off_removes_it(cx: &mut TestAp
 
     click(visual, "settings-plugin-enable-0");
     assert!(offered());
+    // One click applies the theme the plugin brings.
+    click(visual, "settings-plugin-use-theme-0-0");
+    window
+        .update(visual, |view, _, _| {
+            assert_eq!(view.prefs.workspace_theme, DRACULA)
+        })
+        .unwrap();
     assert_eq!(palette(DRACULA, false).surface, 0x282a36);
     assert_eq!(palette(DRACULA, true).surface, 0xfffbeb);
     assert_eq!(
@@ -99,4 +106,87 @@ fn turning_a_theme_plugin_on_offers_its_theme_and_off_removes_it(cx: &mut TestAp
 
     click(visual, "settings-plugin-remove-folder-0");
     cx.update(|cx| assert!(cx.global::<crate::plugins::Plugins>().list.is_empty()));
+}
+
+/// A content-only plugin with a shortcut and a palette alias for Settings,
+/// plus a shortcut on a key the app already uses.
+fn shortcut_plugin() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("socode-plugin.json"),
+        r#"{"manifestVersion":1,"id":"settings-keys","name":"Settings keys","version":"1.0.0",
+            "engines":{"socode":">=0.16.0"},"execution":"data",
+            "contributes":{
+              "keybindings":[
+                {"key":"cmd-alt-shift-y","action":"App: Settings"},
+                {"key":"cmd-,","action":"App: Search"}
+              ],
+              "commands":[{"id":"open-settings","title":"Open SOCode settings","action":"App: Settings"}]
+            }}"#,
+    )
+    .unwrap();
+    dir
+}
+
+fn binding_for(keys: &str, cx: &gpui::App) -> Option<&'static str> {
+    // GPUI prints modifiers in its own order (alt-cmd-shift-y).
+    let keys = keys
+        .split(' ')
+        .map(|k| gpui::Keystroke::parse(k).unwrap().unparse())
+        .collect::<Vec<_>>()
+        .join(" ");
+    cx.key_bindings()
+        .borrow()
+        .bindings()
+        .find(|b| {
+            b.keystrokes()
+                .iter()
+                .map(|k| k.unparse())
+                .collect::<Vec<_>>()
+                .join(" ")
+                == keys
+        })
+        .map(|b| b.action().name())
+}
+
+#[gpui::test]
+fn plugin_shortcuts_add_free_keys_and_aliases_reach_builtin_actions(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = shortcut_plugin();
+    let store = Store::open_monocode(&dir.path().join("monocode.db")).unwrap();
+    // Content-only: approved with the fingerprint discovery computes.
+    monocode_core::plugins::add_dev_folder(&store, plugin.path()).unwrap();
+    let found = monocode_core::plugins::load(
+        &store,
+        monocode_core::plugins::socode_plugins::discovery::Verify::Lockfile,
+    );
+    monocode_core::plugins::approve(&store, found[0].key(), found[0].fingerprint().unwrap())
+        .unwrap();
+    let store = Arc::new(Mutex::new(store));
+
+    cx.update(|cx| {
+        crate::shell::bind_keys(cx);
+        crate::settings::apply_keybindings(&Preferences::default(), cx);
+        crate::plugins::init(store, cx);
+    });
+    cx.run_until_parked();
+
+    cx.update(|cx| {
+        assert_eq!(
+            binding_for("cmd-alt-shift-y", cx),
+            Some("workspace::OpenSettings")
+        );
+        // The app keeps its own key: the plugin's second shortcut is skipped.
+        assert_eq!(binding_for("cmd-,", cx), Some("workspace::OpenSettings"));
+        let aliases = cx.global::<crate::plugins::Plugins>().aliases();
+        assert_eq!(aliases.len(), 1);
+        assert_eq!(aliases[0].title, "Open SOCode settings");
+        let action = crate::settings::builtin_action(&aliases[0].action, cx).unwrap();
+        assert_eq!(action.name(), "workspace::OpenSettings");
+    });
+
+    // Turned off, its shortcut goes away.
+    cx.update(|cx| crate::plugins::disable("local.settings-keys".into(), cx));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(binding_for("cmd-alt-shift-y", cx), None));
 }
