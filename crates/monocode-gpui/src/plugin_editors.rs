@@ -21,8 +21,11 @@ pub(crate) const SCHEME: &str = monocode_cef::extensions::PLUGIN_SCHEME;
 const BRIDGE: &str = include_str!("plugin_editors/bridge.js");
 /// A parked poll is answered empty after this, so the page polls again.
 const POLL: Duration = Duration::from_secs(25);
-/// Largest request body the bridge takes (a whole document).
-const MAX_BODY: usize = 64 * 1024 * 1024;
+/// Largest document a plugin editor takes.
+pub(crate) const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest request body the bridge takes: a whole document, as base64 when
+/// it is bytes.
+const MAX_BODY: usize = 96 * 1024 * 1024;
 
 /// The content security policy of every editor page: its own origin only,
 /// WebAssembly allowed (Excalidraw's font tools), no frames, no network.

@@ -46,6 +46,8 @@ pub(crate) struct EditorChoice {
     pub title: String,
     /// The HTML page inside the plugin.
     pub entry: String,
+    /// The editor takes the file as bytes (`contentKind: bytes`).
+    pub bytes: bool,
 }
 
 /// Where Chromium keeps its profiles in this data mode, as browser pages
@@ -176,7 +178,7 @@ impl Plugins {
 
     /// The plugin editor that opens `path` by default: the active
     /// `customEditors` entry whose extension matches the longest, or whose
-    /// file name matches exactly. Editors of bytes come later (P1 follow-up).
+    /// file name matches exactly.
     pub(crate) fn editor_for(&self, path: &str) -> Option<EditorChoice> {
         use monocode_core::plugins::socode_plugins::contributions::{ContentKind, EditorPriority};
         let name = std::path::Path::new(path)
@@ -186,9 +188,7 @@ impl Plugins {
         let mut best: Option<(usize, EditorChoice)> = None;
         for (key, manifest) in self.active() {
             for editor in &manifest.contributes.custom_editors {
-                if editor.priority != EditorPriority::Default
-                    || editor.content_kind != ContentKind::Text
-                {
+                if editor.priority != EditorPriority::Default {
                     continue;
                 }
                 let score = if editor.filenames.iter().any(|f| f.to_lowercase() == name) {
@@ -209,6 +209,7 @@ impl Plugins {
                             key: key.to_owned(),
                             title: editor.title.clone(),
                             entry: editor.entry.clone(),
+                            bytes: editor.content_kind == ContentKind::Bytes,
                         },
                     ));
                 }

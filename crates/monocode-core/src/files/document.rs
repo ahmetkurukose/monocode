@@ -228,8 +228,16 @@ pub fn save_document(path: &Path, document: &TextDocument, text: &str) -> Result
     if text.len() > MAX_TEXT_BYTES || text.split('\n').any(|line| line.len() > MAX_LINE_BYTES) {
         return Err("Text exceeds the editor size limit.".into());
     }
+    let bytes = document.encode(text);
+    save_bytes(path, &document.disk, &bytes)
+}
+
+/// Writes `bytes` over `path` atomically (a temporary file, then a rename),
+/// refusing when the file on disk is no longer `disk`, the bytes last read or
+/// written. Returns what is on disk now.
+pub fn save_bytes(path: &Path, disk: &[u8], bytes: &[u8]) -> Result<Vec<u8>, String> {
     let destination = std::fs::canonicalize(expand_home(path)).map_err(|e| e.to_string())?;
-    if !matches_disk(&destination, &document.disk)? {
+    if !matches_disk(&destination, disk)? {
         return Err("The file changed on disk. Reload it before saving your edits.".into());
     }
     let parent = destination.parent().ok_or("File has no parent directory")?;
@@ -245,21 +253,20 @@ pub fn save_document(path: &Path, document: &TextDocument, text: &str) -> Result
         ".{name}.monocode-{}-{stamp}.tmp",
         std::process::id()
     ));
-    let bytes = document.encode(text);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&temporary)
         .map_err(|e| e.to_string())?;
     let result = (|| {
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
+        file.write_all(bytes).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
         let permissions = std::fs::metadata(&destination)
             .map_err(|e| e.to_string())?
             .permissions();
         std::fs::set_permissions(&temporary, permissions).map_err(|e| e.to_string())?;
         // Check again after writing, so an edit during the save is also caught.
-        if !matches_disk(&destination, &document.disk)? {
+        if !matches_disk(&destination, disk)? {
             return Err("The file changed on disk. Reload it before saving your edits.".into());
         }
         drop(file);
@@ -267,7 +274,7 @@ pub fn save_document(path: &Path, document: &TextDocument, text: &str) -> Result
         if let Ok(dir) = std::fs::File::open(parent) {
             let _ = dir.sync_all();
         }
-        Ok(bytes)
+        Ok(bytes.to_vec())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&temporary);

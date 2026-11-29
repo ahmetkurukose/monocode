@@ -23,6 +23,30 @@
   };
   applyTheme(cfg.theme);
 
+  // Bytes travel as base64 in JSON; pages see ArrayBuffers, as Orca gives.
+  const fromBase64 = (text) => {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes.buffer;
+  };
+  const toBase64 = (buffer) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(binary);
+  };
+  const incoming = (doc) => {
+    if (doc?.content?.kind === 'bytes' && typeof doc.content.base64 === 'string') {
+      doc.content = { kind: 'bytes', bytes: fromBase64(doc.content.base64) };
+    }
+    return doc;
+  };
+  const outgoing = (content) =>
+    content?.kind === 'bytes' ? { kind: 'bytes', base64: toBase64(content.bytes) } : content;
+
   const headers = { 'x-socode-session': cfg.session };
   const call = async (op, body = {}) => {
     const response = await fetch('/__socode/api', {
@@ -52,14 +76,14 @@
       }
     }
   };
-  const first = call('subscribe').then((doc) => {
+  const first = call('subscribe').then(incoming).then((doc) => {
     delivered(doc);
     return doc;
   });
 
   const handle = async (event) => {
     if (event.type === 'document') {
-      delivered(event.document);
+      delivered(incoming(event.document));
     } else if (event.type === 'theme') {
       applyTheme(event.theme);
     } else if (event.type === 'flush') {
@@ -132,12 +156,15 @@
       const mine = value;
       sending = (async () => {
         try {
-          await call('applyEdit', { baseVersion: base.version, content: encode(mine) });
+          await call('applyEdit', {
+            baseVersion: base.version,
+            content: outgoing(encode(mine)),
+          });
           base = { version: base.version, value: mine };
         } catch (error) {
           if (error.code !== 'conflict') throw error;
           pending = true;
-          rebase(await call('subscribe'));
+          rebase(incoming(await call('subscribe')));
         }
       })();
       try {

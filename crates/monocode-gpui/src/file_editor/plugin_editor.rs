@@ -6,6 +6,7 @@
 //! elsewhere (on disk, or in Source) reach the page as a new version.
 use super::FileEditor;
 use crate::plugin_editors::{self, Call};
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use gpui::{AnyElement, Context, Role, Task, div, prelude::*, px};
 use serde_json::{Value, json};
 use std::{collections::HashMap, rc::Rc, time::Duration};
@@ -25,6 +26,9 @@ pub(super) struct PluginEditor {
     version: u64,
     /// The text the page has, as far as the editor knows.
     text: String,
+    /// For an editor of bytes (`contentKind: bytes`, a PNG): the file's
+    /// bytes, which the editor holds instead of a text document.
+    bytes: Option<Bytes>,
     /// Whether the page was last told the app is dark.
     dark: bool,
     flushes: HashMap<u64, async_channel::Sender<()>>,
@@ -32,6 +36,12 @@ pub(super) struct PluginEditor {
     _calls: Task<()>,
     engine: gpui::Entity<crate::browser::Engine>,
     _engine_watch: gpui::Subscription,
+}
+
+/// A file held as bytes: what is on disk, and the page's current version.
+pub(super) struct Bytes {
+    disk: Vec<u8>,
+    current: Vec<u8>,
 }
 
 impl Drop for PluginEditor {
@@ -44,12 +54,18 @@ impl FileEditor {
     /// Gives the file the plugin editor that opens its kind, if any active
     /// plugin has one. Called once the text is loaded.
     pub(super) fn attach_plugin_editor(&mut self, cx: &mut Context<Self>) {
+        self.attach_plugin_editor_with(None, cx);
+    }
+
+    /// As [`Self::attach_plugin_editor`]; `bytes` for an editor of bytes.
+    fn attach_plugin_editor_with(&mut self, bytes: Option<Vec<u8>>, cx: &mut Context<Self>) {
         if self.plugin_editor.is_some() {
             return;
         }
         let Some(choice) = cx
             .try_global::<crate::plugins::Plugins>()
             .and_then(|p| p.editor_for(&self.path))
+            .filter(|c| c.bytes == bytes.is_some())
         else {
             return;
         };
@@ -88,6 +104,10 @@ impl FileEditor {
             page: crate::browser::EmbeddedPage::new(profile),
             version: 1,
             text: self.input.read(cx).content.to_string(),
+            bytes: bytes.map(|b| Bytes {
+                disk: b.clone(),
+                current: b,
+            }),
             dark: !crate::theme::is_light(),
             flushes: HashMap::new(),
             next_flush: 0,
@@ -110,10 +130,16 @@ impl FileEditor {
         let Some(editor) = &self.plugin_editor else {
             return Value::Null;
         };
+        // Bytes travel as base64 in the bridge's JSON; the bridge hands the
+        // page an ArrayBuffer.
+        let content = match &editor.bytes {
+            Some(bytes) => json!({ "kind": "bytes", "base64": BASE64.encode(&bytes.current) }),
+            None => json!({ "kind": "text", "text": editor.text }),
+        };
         json!({
             "version": editor.version,
             "readOnly": false,
-            "content": { "kind": "text", "text": editor.text },
+            "content": content,
         })
     }
 
@@ -123,6 +149,10 @@ impl FileEditor {
         let Some(editor) = &mut self.plugin_editor else {
             return false;
         };
+        // Bytes change only through the page or the disk (load_plugin_bytes).
+        if editor.bytes.is_some() {
+            return false;
+        }
         if editor.text == current {
             return false;
         }
@@ -203,7 +233,11 @@ impl FileEditor {
         op: &Value,
         cx: &mut Context<Self>,
     ) -> Result<(), (&'static str, String)> {
-        if self.document.is_none() {
+        let holds_bytes = self
+            .plugin_editor
+            .as_ref()
+            .is_some_and(|e| e.bytes.is_some());
+        if self.document.is_none() && !holds_bytes {
             return Err(("unavailable", "The file is not loaded yet.".into()));
         }
         self.plugin_catch_up(cx);
@@ -213,6 +247,30 @@ impl FileEditor {
                 "conflict",
                 "The file changed; merge with the newer version.".into(),
             ));
+        }
+        if holds_bytes {
+            let decoded = (op["content"]["kind"].as_str() == Some("bytes"))
+                .then(|| op["content"]["base64"].as_str())
+                .flatten()
+                .and_then(|b64| BASE64.decode(b64).ok());
+            let Some(bytes) = decoded else {
+                return Err((
+                    "invalid_params",
+                    "This editor's file is bytes; send {kind: \"bytes\", bytes}.".into(),
+                ));
+            };
+            let Some(held) = self.plugin_editor.as_mut().and_then(|e| e.bytes.as_mut()) else {
+                return Ok(());
+            };
+            held.current = bytes;
+            let dirty = held.current != held.disk;
+            if self.dirty != dirty {
+                self.dirty = dirty;
+                cx.emit(super::FileEvent::Dirty);
+            }
+            self.schedule_autosave(cx);
+            cx.notify();
+            return Ok(());
         }
         if op["content"]["kind"].as_str() != Some("text") {
             return Err((
@@ -235,6 +293,158 @@ impl FileEditor {
             });
         }
         Ok(())
+    }
+
+    /// Plugins changed (loaded at startup after this file opened, turned on
+    /// or off): the file gets its plugin editor, or loses it.
+    pub(super) fn plugins_changed(&mut self, cx: &mut Context<Self>) {
+        let choice = cx
+            .try_global::<crate::plugins::Plugins>()
+            .and_then(|p| p.editor_for(&self.path));
+        let current = self.plugin_editor.as_ref().map(|e| e.key.clone());
+        if choice.as_ref().map(|c| &c.key) == current.as_ref() {
+            return;
+        }
+        let had_bytes = self.holds_bytes();
+        if self.plugin_editor.take().is_some() {
+            self.plugin_view = false;
+        }
+        match choice {
+            // Bytes read again as bytes; text gets its editor at once.
+            Some(choice) if choice.bytes => self.load(true, cx),
+            Some(_) if self.document.is_some() => self.attach_plugin_editor(cx),
+            Some(_) => {}
+            // Without its editor, a file of bytes opens as it would have.
+            None if had_bytes => self.load(true, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Whether this file goes to an editor of bytes: then it is read as
+    /// bytes, not as a text or image document.
+    pub(super) fn opens_as_bytes(&self, cx: &gpui::App) -> bool {
+        if let Some(editor) = &self.plugin_editor {
+            return editor.bytes.is_some();
+        }
+        cx.try_global::<crate::plugins::Plugins>()
+            .and_then(|p| p.editor_for(&self.path))
+            .is_some_and(|c| c.bytes)
+    }
+
+    pub(super) fn holds_bytes(&self) -> bool {
+        self.plugin_editor
+            .as_ref()
+            .is_some_and(|e| e.bytes.is_some())
+    }
+
+    /// Reads the file's bytes: the first time it opens the editor, later it
+    /// brings a change on disk to the page (or flags it, while unsaved).
+    pub(super) fn load_plugin_bytes(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.loading = true;
+        let path = std::path::PathBuf::from(&self.path);
+        let read = cx.background_executor().spawn(async move {
+            let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
+            if size > plugin_editors::MAX_DOCUMENT_BYTES {
+                return Err("The file is larger than plugin editors take (64 MB).".to_owned());
+            }
+            std::fs::read(&path).map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = read.await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                let bytes = match result {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                };
+                this.error = None;
+                if !this.holds_bytes() {
+                    this.attach_plugin_editor_with(Some(bytes), cx);
+                    this.dirty = false;
+                    cx.emit(super::FileEvent::Dirty);
+                    cx.notify();
+                    return;
+                }
+                let Some(editor) = this.plugin_editor.as_mut() else {
+                    return;
+                };
+                let Some(held) = editor.bytes.as_mut() else {
+                    return;
+                };
+                if held.disk == bytes && !force {
+                    return;
+                }
+                if this.dirty && !force {
+                    this.disk_changed = true;
+                    cx.notify();
+                    return;
+                }
+                held.disk = bytes.clone();
+                held.current = bytes;
+                editor.version += 1;
+                let token = editor.token.clone();
+                this.dirty = false;
+                this.disk_changed = false;
+                let document = this.plugin_document(cx);
+                plugin_editors::push(&token, json!({ "type": "document", "document": document }));
+                cx.emit(super::FileEvent::Dirty);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the page's bytes, as `save` writes text.
+    pub(super) fn save_plugin_bytes(&mut self, cx: &mut Context<Self>) {
+        let Some(held) = self.plugin_editor.as_ref().and_then(|e| e.bytes.as_ref()) else {
+            return;
+        };
+        if self.saving {
+            return;
+        }
+        let (disk, bytes) = (held.disk.clone(), held.current.clone());
+        let path = std::path::PathBuf::from(&self.path);
+        self.saving = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    monocode_core::files::document::save_bytes(&path, &disk, &bytes)
+                        .map(|written| (written, bytes))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.saving = false;
+                match result {
+                    Ok((written, saved)) => {
+                        if let Some(held) =
+                            this.plugin_editor.as_mut().and_then(|e| e.bytes.as_mut())
+                        {
+                            held.disk = written;
+                            this.dirty = held.current != held.disk;
+                            // Edits made while saving stay unsaved.
+                            let _ = saved;
+                        }
+                        this.disk_changed = false;
+                        cx.emit(super::FileEvent::Dirty);
+                        cx.emit(super::FileEvent::Saved);
+                    }
+                    Err(error) => {
+                        this.error = Some(error);
+                        cx.emit(super::FileEvent::SaveFailed);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Asks the page to hand over pending edits; done when it answered or
@@ -300,6 +510,10 @@ impl FileEditor {
     /// The Editor / Source switch in the header.
     pub(super) fn plugin_mode_control(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.plugin_editor.as_ref()?;
+        // Bytes have no source to show.
+        if editor.bytes.is_some() {
+            return None;
+        }
         let showing = self.plugin_view;
         Some(
             div()
@@ -483,5 +697,87 @@ mod tests {
 
         let unknown = reply(json!({"op": "launch"}), cx);
         assert_eq!(unknown["error"]["code"], "unknown_method");
+    }
+
+    #[gpui::test]
+    fn an_editor_of_bytes_holds_and_saves_bytes(cx: &mut TestAppContext) {
+        // A `web` plugin that takes `.blob` files as bytes.
+        let data = tempfile::tempdir().unwrap();
+        let plugin = tempfile::tempdir().unwrap();
+        std::fs::write(
+            plugin.path().join("socode-plugin.json"),
+            r#"{"manifestVersion":1,"id":"blob","name":"Blob","version":"1.0.0",
+                "engines":{"socode":">=0.16.0"},"execution":"web",
+                "contributes":{"customEditors":[{"id":"blob","title":"Blob",
+                  "extensions":[".blob"],"entry":"editor/index.html","contentKind":"bytes"}]}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir(plugin.path().join("editor")).unwrap();
+        std::fs::write(plugin.path().join("editor/index.html"), "<html></html>").unwrap();
+        let store = Store::open_monocode(&data.path().join("monocode.db")).unwrap();
+        monocode_core::plugins::add_dev_folder(&store, plugin.path()).unwrap();
+        let found = monocode_core::plugins::load(
+            &store,
+            monocode_core::plugins::socode_plugins::discovery::Verify::Lockfile,
+        );
+        monocode_core::plugins::approve(&store, found[0].key(), found[0].fingerprint().unwrap())
+            .unwrap();
+        cx.update(|cx| crate::plugins::init(Arc::new(Mutex::new(store)), cx));
+        cx.run_until_parked();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path()).unwrap().join("a.blob");
+        // PNG's signature: as a document this would open as an image.
+        std::fs::write(&path, [0x89, b'P', b'N', b'G', 0, 255]).unwrap();
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let git = cx.new(|cx| ProjectGit::new(dir.path().to_string_lossy().into_owned(), cx));
+            FileEditor::new(path.to_string_lossy().into_owned(), git, cx)
+        });
+        cx.run_until_parked();
+        let reply = |op: Value, cx: &mut gpui::VisualTestContext| {
+            editor.update(cx, |e, cx| e.plugin_reply(&op, cx))
+        };
+        assert!(editor.read_with(cx, |e, _| e.holds_bytes() && e.shows_plugin_editor()));
+        let first = reply(json!({"op": "subscribe"}), cx);
+        assert_eq!(first["value"]["content"]["kind"], "bytes");
+        assert_eq!(
+            BASE64
+                .decode(first["value"]["content"]["base64"].as_str().unwrap())
+                .unwrap(),
+            vec![0x89, b'P', b'N', b'G', 0, 255]
+        );
+
+        // Text is refused; bytes make the file unsaved, and save writes them.
+        let text = reply(
+            json!({"op": "applyEdit", "baseVersion": 1, "content": {"kind": "text", "text": "x"}}),
+            cx,
+        );
+        assert_eq!(text["error"]["code"], "invalid_params");
+        let edit = reply(
+            json!({"op": "applyEdit", "baseVersion": 1,
+                   "content": {"kind": "bytes", "base64": BASE64.encode([1, 2, 3])}}),
+            cx,
+        );
+        assert_eq!(edit["ok"], true, "{edit}");
+        assert!(editor.read_with(cx, |e, _| e.dirty));
+        editor.update(cx, |e, cx| e.save(cx));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(&path).unwrap(), vec![1, 2, 3]);
+        assert!(!editor.read_with(cx, |e, _| e.dirty));
+
+        // Changed on disk: the page gets the new bytes as version 2.
+        std::fs::write(&path, [7, 7]).unwrap();
+        editor.update(cx, |e, cx| e.load(false, cx));
+        cx.run_until_parked();
+        let outside = reply(json!({"op": "subscribe"}), cx);
+        assert_eq!(outside["value"]["version"], 2);
+        assert_eq!(outside["value"]["content"]["base64"], BASE64.encode([7, 7]));
+
+        // Turned off, the plugin's editor goes and the file opens as before.
+        cx.update(|_, cx| crate::plugins::disable("local.blob".into(), cx));
+        cx.run_until_parked();
+        assert!(editor.read_with(cx, |e, _| !e.has_plugin_editor()));
     }
 }

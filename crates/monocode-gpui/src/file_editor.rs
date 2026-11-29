@@ -293,6 +293,8 @@ impl FileEditor {
         });
         let subscriptions = vec![
             cx.subscribe(&input, |this, _, _: &input::Changed, cx| this.edited(cx)),
+            // A plugin editor may come (plugins load after files restore) or go.
+            cx.observe_global::<crate::plugins::Plugins>(|this, cx| this.plugins_changed(cx)),
             cx.subscribe(&input, |this, _, action: &input::CodeAction, cx| {
                 let (index, stage) = match action {
                     input::CodeAction::Stage(index) => (*index, true),
@@ -493,6 +495,12 @@ impl FileEditor {
     }
     fn load(&mut self, force: bool, cx: &mut Context<Self>) {
         if self.loading || self.saving {
+            return;
+        }
+        // A file an editor of bytes opens (a PNG with a drawing in it) is
+        // read as bytes: as an image document it could not be saved.
+        if self.opens_as_bytes(cx) {
+            self.load_plugin_bytes(force, cx);
             return;
         }
         self.loading = true;
@@ -872,6 +880,10 @@ impl FileEditor {
         self.save_now(cx);
     }
     fn save_now(&mut self, cx: &mut Context<Self>) {
+        if self.holds_bytes() {
+            self.save_plugin_bytes(cx);
+            return;
+        }
         if self.saving || self.input.read(cx).is_composing() || self.document.is_none() {
             return;
         }
@@ -1191,7 +1203,7 @@ impl FileEditor {
 }
 impl gpui::Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ready = self.document.is_some();
+        let ready = self.document.is_some() || self.holds_bytes();
         let controls = ready.then(|| {
             div()
                 .flex_shrink_0()
