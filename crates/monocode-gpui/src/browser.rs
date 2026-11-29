@@ -4407,6 +4407,12 @@ impl Drop for EmbeddedPage {
 /// the next frame. Overlays are what called [`cover`], and every deferred
 /// draw (menus, popovers, modals) and tooltip GPUI painted in this frame
 /// (`Window::overlay_bounds`, K44).
+/// Whether any Chromium view lives in this process (a browser tab, or an
+/// embedded page such as a plugin editor): then windows paint [`sweep`].
+pub(crate) fn has_pages() -> bool {
+    HOSTS.with(|hosts| hosts.borrow().iter().any(|host| host.strong_count() > 0))
+}
+
 pub(crate) fn sweep() -> impl IntoElement {
     gpui::deferred(
         canvas(

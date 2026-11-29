@@ -8695,9 +8695,12 @@ impl Render for Shell {
             )
             // Hides the browser pages not painted in this frame or under an
             // overlay; Chromium's views sit above everything GPUI draws.
-            .when(!self.browser_pages.is_empty(), |root| {
-                root.child(crate::browser::sweep())
-            })
+            // Plugin editors (`EmbeddedPage`) count too: they have no browser
+            // pane, but their view floats over GPUI the same way.
+            .when(
+                !self.browser_pages.is_empty() || crate::browser::has_pages(),
+                |root| root.child(crate::browser::sweep()),
+            )
             .map(|root| {
                 #[cfg(target_os = "linux")]
                 let caption = self.client_decorations;
