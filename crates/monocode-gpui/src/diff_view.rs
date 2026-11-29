@@ -223,12 +223,25 @@ struct Body {
     stageable: bool,
     split: bool,
     rows: Vec<Row>,
+    /// The columns that changed within a line, by block and line.
+    emphasis: Vec<Vec<Vec<(usize, usize)>>>,
     columns: usize,
     digits: usize,
 }
 fn build_body(file: &DiffFile, message: Option<String>, stageable: bool, split: bool) -> Body {
     let mut rows = Vec::new();
     let (mut columns, mut digits) = (40, 3);
+    let emphasis = if message.is_some() {
+        Vec::new()
+    } else {
+        file.blocks
+            .iter()
+            .map(|block| match block {
+                Block::Hunk { lines, .. } => inline_changes(lines),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
     if let Some(text) = &message {
         rows.push(Row {
             file: 0,
@@ -336,9 +349,159 @@ fn build_body(file: &DiffFile, message: Option<String>, stageable: bool, split: 
         stageable,
         split,
         rows,
+        emphasis,
         columns,
         digits,
     }
+}
+
+/// What one side of a change is painted with.
+#[derive(Clone, Copy)]
+struct Paint {
+    /// Line numbers and the +/− sign.
+    ink: Hsla,
+    /// Behind the whole line, and a little more behind its numbers.
+    line: Hsla,
+    gutter: Hsla,
+    /// Behind the part of the line that differs from its counterpart.
+    word: Hsla,
+    stripe: Hsla,
+}
+fn change_paint(kind: LineKind) -> Option<Paint> {
+    let added = match kind {
+        LineKind::Add => true,
+        LineKind::Del => false,
+        _ => return None,
+    };
+    // The pastel inks read as text on a dark surface but wash out as a
+    // fill, so the fills come from a saturated green and red.
+    let light = is_light();
+    let base: Hsla = rgb(match (added, light) {
+        (true, false) => 0x3fb950,
+        (false, false) => 0xf85149,
+        (true, true) => 0x1a7f37,
+        (false, true) => 0xcf222e,
+    })
+    .into();
+    let ink = if light {
+        base
+    } else {
+        rgb(if added { DIFF_ADD } else { DIFF_DEL }).into()
+    };
+    Some(Paint {
+        ink,
+        line: base.opacity(if light { 0.13 } else { 0.17 }),
+        gutter: base.opacity(if light { 0.1 } else { 0.12 }),
+        word: base.opacity(if light { 0.3 } else { 0.42 }),
+        stripe: base.opacity(0.95),
+    })
+}
+
+/// A line as the pieces a reader compares: words, runs of blanks, and each
+/// other character by itself. Every piece comes with its columns.
+fn pieces(text: &str) -> Vec<(&str, usize, usize)> {
+    let class = |c: char| {
+        if c.is_alphanumeric() || c == '_' {
+            0
+        } else if c.is_whitespace() {
+            1
+        } else {
+            2
+        }
+    };
+    let mut out: Vec<(&str, usize, usize)> = Vec::new();
+    let mut start: Option<(usize, usize, u8)> = None;
+    let mut column = 0;
+    for (at, c) in text.char_indices() {
+        let kind = class(c);
+        if let Some((from, from_column, open)) = start
+            && (open != kind || kind == 2)
+        {
+            out.push((&text[from..at], from_column, column));
+            start = None;
+        }
+        if start.is_none() {
+            start = Some((at, column, kind));
+        }
+        column += 1;
+    }
+    if let Some((from, from_column, _)) = start {
+        out.push((&text[from..], from_column, column));
+    }
+    out
+}
+
+/// The columns where a removed line and the line that replaced it differ,
+/// for each of the two. Nothing when they share too little to compare:
+/// marking most of both lines says less than the line tint already does.
+fn changed_columns(old: &str, new: &str) -> Option<[Vec<(usize, usize)>; 2]> {
+    const LONGEST: usize = 2_000;
+    if old.len() > LONGEST || new.len() > LONGEST {
+        return None;
+    }
+    let (old, new) = (expand_tabs(old), expand_tabs(new));
+    let (old, new) = (pieces(&old), pieces(&new));
+    let ink = |side: &[(&str, usize, usize)]| {
+        side.iter()
+            .filter(|p| !p.0.trim().is_empty())
+            .map(|p| p.2 - p.1)
+            .sum::<usize>()
+    };
+    let old_texts: Vec<&str> = old.iter().map(|p| p.0).collect();
+    let new_texts: Vec<&str> = new.iter().map(|p| p.0).collect();
+    let ops = similar::capture_diff_slices(similar::Algorithm::Myers, &old_texts, &new_texts);
+    let mut out = [Vec::new(), Vec::new()];
+    let mut shared = 0;
+    let mark = |list: &mut Vec<(usize, usize)>,
+                side: &[(&str, usize, usize)],
+                range: std::ops::Range<usize>| {
+        if range.is_empty() {
+            return;
+        }
+        let (from, to) = (side[range.start].1, side[range.end - 1].2);
+        match list.last_mut() {
+            Some(last) if last.1 == from => last.1 = to,
+            _ => list.push((from, to)),
+        }
+    };
+    for op in ops {
+        let (tag, before, after) = op.as_tag_tuple();
+        if tag == similar::DiffTag::Equal {
+            shared += ink(&old[before]);
+            continue;
+        }
+        let [removed, added] = &mut out;
+        mark(removed, &old, before);
+        mark(added, &new, after);
+    }
+    let most = ink(&old).max(ink(&new));
+    (most > 0 && shared * 3 >= most).then_some(out)
+}
+
+/// For every line of a hunk, the columns that changed against the line it
+/// is paired with: the removed and added lines of a run, in order.
+fn inline_changes(lines: &[Line]) -> Vec<Vec<(usize, usize)>> {
+    let mut out = vec![Vec::new(); lines.len()];
+    let (mut dels, mut adds): (Vec<usize>, Vec<usize>) = (vec![], vec![]);
+    let mut flush = |dels: &mut Vec<usize>, adds: &mut Vec<usize>| {
+        for (&d, &a) in dels.iter().zip(adds.iter()) {
+            if let Some([removed, added]) = changed_columns(&lines[d].text, &lines[a].text) {
+                out[d] = removed;
+                out[a] = added;
+            }
+        }
+        dels.clear();
+        adds.clear();
+    };
+    for (i, line) in lines.iter().enumerate() {
+        match line.kind {
+            LineKind::Del => dels.push(i),
+            LineKind::Add => adds.push(i),
+            _ => flush(&mut dels, &mut adds),
+        }
+    }
+    flush(&mut dels, &mut adds);
+    out
 }
 fn hunk_range(lines: &[Line]) -> String {
     let old: Vec<u32> = lines.iter().filter_map(|l| l.old_number).collect();
@@ -744,6 +907,7 @@ impl DiffView {
         side: usize,
         text: String,
         styles: Vec<(std::ops::Range<usize>, HighlightStyle)>,
+        marks: Option<(Hsla, Vec<(usize, usize)>)>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let width = self.char_width.get().unwrap_or(7.5);
@@ -775,6 +939,18 @@ impl DiffView {
                 .absolute()
                 .size_full(),
             )
+            .when_some(marks, |d, (color, marks)| {
+                d.children(marks.into_iter().map(|(start, end)| {
+                    div()
+                        .absolute()
+                        .top(px(1.))
+                        .bottom(px(1.))
+                        .left(px(12. - self.scroll_x + start as f32 * width))
+                        .w(px((end - start) as f32 * width))
+                        .rounded(px(2.))
+                        .bg(color)
+                }))
+            })
             .when_some(selected, |d, (start, end)| {
                 d.child(
                     div()
@@ -799,6 +975,20 @@ impl DiffView {
                     .text_color(content(0.92))
                     .child(StyledText::new(text).with_highlights(styles)),
             )
+    }
+
+    /// The changed columns of a line and what to paint them with.
+    fn marks(
+        &self,
+        file: &DiffFile,
+        block: usize,
+        line: usize,
+        paint: Option<Paint>,
+    ) -> Option<(Hsla, Vec<(usize, usize)>)> {
+        let marks = self.bodies.get(&file.id)?.emphasis.get(block)?.get(line)?;
+        (!marks.is_empty())
+            .then(|| (paint.map(|p| p.word), marks.clone()))
+            .and_then(|(color, marks)| Some((color?, marks)))
     }
 
     /// The kind of change a row shows, if it shows one.
@@ -1677,11 +1867,9 @@ impl DiffView {
                 let mut halves = Vec::new();
                 for (side, index) in [(0usize, left), (1usize, right)] {
                     let l = index.and_then(|i| lines.get(i));
-                    let ink: Option<Hsla> = match l.map(|l| l.kind) {
-                        Some(LineKind::Add) => Some(rgb(DIFF_ADD).into()),
-                        Some(LineKind::Del) => Some(rgb(DIFF_DEL).into()),
-                        _ => None,
-                    };
+                    let paint = l.and_then(|l| change_paint(l.kind));
+                    let ink = paint.map(|p| p.ink);
+                    let marks = index.and_then(|i| self.marks(file, block, i, paint));
                     let number = l.and_then(|l| {
                         if side == 0 {
                             l.old_number
@@ -1717,13 +1905,13 @@ impl DiffView {
                         .h_full()
                         .flex()
                         .when(side == 1, |d| d.border_l_1().border_color(content(0.07)))
-                        .when_some(ink, |d, ink| d.bg(ink.opacity(0.06)))
-                        .when(l.is_none(), |d| d.bg(content(0.025)))
+                        .when_some(paint, |d, p| d.bg(p.line))
+                        .when(l.is_none(), |d| d.bg(content(0.045)))
                         .child(
                             div()
                                 .w(px(3.))
                                 .flex_shrink_0()
-                                .when_some(ink, |d, ink| d.bg(ink.opacity(0.55))),
+                                .when_some(paint, |d, p| d.bg(p.stripe)),
                         )
                         .child(
                             div()
@@ -1733,10 +1921,11 @@ impl DiffView {
                                 .text_right()
                                 .text_size(px(11.))
                                 .font_features(tabular())
+                                .when_some(paint, |d, p| d.bg(p.gutter))
                                 .text_color(ink.unwrap_or(content(0.4)))
                                 .child(number.map(|n| n.to_string()).unwrap_or_default()),
                         )
-                        .child(self.code_lane(ix, side, text, styles, cx));
+                        .child(self.code_lane(ix, side, text, styles, marks, cx));
                     halves.push(half);
                 }
                 let _ = window;
@@ -1794,13 +1983,9 @@ impl DiffView {
                     return div().h(px(LINE)).into_any_element();
                 };
                 let (added, removed) = (l.kind == LineKind::Add, l.kind == LineKind::Del);
-                let ink: Option<Hsla> = if added {
-                    Some(rgb(DIFF_ADD).into())
-                } else if removed {
-                    Some(rgb(DIFF_DEL).into())
-                } else {
-                    None
-                };
+                let paint = change_paint(l.kind);
+                let ink = paint.map(|p| p.ink);
+                let marks = self.marks(file, block, line, paint);
                 let hovered = self.hovered == Some(ix);
                 let busy = self.busy_id.as_ref() == Some(&file.id);
                 let text = expand_tabs(&l.text).into_owned();
@@ -1843,7 +2028,7 @@ impl DiffView {
                     .w_full()
                     .flex()
                     .line_height(px(LINE))
-                    .when_some(ink, |d, ink| d.bg(ink.opacity(0.06)))
+                    .when_some(paint, |d, p| d.bg(p.line))
                     .on_hover(cx.listener(move |this, hovering: &bool, _, cx| {
                         let next = if *hovering {
                             Some(ix)
@@ -1864,11 +2049,12 @@ impl DiffView {
                             .flex_shrink_0()
                             .flex()
                             .text_color(gutter_ink)
+                            .when_some(paint, |d, p| d.bg(p.gutter))
                             .child(
                                 div()
                                     .w(px(3.))
                                     .flex_shrink_0()
-                                    .when_some(ink, |d, ink| d.bg(ink.opacity(0.55))),
+                                    .when_some(paint, |d, p| d.bg(p.stripe)),
                             )
                             .child(numbers(l.old_number, hovered))
                             .child(numbers(l.new_number, false))
@@ -1948,7 +2134,7 @@ impl DiffView {
                                 })
                             }),
                     )
-                    .child(self.code_lane(ix, 0, text, styles, cx))
+                    .child(self.code_lane(ix, 0, text, styles, marks, cx))
                     .into_any_element()
             }
         }
@@ -2755,6 +2941,40 @@ mod tests {
                 .as_deref(),
             Some("pha\nbeta\nbeta changed\ngam")
         );
+    }
+
+    #[test]
+    fn changed_columns_mark_only_what_differs_between_paired_lines() {
+        let [removed, added] = changed_columns(
+            "    company_id = int(clean(request.args.get('company_id')))",
+            "    company_id = Util.parse_int(clean(request.args.get('company_id')))",
+        )
+        .unwrap();
+        assert_eq!(removed, [(17, 20)]);
+        assert_eq!(added, [(17, 31)]);
+        // A tab counts as the columns it expands to.
+        let [removed, added] = changed_columns("\treturn a", "\treturn a, b").unwrap();
+        assert_eq!((removed, added), (vec![], vec![(12, 15)]));
+        // Lines with little in common are left to the line tint.
+        assert!(changed_columns("import bleach", "return jsonify(response)").is_none());
+
+        let line = |kind, text: &str| Line {
+            kind,
+            text: text.into(),
+            old_number: None,
+            new_number: None,
+            chunk: None,
+        };
+        let marks = inline_changes(&[
+            line(LineKind::Del, "a = one(x)"),
+            line(LineKind::Del, "b = one(y)"),
+            line(LineKind::Add, "a = two(x)"),
+            line(LineKind::Context, "keep"),
+            line(LineKind::Add, "new(z)"),
+        ]);
+        assert_eq!(marks[0], [(4, 7)]);
+        assert_eq!(marks[2], [(4, 7)]);
+        assert!(marks[1].is_empty() && marks[3].is_empty() && marks[4].is_empty());
     }
 
     #[test]
