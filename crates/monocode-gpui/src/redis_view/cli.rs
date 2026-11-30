@@ -120,19 +120,24 @@ impl RedisView {
         // SELECT here picks the database for the whole view.
         let args = core::parse::tokenize(&line).unwrap_or_default();
         if core::commands::command_name(&args) == "select" {
+            // Only a database the server listed: another number would make
+            // every scan of the view fail.
             match args
                 .get(1)
                 .and_then(|a| std::str::from_utf8(a).ok())
                 .and_then(core::db_index)
-            {
+                .filter(|db| {
+                    *db >= 0 && (self.dbs.is_empty() || self.dbs.iter().any(|d| d.index == *db))
+                }) {
                 Some(db) => {
                     self.set_db(db, cx);
                     self.cli.log.push((line, "OK".into(), false));
                 }
-                None => self
-                    .cli
-                    .log
-                    .push((line, "(error) SELECT takes a number".into(), true)),
+                None => self.cli.log.push((
+                    line,
+                    "(error) SELECT takes the number of a database of the server".into(),
+                    true,
+                )),
             }
             cx.notify();
             return;

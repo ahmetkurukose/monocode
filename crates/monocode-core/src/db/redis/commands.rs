@@ -210,6 +210,25 @@ const REFUSED: &[&str] = &[
     "watch",
     "unwatch",
     "auth",
+    "readonly",
+    "readwrite",
+    "client|reply",
+    "client|tracking",
+];
+
+/// Commands that block until something arrives. The connection is shared
+/// with the tree, browser and dashboard, so they would stall all of them.
+const BLOCKING: &[&str] = &[
+    "blpop",
+    "brpop",
+    "brpoplpush",
+    "blmove",
+    "blmpop",
+    "bzpopmin",
+    "bzpopmax",
+    "bzmpop",
+    "wait",
+    "waitaof",
 ];
 
 /// Writes that are worth a second look, with what the confirmation says.
@@ -259,15 +278,28 @@ pub fn reads(name: &str) -> bool {
     READS.contains(&name)
 }
 
-/// Why `name` cannot run in a console, when it cannot.
-pub fn refused(name: &str) -> Option<String> {
-    let base = name.split('|').next().unwrap_or(name);
-    REFUSED.contains(&base).then(|| {
-        format!(
-            "{} cannot run in a console: it holds or changes the connection",
-            base.to_ascii_uppercase()
-        )
-    })
+/// Why a command cannot run in a console, when it cannot: it holds or
+/// changes the shared connection, or blocks it.
+pub fn refused(args: &[Vec<u8>]) -> Option<String> {
+    let name = command_name(args);
+    let base = name.split('|').next().unwrap_or(&name);
+    let shown = name.replace('|', " ").to_ascii_uppercase();
+    if REFUSED.contains(&base) || REFUSED.contains(&name.as_str()) {
+        return Some(format!(
+            "{shown} cannot run in a console: it holds or changes the connection"
+        ));
+    }
+    let blocks_stream = matches!(base, "xread" | "xreadgroup")
+        && args
+            .iter()
+            .skip(1)
+            .any(|a| a.eq_ignore_ascii_case(b"block"));
+    if BLOCKING.contains(&base) || blocks_stream {
+        return Some(format!(
+            "{shown} cannot run in a console: it blocks the connection the view shares"
+        ));
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,9 +325,14 @@ pub fn assess(line: &str) -> Assessment {
     }
     let base = name.split('|').next().unwrap_or(&name);
     let reason = sweeping(&name).or_else(|| sweeping(base));
+    // ACL LOG reads, ACL LOG RESET clears the server's log.
+    let resets_log = name == "acl|log"
+        && args
+            .get(2)
+            .is_some_and(|a| a.eq_ignore_ascii_case(b"reset"));
     Assessment {
         impact: Impact {
-            writes: !reads(&name) && name != "keys",
+            writes: (!reads(&name) && name != "keys") || resets_log,
             sweeping: reason.is_some(),
         },
         reason,
@@ -445,13 +482,24 @@ mod tests {
         // Unknown commands count as writes.
         assert!(assess("MYMODULE.DOTHING x").impact.writes);
         assert!(!assess("").impact.writes);
+        assert!(!assess("ACL LOG 10").impact.writes);
+        assert!(assess("acl log reset").impact.writes);
     }
 
     #[test]
     fn connection_holding_commands_are_refused() {
-        assert!(refused("subscribe").is_some());
+        let refused = |line: &str| refused(&crate::db::redis::parse::tokenize(line).unwrap());
+        assert!(refused("subscribe ch").is_some());
         assert!(refused("monitor").is_some());
-        assert!(refused("get").is_none());
+        assert!(refused("get k").is_none());
+        assert!(refused("CLIENT REPLY OFF").is_some());
+        assert!(refused("client tracking on").is_some());
+        assert!(refused("READONLY").is_some());
+        assert!(refused("client list").is_none());
+        assert!(refused("BLPOP q 0").is_some());
+        assert!(refused("wait 1 0").is_some());
+        assert!(refused("XREAD BLOCK 0 STREAMS s $").is_some());
+        assert!(refused("XREAD COUNT 5 STREAMS s 0").is_none());
         assert_eq!(
             command_name(&[b"CLIENT".to_vec(), b"LIST".to_vec()]),
             "client|list"

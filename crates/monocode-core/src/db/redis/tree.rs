@@ -102,8 +102,9 @@ pub fn flatten(
     out
 }
 
-/// The pattern matching every key in a folder (`user:42:*`), glob
-/// characters in the path escaped.
+/// The pattern matching every key in a folder (`user:42:?*`), glob
+/// characters in the path escaped. A key named the path itself (`user:42:`)
+/// sits beside the folder, not in it, so at least one more byte is required.
 pub fn folder_pattern(path: &str) -> String {
     let mut out = String::new();
     for c in path.chars() {
@@ -112,8 +113,63 @@ pub fn folder_pattern(path: &str) -> String {
         }
         out.push(c);
     }
-    out.push('*');
+    out.push_str("?*");
     out
+}
+
+/// [`folder_pattern`] built from the bytes of a key in the folder, so a
+/// folder of binary keys matches them: bytes that are not UTF-8 read as
+/// `\xHH`, which [`super::parse::pattern_bytes`] turns back into the byte.
+/// Falls back to the shown path when no listed key is in the folder or the
+/// separator does not read the same escaped.
+pub fn folder_pattern_in(keys: &[KeyInfo], path: &str, separator: &str) -> String {
+    let plain = !separator.is_empty()
+        && separator
+            .chars()
+            .all(|c| !matches!(c, '"' | '\\') && !c.is_control());
+    let parts = path.matches(separator).count();
+    let raw = plain
+        .then(|| keys.iter().find(|k| k.name.starts_with(path)))
+        .flatten()
+        .and_then(|key| prefix_through(&key.raw, separator.as_bytes(), parts));
+    let Some(raw) = raw else {
+        return folder_pattern(path);
+    };
+    let mut out = String::new();
+    for chunk in raw.utf8_chunks() {
+        for c in chunk.valid().chars() {
+            if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        for b in chunk.invalid() {
+            out.push_str(&format!("\\x{b:02x}"));
+        }
+    }
+    out.push_str("?*");
+    out
+}
+
+/// `raw` up to and including the `n`th `separator`.
+fn prefix_through<'a>(raw: &'a [u8], separator: &[u8], n: usize) -> Option<&'a [u8]> {
+    if n == 0 || separator.is_empty() {
+        return None;
+    }
+    let mut seen = 0;
+    let mut i = 0;
+    while i + separator.len() <= raw.len() {
+        if raw[i..].starts_with(separator) {
+            seen += 1;
+            i += separator.len();
+            if seen == n {
+                return Some(&raw[..i]);
+            }
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 /// "3h", "12m", "40s", "2d"; `None` without expiry.
@@ -176,8 +232,30 @@ mod tests {
         let open = flatten(&tree, ":", 2, &|p| p == "user:" || p == "a:");
         assert_eq!(labels(&open), ["a/", "b/", "user/", "1", "2", "plain"]);
         assert!(matches!(open[0], Flat::Folder { depth: 2, .. }));
-        assert_eq!(folder_pattern("a*b:"), "a\\*b:*");
+        assert_eq!(folder_pattern("a*b:"), "a\\*b:?*");
         assert_eq!(thousands(12345), "12,345");
         assert_eq!(ttl_text(7_200_000).as_deref(), Some("2h"));
+    }
+
+    #[test]
+    fn folder_patterns_of_binary_keys_keep_their_bytes() {
+        let binary = KeyInfo {
+            raw: b"\xffcache:1".to_vec(),
+            name: super::super::key_text(b"\xffcache:1"),
+            kind: "string".into(),
+            ttl_ms: -1,
+        };
+        assert_eq!(binary.name, "\\xffcache:1");
+        let keys = vec![binary, key("user:1"), key("a*b:c")];
+        let pattern = folder_pattern_in(&keys, "\\xffcache:", ":");
+        assert_eq!(pattern, "\\xffcache:?*");
+        assert_eq!(
+            super::super::parse::pattern_bytes(&pattern),
+            b"\xffcache:?*"
+        );
+        assert_eq!(folder_pattern_in(&keys, "user:", ":"), "user:?*");
+        assert_eq!(folder_pattern_in(&keys, "a*b:", ":"), "a\\*b:?*");
+        // No listed key in the folder: the shown path.
+        assert_eq!(folder_pattern_in(&keys, "gone:", ":"), "gone:?*");
     }
 }

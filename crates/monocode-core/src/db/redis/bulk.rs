@@ -91,7 +91,7 @@ impl RedisConnection {
         let mut cmd = ::redis::cmd("SCAN");
         cmd.arg(cursor)
             .arg("MATCH")
-            .arg(pattern)
+            .arg(super::parse::pattern_bytes(pattern))
             .arg("COUNT")
             .arg(1000);
         if let Some(kind) = kind {

@@ -400,6 +400,11 @@ impl RedisView {
         self.source().is_some_and(|s| s.production)
     }
 
+    /// The pattern of a folder of the browser's tree, from its keys' bytes.
+    fn folder_pattern(&self, path: &str) -> String {
+        core::tree::folder_pattern_in(&self.browser.keys, path, &self.separator())
+    }
+
     fn separator(&self) -> String {
         self.source()
             .map(core::separator)
@@ -796,13 +801,13 @@ impl RedisView {
             ("key-ttl", MenuTarget::Key(info)) => self.ask_ttl(&info, window, cx),
             ("key-delete", MenuTarget::Key(info)) => self.ask_delete_key(&info, window, cx),
             ("folder-filter", MenuTarget::Folder(path)) => {
-                self.filter_to(core::tree::folder_pattern(&path), cx);
+                self.filter_to(self.folder_pattern(&path), cx);
             }
             ("folder-copy", MenuTarget::Folder(path)) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(core::tree::folder_pattern(&path)));
+                cx.write_to_clipboard(ClipboardItem::new_string(self.folder_pattern(&path)));
             }
             ("folder-delete" | "folder-ttl" | "folder-persist", MenuTarget::Folder(path)) => {
-                let target = core::bulk::Target::pattern(&core::tree::folder_pattern(&path), None);
+                let target = core::bulk::Target::pattern(&self.folder_pattern(&path), None);
                 let action = match id {
                     "folder-delete" => core::bulk::Action::Delete,
                     "folder-ttl" => core::bulk::Action::Expire(0),
@@ -811,7 +816,7 @@ impl RedisView {
                 self.ask_bulk(target, action, window, cx);
             }
             ("folder-group", MenuTarget::Folder(path)) => {
-                let pattern = core::tree::folder_pattern(&path);
+                let pattern = self.folder_pattern(&path);
                 self.ask_save_group(None, pattern, "", window, cx);
             }
             (id, MenuTarget::Group(i)) => self.group_menu_picked(id, i, window, cx),

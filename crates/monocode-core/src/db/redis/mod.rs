@@ -111,6 +111,17 @@ pub fn key_text(raw: &[u8]) -> String {
     }
 }
 
+/// A key's bytes from text a user edited, read the way [`key_text`] wrote
+/// the key: a key that was not UTF-8 is shown escaped (`\xff`), so its new
+/// name is unescaped too; any other key's name is the text itself.
+pub fn key_from_text(text: &str, original: &[u8]) -> Vec<u8> {
+    if std::str::from_utf8(original).is_ok() {
+        text.as_bytes().to_vec()
+    } else {
+        parse::unescape(text)
+    }
+}
+
 /// Above this many entries a hash or set is scanned instead of read whole.
 pub const WHOLE_LIMIT: u64 = 10_000;
 
@@ -148,6 +159,9 @@ pub fn key_statement_all(kind: &str, key: &[u8], length: Option<u64>) -> String 
         "list" => format!("LRANGE {k} 0 -1"),
         "zset" => format!("ZRANGE {k} 0 -1 WITHSCORES"),
         "stream" => format!("XRANGE {k} - +"),
+        // Whole, however big: an export asks for every entry.
+        "hash" => format!("HGETALL {k}"),
+        "set" => format!("SMEMBERS {k}"),
         _ => key_statement(kind, key, length, 0, 1),
     }
 }
@@ -341,7 +355,7 @@ impl RedisConnection {
     ) -> Result<QueryResult, DbError> {
         let args = parse::tokenize(line).map_err(DbError::plain)?;
         let name = commands::command_name(&args);
-        if let Some(why) = commands::refused(&name) {
+        if let Some(why) = commands::refused(&args) {
             return Err(DbError::plain(why));
         }
         let single = |columns: &[&str], value: Option<String>| QueryResult {
@@ -542,7 +556,7 @@ impl RedisConnection {
             let mut cmd = ::redis::cmd("SCAN");
             cmd.arg(cursor);
             if !pattern.is_empty() && pattern != "*" {
-                cmd.arg("MATCH").arg(pattern);
+                cmd.arg("MATCH").arg(parse::pattern_bytes(pattern));
             }
             cmd.arg("COUNT").arg(1000);
             let (next, keys): (u64, Vec<Vec<u8>>) = cmd
@@ -657,7 +671,7 @@ impl RedisConnection {
             let (next, keys): (u64, Vec<Vec<u8>>) = ::redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("MATCH")
-                .arg(pattern)
+                .arg(parse::pattern_bytes(pattern))
                 .arg("COUNT")
                 .arg(1000)
                 .query_async(&mut conn)
@@ -684,7 +698,7 @@ impl RedisConnection {
             let (next, keys): (u64, Vec<Vec<u8>>) = ::redis::cmd("SCAN")
                 .arg(cursor)
                 .arg("MATCH")
-                .arg(pattern)
+                .arg(parse::pattern_bytes(pattern))
                 .arg("COUNT")
                 .arg(1000)
                 .query_async(&mut conn)

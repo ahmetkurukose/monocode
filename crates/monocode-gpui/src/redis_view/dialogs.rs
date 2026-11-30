@@ -545,7 +545,15 @@ impl RedisView {
                     Err(why) => return fail(self, &why, cx),
                 };
                 let mut commands = match kind.as_str() {
-                    "string" => vec![vec![a("SET"), raw.clone(), a(&v(1))]],
+                    // NX: a key made meanwhile is not overwritten either;
+                    // the TTL goes with it, so it never lands on that key.
+                    "string" => {
+                        let mut args = vec![a("SET"), raw.clone(), a(&v(1)), a("NX")];
+                        if let Some(seconds) = ttl {
+                            args.extend([a("EX"), a(&seconds.to_string())]);
+                        }
+                        vec![args]
+                    }
                     "hash" => vec![vec![a("HSET"), raw.clone(), a(&v(1)), a(&v(2))]],
                     "list" => vec![vec![a("RPUSH"), raw.clone(), a(&v(1))]],
                     "set" => vec![vec![a("SADD"), raw.clone(), a(&v(1))]],
@@ -570,11 +578,15 @@ impl RedisView {
                         vec![vec![a("JSON.SET"), raw.clone(), a("$"), a(&v(1))]]
                     }
                 };
-                if let Some(seconds) = ttl {
+                if let Some(seconds) = ttl.filter(|_| kind != "string") {
                     commands.push(vec![a("EXPIRE"), raw.clone(), a(&seconds.to_string())]);
                 }
                 let kind = kind.clone();
-                self.run_commands(commands, Some(raw.clone()), cx, move |this, _, cx| {
+                self.run_commands(commands, Some(raw.clone()), cx, move |this, value, cx| {
+                    if kind == "string" && matches!(value, core::RedisValue::Nil) {
+                        this.say("A key of that name already exists", true);
+                        return;
+                    }
                     this.say(format!("Created {key}"), false);
                     let info = KeyInfo {
                         raw: raw.clone(),
@@ -582,6 +594,7 @@ impl RedisView {
                         kind,
                         ttl_ms: ttl.map_or(-1, |s| s as i64 * 1000),
                     };
+                    this.browser.keys.retain(|k| k.raw != info.raw);
                     this.browser.keys.push(info.clone());
                     let separator = this.separator();
                     this.browser.rebuild(&separator);
@@ -590,11 +603,16 @@ impl RedisView {
                 });
             }
             FormAction::Rename { raw } => {
-                let name = v(0).trim().to_owned();
-                if name.is_empty() || name.as_bytes() == raw.as_slice() {
+                // Text left as it was names the key itself, spaces and all.
+                if core::key_from_text(&v(0), raw) == *raw {
                     return;
                 }
-                let (from, to) = (raw.clone(), name.clone().into_bytes());
+                let to = core::key_from_text(v(0).trim(), raw);
+                if to.is_empty() || to == *raw {
+                    return;
+                }
+                let name = core::key_text(&to);
+                let from = raw.clone();
                 self.run_commands(
                     vec![vec![a("RENAMENX"), from.clone(), to.clone()]],
                     None,

@@ -145,6 +145,72 @@ pub fn quote(arg: &[u8]) -> String {
 
 /// Bytes as redis-cli prints them inside quotes: UTF-8 text stays as it is,
 /// control and invalid bytes become escapes.
+/// A `SCAN MATCH` pattern as bytes: `\xHH` is the byte (so a pattern can
+/// name keys that are not UTF-8); every other backslash pair is left for
+/// the glob, which reads `\*` as a literal star and `\\` as a backslash.
+pub fn pattern_bytes(pattern: &str) -> Vec<u8> {
+    let bytes = pattern.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'x'
+                && i + 3 < bytes.len()
+                && bytes[i + 2].is_ascii_hexdigit()
+                && bytes[i + 3].is_ascii_hexdigit()
+            {
+                out.push(hex(bytes[i + 2]) * 16 + hex(bytes[i + 3]));
+                i += 4;
+            } else {
+                out.extend_from_slice(&bytes[i..i + 2]);
+                i += 2;
+            }
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// The bytes [`escape`] wrote: `\xHH`, `\n`, `\r`, `\t`, `\"` and `\\`
+/// read back; any other text is kept as it is.
+pub fn unescape(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'x'
+                && i + 3 < bytes.len()
+                && bytes[i + 2].is_ascii_hexdigit()
+                && bytes[i + 3].is_ascii_hexdigit()
+            {
+                out.push(hex(bytes[i + 2]) * 16 + hex(bytes[i + 3]));
+                i += 4;
+                continue;
+            }
+            let plain = match next {
+                b'n' => Some(b'\n'),
+                b'r' => Some(b'\r'),
+                b't' => Some(b'\t'),
+                b'"' => Some(b'"'),
+                b'\\' => Some(b'\\'),
+                _ => None,
+            };
+            if let Some(b) = plain {
+                out.push(b);
+                i += 2;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
 pub fn escape(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len());
     escape_into(bytes, &mut out);
@@ -222,7 +288,7 @@ mod tests {
             b"has space".to_vec(),
             b"q\"uote\\".to_vec(),
             vec![0xff, b'a', 0x00, b'\n'],
-            "çağrı".as_bytes().to_vec(),
+            "ş".as_bytes().to_vec(),
             Vec::new(),
         ] {
             let line = format!("GET {}", quote(&raw));
@@ -230,5 +296,14 @@ mod tests {
         }
         assert_eq!(quote(b"user:42"), "user:42");
         assert_eq!(escape(&[b'a', 0xff, b'\n']), "a\\xff\\n");
+        for raw in [
+            vec![b's', 0xff, b'1'],
+            vec![b'"', b'\\', 0x00, 0xfe, b'\t'],
+            "\u{15f}".as_bytes().to_vec(),
+        ] {
+            assert_eq!(unescape(&escape(&raw)), raw);
+        }
+        assert_eq!(pattern_bytes("\\xffa:?*"), b"\xffa:?*");
+        assert_eq!(pattern_bytes("a\\*b\\\\x41"), b"a\\*b\\\\x41");
     }
 }

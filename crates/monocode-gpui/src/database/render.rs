@@ -1314,10 +1314,15 @@ impl DatabaseView {
         let page = console.paging.as_ref().map(|p| {
             (
                 p.page,
-                console
-                    .result
+                // A Redis hash or set is not read by offset: its header
+                // names the next SCAN cursor instead.
+                p.redis
                     .as_ref()
-                    .is_some_and(|r| r.rows.len() >= self.limit),
+                    .is_none_or(|k| monocode_core::db::redis::pages(&k.kind))
+                    && console
+                        .result
+                        .as_ref()
+                        .is_some_and(|r| r.rows.len() >= self.limit),
             )
         });
         let tabs = (console.all.len() > 1).then(|| {

@@ -7,7 +7,9 @@
 use super::*;
 use crate::editor_analysis::{Analysis, Completion, Token};
 pub(super) use monocode_core::db::redis::tree::build_tree;
-use monocode_core::db::redis::tree::{KeyFolder, folder_pattern, thousands, ttl_text};
+use monocode_core::db::redis::tree::{
+    KeyFolder, folder_pattern, folder_pattern_in, thousands, ttl_text,
+};
 use monocode_core::db::redis::{self as core, KeyInfo, KeyMeta};
 
 /// Keys one scan round looks for.
@@ -221,6 +223,15 @@ impl DatabaseView {
 
     fn redis_db(&self, source: &str, db: i64) -> Option<&RedisDb> {
         self.redis.get(source)?.dbs.iter().find(|d| d.index == db)
+    }
+
+    /// The pattern of a folder of `db`'s tree, from its keys' bytes.
+    fn redis_folder_pattern(&self, source: &str, db: i64, path: &str) -> String {
+        let separator = self.redis_separator(source);
+        match self.redis_db(source, db) {
+            Some(state) => folder_pattern_in(&state.keys, path, &separator),
+            None => folder_pattern(path),
+        }
     }
 
     fn redis_db_mut(&mut self, source: &str, db: i64) -> Option<&mut RedisDb> {
@@ -939,10 +950,17 @@ impl DatabaseView {
                     source, db, path, ..
                 },
             ) => {
-                self.set_redis_filter(source, *db, folder_pattern(path), cx);
+                let pattern = self.redis_folder_pattern(source, *db, path);
+                self.set_redis_filter(source, *db, pattern, cx);
             }
-            ("redis-copy-pattern", TreeRow::RedisFolder { path, .. }) => {
-                cx.write_to_clipboard(ClipboardItem::new_string(folder_pattern(path)));
+            (
+                "redis-copy-pattern",
+                TreeRow::RedisFolder {
+                    source, db, path, ..
+                },
+            ) => {
+                let pattern = self.redis_folder_pattern(source, *db, path);
+                cx.write_to_clipboard(ClipboardItem::new_string(pattern));
             }
             (
                 "redis-delete-folder",
@@ -950,7 +968,8 @@ impl DatabaseView {
                     source, db, path, ..
                 },
             ) => {
-                self.ask_delete_matching(source, *db, folder_pattern(path), cx);
+                let pattern = self.redis_folder_pattern(source, *db, path);
+                self.ask_delete_matching(source, *db, pattern, cx);
             }
             ("redis-more", TreeRow::RedisMore(source, db)) => {
                 self.scan_redis(source, *db, true, cx)
@@ -1278,7 +1297,11 @@ impl DatabaseView {
                 self.redis_edit(&source, db, args, Edited::Key(raw), cx);
             }
             PromptAction::Rename { source, db, raw } => {
-                let name = text.trim().as_bytes().to_vec();
+                // Text left as it was names the key itself, spaces and all.
+                if core::key_from_text(&text, &raw) == raw {
+                    return;
+                }
+                let name = core::key_from_text(text.trim(), &raw);
                 if name.is_empty() || name == raw {
                     return;
                 }
@@ -2008,8 +2031,8 @@ mod redis_tests {
 
     #[test]
     fn folder_patterns_escape_globs_and_ttls_read_short() {
-        assert_eq!(folder_pattern("user:"), "user:*");
-        assert_eq!(folder_pattern("a*b:"), "a\\*b:*");
+        assert_eq!(folder_pattern("user:"), "user:?*");
+        assert_eq!(folder_pattern("a*b:"), "a\\*b:?*");
         assert_eq!(ttl_text(-1), None);
         assert_eq!(ttl_text(59_000).as_deref(), Some("59s"));
         assert_eq!(ttl_text(7_200_000).as_deref(), Some("2h"));
