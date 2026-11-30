@@ -30,7 +30,9 @@ use std::rc::Rc;
 // What other features start runs through. The agents' tools are to call
 // `start_for_agent`; nothing outside this module calls any of it yet.
 #[allow(unused_imports)]
-pub(crate) use start::{Outcome, debug, rerun_last, start, start_for_agent, stop};
+pub(crate) use start::{
+    Outcome, debug, rerun_last, start, start_for_agent, start_for_plugin, stop,
+};
 
 /// What was installed on the editors, for the tests to ask directly.
 #[cfg(test)]

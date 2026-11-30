@@ -564,6 +564,11 @@ export interface RunStartParams {
   command?: string;
   /** Replaces the configuration's folder. */
   cwd?: string;
+  /**
+   * Open the dock on the run's tab (default `true`); `false` adds the tab
+   * ("<plugin name>: <command>") without opening the dock.
+   */
+  reveal?: boolean;
 }
 
 export interface RunStartResult {

@@ -162,7 +162,7 @@ or the plugin's data folder; `timeoutMs` defaults to 30 s (at most
 | `terminal.focus` | S N | `terminal:open` | ✓ | `{ terminal }` → `{}` |
 | `terminal.close` | S N | `terminal:open` | ✓ | `{ terminal }` → `{}` |
 | `run.list` | S N | `run:read` | | `{ project? }` → `{ configs, runs }` |
-| `run.start` | S N | `run:control` | ✓ | `{ config?, command?, cwd? }` → `{ run }` |
+| `run.start` | S N | `run:control` | ✓ | `{ config?, command?, cwd?, reveal? }` → `{ run }` |
 | `run.output` | S N | `run:read` | | `{ run, stream? }` → `{ text }`, or `{ stream }` when `stream: true` |
 | `run.stop` | S N | `run:control` | ✓ | `{ run }` → `{}` |
 
@@ -178,8 +178,10 @@ in params); a range's `end` is exclusive. Terminals and runs:
 as its owner; `terminal.read` answers `cursor` as `{ line, column }` from
 0 (`line` null when above the lines returned). Run ids are numbers;
 `run.list` also answers `project`, `run.output` also `truncated` and
-`state`; runs a plugin starts show in the footer and running work, not as
-a dock tab.
+`state`. A run a plugin starts opens in a dock tab like the user's own,
+titled "<plugin name>: <command>"; `run.start` takes `reveal` (default
+true; `false` adds the tab without opening the dock), and it is not the
+project's last run.
 
 ### code, editor
 

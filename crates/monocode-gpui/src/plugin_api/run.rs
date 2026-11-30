@@ -14,12 +14,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{App, Global};
 use monocode_core::code::{
-    run::{
-        self, RunConfig, RunContext, RunEvent, RunId, RunInfo, RunState, StartedBy, builtin_tasks,
-    },
+    run::{RunConfig, RunContext, RunEvent, RunId, RunInfo, RunState, StartedBy, builtin_tasks},
     services::services,
     spawn::Spawn,
-    toolchain::Toolchain,
 };
 use monocode_core::files::path_key;
 use monocode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
@@ -333,42 +330,29 @@ fn start(request: Request, cx: &mut App) {
     if let Some(cwd) = cwd {
         config.cwd = cwd;
     }
-    let setup = context::terminal_setup(&checkout.project, cx);
+    // In a dock tab like the user's own runs, titled with the plugin's name;
+    // `reveal: false` adds the tab without opening the dock.
+    let reveal = request
+        .params
+        .get("reveal")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
+    let plugin = crate::plugin_workers::plugin_name(&request.key, cx);
+    let outcome =
+        crate::run_ui::start_for_plugin(plugin, config, run_context, checkout, reveal, cx);
     cx.spawn(async move |cx| {
-        // Finding the interpreter reads the disk.
-        let (folder, project) = (checkout.folder.clone(), checkout.project.clone());
-        let (resolved, toolchain) = cx
-            .background_executor()
-            .spawn(async move {
-                let toolchain =
-                    Toolchain::for_folder(&setup, Path::new(&folder), Path::new(&project));
-                let resolved = run::resolve(&config, &run_context, &toolchain)
-                    .map_err(|unresolved| format!("{} cannot run. {unresolved}", config.label()));
-                (resolved, toolchain)
-            })
-            .await;
-        cx.update(|cx| {
-            let spawn = match resolved {
-                Ok(spawn) => spawn,
-                Err(sentence) => return request.fail(ErrorCode::ActionFailed, sentence),
-            };
-            // Started here on the UI thread, so the configuration is known
-            // before the registry's `Started` is handled.
-            let started = services().runs().start_headless(
-                spawn,
-                Path::new(&checkout.folder),
-                StartedBy::User,
-                &toolchain,
-            );
-            match started {
-                Ok(id) => {
-                    if let Some(from) = from {
-                        cx.default_global::<Runs>().configs.insert(id, from);
-                    }
-                    request.ok(json!({ "run": id.0 }));
+        let started = outcome
+            .recv()
+            .await
+            .unwrap_or_else(|_| Err("The run did not start.".into()));
+        cx.update(|cx| match started {
+            Ok(id) => {
+                if let Some(from) = from {
+                    cx.default_global::<Runs>().configs.insert(id, from);
                 }
-                Err(sentence) => request.fail(ErrorCode::ActionFailed, sentence),
+                request.ok(json!({ "run": id.0 }));
             }
+            Err(sentence) => request.fail(ErrorCode::ActionFailed, sentence),
         });
     })
     .detach();

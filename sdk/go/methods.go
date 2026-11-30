@@ -456,6 +456,9 @@ type RunStart struct {
 	Config  string `json:"config,omitempty"`
 	Command string `json:"command,omitempty"`
 	Cwd     string `json:"cwd,omitempty"`
+	// Reveal opens the dock on the run's tab; nil means true. The tab is
+	// titled "<plugin name>: <command>" either way.
+	Reveal *bool `json:"reveal,omitempty"`
 }
 
 // RunOutput is a run's output so far, without escape codes.

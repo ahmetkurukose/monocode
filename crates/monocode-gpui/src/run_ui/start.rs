@@ -166,6 +166,33 @@ pub(crate) fn start_for_agent(
     )
 }
 
+/// Runs `config` in a dock tab for a plugin: the tab's title starts with
+/// the plugin's name ("Test Runner: npm test"), the dock opens on it only
+/// when `reveal`, and the project's last run is left alone. A finished tab
+/// of the same configuration makes way for the new one.
+pub(crate) fn start_for_plugin(
+    plugin: String,
+    config: RunConfig,
+    context: RunContext,
+    checkout: Checkout,
+    reveal: bool,
+    cx: &mut App,
+) -> Outcome {
+    begin_in(
+        Request {
+            target: Target::Config { config, context },
+            checkout,
+            by: StartedBy::User,
+            debug: false,
+        },
+        Some(GroupTab {
+            group: plugin,
+            reveal,
+        }),
+        cx,
+    )
+}
+
 /// Starts the last thing the user ran again, in its tab if that is still
 /// open. False when nothing has been run yet.
 pub(crate) fn rerun_last(cx: &mut App) -> bool {

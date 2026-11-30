@@ -627,8 +627,12 @@ P2, smaller follow-ups:
 
 - [ ] Project-scoped settings on the project's settings page (stored by
       project path in the plugin's object today); number bounds.
-- [ ] Runs a plugin starts as dock tabs; `run.stop` limited to a plugin's
-      own runs if that proves wanted.
+- [x] Runs a plugin starts open as dock tabs ("<plugin>: <command>",
+      `reveal`), never the project's last run; `run.stop` stays open to
+      any run (decided 2026-11-30).
+- [x] Plugin status items share one footer chip, "Plugins" (with a count
+      when several are shown, coloured by the most urgent), whose list
+      shows each item with its plugin's name; a row runs its command.
 - [ ] Decorations and terminals of a plugin cleared when it is turned off;
       an `error` agent status.
 - [ ] `plugin open`, `dev request`/`hook`/`tool`, `plugin_check`/`shot`/

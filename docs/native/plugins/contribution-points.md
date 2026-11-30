@@ -337,10 +337,13 @@ event is delivered only with the capability of its domain
 "statusItems": [{ "id": "health", "text": "Cluster", "icon": "server", "tooltip": "Cluster health", "command": "open" }]
 ```
 
-A footer chip registered through `code_shell::chips`
-(`crates/monocode-gpui/src/code_shell/chips.rs`). The manifest gives its
-initial state; the worker updates `text`, `icon`, `tone` and `tooltip` with
-`statusItem.update`. Clicking runs `command`, which must be one of the
+A row in the footer's one "Plugins" chip, shared by every plugin
+(`code_shell::chips`, `crates/monocode-gpui/src/code_shell/chips.rs`): the
+chip shows "Plugins" (with a count when several items are shown) in the
+most urgent item's tone, and its list shows each item's text with its
+plugin's name. The manifest gives the initial state; the worker updates
+`text`, `tone` and `tooltip` with `statusItem.update` (`hidden: true`
+removes the row). Choosing a row runs `command`, which must be one of the
 plugin's own commands. Text at most 32 characters.
 
 ## 11. `settings` (P2, script)

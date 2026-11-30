@@ -21,7 +21,7 @@ use monocode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
 use serde_json::{Value, json};
 
 use crate::code_editor::{DocumentEvent, DocumentInfo, HubEvent};
-use crate::code_shell::chips::{self, ChipState, FooterChip, Tone};
+use crate::code_shell::chips::{self, ChipItem, ChipState, FooterChip, Tone};
 
 /// Restarts of a resident worker after crashes, and the waits before them.
 const BACKOFF: [Duration; 3] = [
@@ -311,7 +311,7 @@ fn handle(ask: Ask, cx: &mut App) {
             cx.global_mut::<Workers>()
                 .statuses
                 .insert((key.clone(), id.clone()), status);
-            register_chip(&key, &id, cx);
+            register_chip(cx);
         }
         Ask::Exited(key) => exited(key, cx),
         Ask::Call(request) => crate::plugin_api::call(request, cx),
@@ -328,7 +328,7 @@ fn tone_of(name: &str) -> Tone {
     }
 }
 
-fn plugin_name(key: &str, cx: &App) -> String {
+pub(crate) fn plugin_name(key: &str, cx: &App) -> String {
     cx.try_global::<crate::plugins::Plugins>()
         .and_then(|p| p.list.iter().find(|x| x.key() == key))
         .and_then(|p| p.manifest().map(|m| m.name.clone()))
@@ -378,54 +378,101 @@ fn show_notice(text: String, cx: &mut App) {
     }
 }
 
-/// Chip ids are `&'static str`: each plugin status item's id is made
-/// static once and reused.
-fn chip_id(key: &str, id: &str) -> &'static str {
-    static IDS: LazyLock<Mutex<HashMap<String, &'static str>>> = LazyLock::new(Default::default);
-    let name = format!("plugin:{key}/{id}");
-    let mut ids = IDS.lock().unwrap_or_else(|e| e.into_inner());
-    ids.entry(name.clone())
-        .or_insert_with(|| Box::leak(name.into_boxed_str()))
+/// The footer's one chip for every plugin status item: "Plugins", coloured
+/// by the most urgent item, opening a list of the items with their
+/// plugin's name; choosing one runs its command.
+const PLUGINS_CHIP: &str = "plugins";
+
+/// Separates a plugin key from a status item id in a list row's id.
+const ROW_SEPARATOR: char = '\u{1f}';
+
+/// The status items to show, by plugin name, then item.
+fn shown_statuses(cx: &App) -> Vec<(String, String, Status)> {
+    let Some(workers) = cx.try_global::<Workers>() else {
+        return Vec::new();
+    };
+    let mut shown: Vec<(String, String, Status)> = workers
+        .statuses
+        .iter()
+        .filter(|(_, s)| !s.hidden && !s.text.is_empty())
+        .map(|((key, id), s)| (key.clone(), id.clone(), s.clone()))
+        .collect();
+    shown.sort_by_cached_key(|(key, id, _)| (plugin_name(key, cx).to_lowercase(), id.clone()));
+    shown
 }
 
-fn register_chip(key: &str, id: &str, cx: &mut App) {
-    let chip_id = chip_id(key, id);
-    // An item with a command is a button: a click runs it.
-    let direct = cx
-        .try_global::<Workers>()
-        .and_then(|w| w.statuses.get(&(key.to_owned(), id.to_owned())))
-        .is_some_and(|s| s.command.is_some());
-    let (key_s, id_s) = (key.to_owned(), id.to_owned());
-    let state = Rc::new(move |cx: &App| {
-        let status = cx
-            .try_global::<Workers>()?
-            .statuses
-            .get(&(key_s.clone(), id_s.clone()))?;
-        (!status.hidden && !status.text.is_empty()).then(|| ChipState {
+fn urgency(tone: Tone) -> u8 {
+    match tone {
+        Tone::Quiet => 0,
+        Tone::Good => 1,
+        Tone::Busy => 2,
+        Tone::Warning => 3,
+        Tone::Error => 4,
+    }
+}
+
+/// Registers the chip (again): its state and rows are read live, so this
+/// only makes the footer draw it.
+fn register_chip(cx: &mut App) {
+    let state = Rc::new(|cx: &App| {
+        let shown = shown_statuses(cx);
+        if shown.is_empty() {
+            return None;
+        }
+        let tone = shown
+            .iter()
+            .map(|(_, _, s)| s.tone)
+            .max_by_key(|tone| urgency(*tone))
+            .unwrap_or_default();
+        let tooltip = shown
+            .iter()
+            .map(|(key, _, s)| format!("{}: {}", plugin_name(key, cx), s.text))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(ChipState {
             icon: "package",
-            text: SharedString::from(status.text.clone()),
-            tone: status.tone,
-            tooltip: SharedString::from(status.tooltip.clone()),
+            text: SharedString::from(if shown.len() == 1 {
+                "Plugins".to_owned()
+            } else {
+                format!("Plugins {}", shown.len())
+            }),
+            tone,
+            tooltip: SharedString::from(tooltip),
         })
     });
-    let (key_p, id_p) = (key.to_owned(), id.to_owned());
+    let items = Rc::new(|cx: &App| {
+        shown_statuses(cx)
+            .into_iter()
+            .map(|(key, id, status)| ChipItem {
+                id: SharedString::from(format!("{key}{ROW_SEPARATOR}{id}")),
+                title: SharedString::from(status.text.clone()),
+                detail: Some(SharedString::from(plugin_name(&key, cx))),
+                icon: Some("package"),
+                tone: status.tone,
+                actions: Vec::new(),
+            })
+            .collect()
+    });
     chips::register(
         FooterChip {
-            id: chip_id,
-            label: "Plugin status",
+            id: PLUGINS_CHIP,
+            label: "Plugins",
             state,
-            items: Rc::new(|_| Vec::new()),
-            // A click runs the item's command, if it has one.
-            pick: Rc::new(move |_, _, cx| {
+            items,
+            // A row runs its item's command, if it has one.
+            pick: Rc::new(|row, _, cx| {
+                let Some((key, id)) = row.split_once(ROW_SEPARATOR) else {
+                    return;
+                };
                 let command = cx
                     .try_global::<Workers>()
-                    .and_then(|w| w.statuses.get(&(key_p.clone(), id_p.clone())))
+                    .and_then(|w| w.statuses.get(&(key.to_owned(), id.to_owned())))
                     .and_then(|s| s.command.clone());
                 if let Some(command) = command {
-                    invoke(key_p.clone(), command, cx);
+                    invoke(key.to_owned(), command, cx);
                 }
             }),
-            direct,
+            direct: false,
         },
         cx,
     );
@@ -500,8 +547,8 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
     workers
         .granted_settings
         .retain(|key, _| wanted.contains(key));
-    for (key, id) in removed_chips {
-        chips::unregister(chip_id(&key, &id), cx);
+    if !removed_chips.is_empty() {
+        register_chip(cx);
     }
     for key in resident {
         // Declared items show at once, with their manifest text.
@@ -523,7 +570,7 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
                 .statuses
                 .entry((key.clone(), id.clone()))
                 .or_insert(status);
-            register_chip(&key, &id, cx);
+            register_chip(cx);
         }
         ensure(key, cx, |_, _| {});
     }
