@@ -128,6 +128,107 @@ pub(crate) fn run_turn(
     );
 }
 
+/// Start the Claude Code process the next turn of this conversation will run
+/// in, so that turn need not wait for it. `settings` are what the composer
+/// would launch with now; anything that would change the launch on the way
+/// (a new worktree, a handoff, a Mono) is left to the turn.
+pub(crate) fn prewarm(summary: Session, mut settings: Settings) {
+    let Some(kind) = Kind::parse(&summary.provider).filter(|kind| *kind == Kind::Claude) else {
+        return;
+    };
+    if settings.mono.is_some()
+        || settings.handoff.is_some()
+        || settings.pending_provider_switch.is_some()
+        || settings.worktree_removed
+        || (settings.new_worktree && settings.worktree_cwd.is_none())
+    {
+        return;
+    }
+    let cwd = settings
+        .worktree_cwd
+        .clone()
+        .unwrap_or_else(|| summary.cwd.clone());
+    if monocode_core::worktree::remove::ensure_not_being_removed(&cwd).is_err() {
+        return;
+    }
+    let (Some(binary), Ok(executable)) = (provider::resolve(kind), std::env::current_exe()) else {
+        return;
+    };
+    settings.operator_enabled |= settings.operator;
+    if tool_environment(summary.id, &summary.cwd, &cwd, &mut settings).is_err() {
+        return;
+    }
+    let Ok(visual) = monocode_core::visual_bridge::session_environment(summary.id, &executable)
+    else {
+        return;
+    };
+    settings.environment.extend(visual);
+    let request = Request {
+        kind,
+        binary,
+        cwd: cwd.into(),
+        prompt: String::new(),
+        provider_id: summary.provider_id.clone(),
+        model: settings.model.clone(),
+        settings,
+    };
+    monocode_core::process::owned_by(summary.id, || provider::prewarm(request));
+}
+
+/// The app's tool bridges a turn of this session reaches: its data sources,
+/// code tools and browser. Transport only: credentials never enter saved
+/// conversation settings.
+fn tool_environment(
+    session: i64,
+    project: &str,
+    cwd: &str,
+    settings: &mut Settings,
+) -> Result<(), String> {
+    // The user's Database-view data sources, scoped to the session's
+    // project. Sources belong to projects, and a session's worktree is
+    // usually not inside its project, so the project's path is the one
+    // given, not the worktree's.
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    if let Ok(environment) = monocode_core::db_bridge::environment(session, project, &executable) {
+        settings.environment.extend(environment);
+    }
+    // The code tools, for a session in a local folder: the capability
+    // holds the folder it runs in and its project, and opens only those.
+    if monocode_core::code::bridge::enabled() && cwd != "~" {
+        let (folder, project) = (std::path::Path::new(cwd), std::path::Path::new(project));
+        if let Ok(environment) =
+            monocode_core::code::bridge::environment(session, folder, project, &executable)
+        {
+            settings.environment.extend(environment);
+        }
+    }
+    // The app's browser, for a local session: the capability holds its
+    // project, whose pages it sees with those it opens (K21). With the
+    // external CDP endpoint on, its address goes in the environment too,
+    // never on a command line (K27).
+    if cwd != "~" {
+        use monocode_core::browser::{Scope, bridge, proxy};
+        let project = std::path::Path::new(project);
+        if bridge::enabled() {
+            if let Ok(environment) = bridge::environment(session, project, &executable) {
+                settings.environment.extend(environment);
+            }
+        }
+        if proxy::enabled() {
+            let scope = Scope {
+                session,
+                project: project.to_string_lossy().into_owned(),
+            };
+            if let Ok(endpoint) = proxy::endpoint(&scope) {
+                settings
+                    .environment
+                    .insert(bridge::ENV_CDP.into(), endpoint);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn run_turn_using(
     input: TurnInput,
     controls: std::sync::mpsc::Receiver<Control>,
@@ -623,60 +724,9 @@ fn run_turn_using(
         } else {
             None
         };
-        // The user's Database-view data sources, scoped to the session's
-        // project. Sources belong to projects, and a session's worktree is
-        // usually not inside its project, so the project's path is the one
-        // given, not the worktree's. Transport only, like the visual one.
         if !settings.text_only && !raw_native_command {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            if let Ok(environment) =
-                monocode_core::db_bridge::environment(summary.id, &summary.cwd, &executable)
-            {
-                settings.environment.extend(environment);
-            }
-        }
-        // The code tools, for a session in a local folder: the capability
-        // holds the folder it runs in and its project, and opens only those.
-        if !settings.text_only
-            && !raw_native_command
-            && monocode_core::code::bridge::enabled()
-            && cwd != "~"
-        {
-            let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-            let (folder, project) = (
-                std::path::Path::new(cwd),
-                std::path::Path::new(&summary.cwd),
-            );
-            if let Ok(environment) =
-                monocode_core::code::bridge::environment(summary.id, folder, project, &executable)
-            {
-                settings.environment.extend(environment);
-            }
-        }
-        // The app's browser, for a local session: the capability holds its
-        // project, whose pages it sees with those it opens (K21). With the
-        // external CDP endpoint on, its address goes in the environment too,
-        // never on a command line (K27).
-        if !settings.text_only && !raw_native_command && cwd != "~" {
-            use monocode_core::browser::{Scope, bridge, proxy};
-            let project = std::path::Path::new(&summary.cwd);
-            if bridge::enabled() {
-                let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                if let Ok(environment) = bridge::environment(summary.id, project, &executable) {
-                    settings.environment.extend(environment);
-                }
-            }
-            if proxy::enabled() {
-                let scope = Scope {
-                    session: summary.id,
-                    project: project.to_string_lossy().into_owned(),
-                };
-                if let Ok(endpoint) = proxy::endpoint(&scope) {
-                    settings
-                        .environment
-                        .insert(bridge::ENV_CDP.into(), endpoint);
-                }
-            }
+            let cwd = cwd.to_owned();
+            tool_environment(summary.id, &summary.cwd, &cwd, &mut settings)?;
         }
         if let Some(visual_bridge) = &visual_bridge {
             let executable = std::env::current_exe().map_err(|e| e.to_string())?;

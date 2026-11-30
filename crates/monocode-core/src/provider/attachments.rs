@@ -106,10 +106,16 @@ mod tests {
             model: None,
             settings: Settings::default(),
         };
-        assert_eq!(request.acp_content().unwrap()[0]["text"], "Summarize this page");
+        assert_eq!(
+            request.acp_content().unwrap()[0]["text"],
+            "Summarize this page"
+        );
         request.settings.extra_instructions = Some("You are the Copilot.".into());
         let blocks = request.acp_content().unwrap();
-        assert_eq!(blocks[0]["text"], "<instructions>\nYou are the Copilot.\n</instructions>");
+        assert_eq!(
+            blocks[0]["text"],
+            "<instructions>\nYou are the Copilot.\n</instructions>"
+        );
         assert_eq!(blocks[1]["text"], "Summarize this page");
     }
 }

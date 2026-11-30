@@ -224,6 +224,58 @@ impl Drop for Server {
     }
 }
 
+fn capability(
+    sessions: &mut HashMap<i64, SessionCapability>,
+    session: i64,
+) -> &mut SessionCapability {
+    sessions
+        .entry(session)
+        .or_insert_with(|| SessionCapability {
+            token: format!(
+                "{:032x}{:032x}",
+                rand::random::<u128>(),
+                rand::random::<u128>()
+            ),
+            generation: 0,
+            active: None,
+            receipts: HashMap::new(),
+        })
+}
+
+/// What [`Server::environment`] gives a turn of `session`, without starting
+/// one: a process started ahead of the turn carries the same capability.
+pub fn session_environment(
+    session: i64,
+    executable: &std::path::Path,
+) -> Result<HashMap<String, String>, String> {
+    let hub = hub()?;
+    let token = {
+        let mut sessions = hub
+            .sessions
+            .lock()
+            .map_err(|_| "Visual session unavailable")?;
+        capability(&mut sessions, session).token.clone()
+    };
+    Ok(environment(&hub.endpoint, &token, session, executable))
+}
+
+fn environment(
+    endpoint: &str,
+    token: &str,
+    session: i64,
+    executable: &std::path::Path,
+) -> HashMap<String, String> {
+    HashMap::from([
+        (ENV_ENDPOINT.into(), endpoint.to_owned()),
+        (ENV_TOKEN.into(), token.to_owned()),
+        (ENV_SESSION.into(), session.to_string()),
+        (
+            ENV_EXECUTABLE.into(),
+            executable.to_string_lossy().into_owned(),
+        ),
+    ])
+}
+
 impl Server {
     pub fn start(session: i64) -> Result<Self, String> {
         let hub = hub()?;
@@ -233,18 +285,7 @@ impl Server {
                 .sessions
                 .lock()
                 .map_err(|_| "Visual session unavailable")?;
-            let capability = sessions
-                .entry(session)
-                .or_insert_with(|| SessionCapability {
-                    token: format!(
-                        "{:032x}{:032x}",
-                        rand::random::<u128>(),
-                        rand::random::<u128>()
-                    ),
-                    generation: 0,
-                    active: None,
-                    receipts: HashMap::new(),
-                });
+            let capability = capability(&mut sessions, session);
             if capability.active.is_some() {
                 return Err("A visual session turn is already active".into());
             }
@@ -266,15 +307,7 @@ impl Server {
     }
 
     pub fn environment(&self, executable: &std::path::Path) -> HashMap<String, String> {
-        HashMap::from([
-            (ENV_ENDPOINT.into(), self.hub.endpoint.clone()),
-            (ENV_TOKEN.into(), self.token.clone()),
-            (ENV_SESSION.into(), self.session.to_string()),
-            (
-                ENV_EXECUTABLE.into(),
-                executable.to_string_lossy().into_owned(),
-            ),
-        ])
+        environment(&self.hub.endpoint, &self.token, self.session, executable)
     }
 
     pub fn drain(&self) -> Vec<Publication> {

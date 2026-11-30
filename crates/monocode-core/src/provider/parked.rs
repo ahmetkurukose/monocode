@@ -481,6 +481,82 @@ pub(super) fn put(wire: Wire, mut protocol: Protocol) {
     });
     drop(pool);
     enforce_idle_limit();
+    watch();
+}
+/// Start a turn's process ahead of it and park it under the key the turn
+/// will look for. A new conversation's process opens `session`, which the
+/// turn then takes over.
+pub(super) fn prewarm(mut command: Command, mut request: Request, session: Option<String>) {
+    let key = key(&request);
+    static STARTING: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    let starting = STARTING.get_or_init(Default::default);
+    if LIMIT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    // Still being typed: the waiting process waits longer.
+    if let Some(parked) = idle_pool()
+        .lock()
+        .unwrap()
+        .iter_mut()
+        .find(|p| p.key == key)
+    {
+        parked.at = Instant::now();
+        return;
+    }
+    if !starting.lock().unwrap().insert(key.clone()) {
+        return;
+    }
+    struct Started<'a>(&'a Mutex<std::collections::HashSet<String>>, String);
+    impl Drop for Started<'_> {
+        fn drop(&mut self) {
+            self.0.lock().unwrap().remove(&self.1);
+        }
+    }
+    let _started = Started(starting, key.clone());
+    if request.provider_id.is_some() {
+        // An older configuration of this session must not run beside it.
+        discard_session(&request);
+    }
+    // Whatever else this conversation left idle was set up differently.
+    if let Some(owner) = process::owner() {
+        let replaced: Vec<_> = {
+            let mut pool = idle_pool().lock().unwrap();
+            let (replaced, kept) = std::mem::take(&mut *pool)
+                .into_iter()
+                .partition(|p| !p.remote() && p.owner == Some(owner));
+            *pool = kept;
+            replaced
+        };
+        drop(replaced);
+    }
+    let Ok(mut wire) = Wire::spawn(&mut command, &request) else {
+        return;
+    };
+    if write_json(
+        &mut wire.stdin,
+        json!({"type":"control_request","request_id":"native-init","request":{"subtype":"initialize"}}),
+    )
+    .is_err()
+    {
+        return;
+    }
+    if session.is_some() {
+        request.provider_id = session;
+    }
+    process::mark_idle(wire.child.id(), true);
+    idle_pool().lock().unwrap().push(Parked {
+        wire,
+        protocol: Protocol::new(request),
+        key,
+        backlog: Default::default(),
+        at: Instant::now(),
+        owner: process::owner(),
+    });
+    enforce_idle_limit();
+    watch();
+}
+/// Expire idle processes and announce Remote Control turns, once a second.
+fn watch() {
     static WATCH: OnceLock<()> = OnceLock::new();
     WATCH.get_or_init(|| {
         thread::spawn(|| loop {
@@ -835,6 +911,94 @@ for line in sys.stdin:
         request.settings.account = Default::default();
         request.cwd = dir.path().join("other");
         assert_ne!(original, key(&request));
+        configure(0);
+        idle_pool().lock().unwrap().clear();
+    }
+
+    #[test]
+    fn a_new_conversation_sends_its_first_message_to_the_process_started_while_typing() {
+        const CHILD: &str = "MONOCODE_PARKED_PREWARM_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // The idle limit and pool are process-wide; see the reuse test.
+            let output = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "provider::parked::tests::a_new_conversation_sends_its_first_message_to_the_process_started_while_typing",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let binary = dir.path().join("claude");
+        let trace = dir.path().join("starts");
+        std::fs::write(
+            &binary,
+            format!(
+                r#"#!/usr/bin/env python3
+import json,sys
+with open({:?},'a') as f: f.write(' '.join(sys.argv[1:])+'\n')
+session=sys.argv[sys.argv.index('--session-id')+1]
+def send(v): print(json.dumps(v),flush=True)
+for line in sys.stdin:
+ v=json.loads(line)
+ if v.get('type')=='control_request':
+  send({{'type':'control_response','response':{{'subtype':'success','request_id':v['request_id']}}}})
+ elif v.get('type')=='user':
+  send({{'type':'system','subtype':'init','session_id':session}})
+  send({{'type':'assistant','session_id':session,'parent_tool_use_id':None,'message':{{'id':'m','role':'assistant','content':[{{'type':'text','text':'ok'}}]}}}})
+  send({{'type':'result','subtype':'success','session_id':session,'result':'ok'}})
+"#,
+                trace.to_str().unwrap()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        configure(1);
+        let request = Request {
+            kind: Kind::Claude,
+            binary,
+            cwd: dir.path().into(),
+            prompt: String::new(),
+            provider_id: None,
+            model: None,
+            settings: Settings::default(),
+        };
+        crate::process::owned_by(42, || {
+            // Typing asks again; one process answers both.
+            crate::provider::prewarm(request.clone());
+            crate::provider::prewarm(request.clone());
+        });
+        assert_eq!(idle_pool().lock().unwrap().len(), 1);
+        let mut sessions = Vec::new();
+        let turn = Request {
+            prompt: "hello".into(),
+            ..request
+        };
+        crate::process::owned_by(42, || {
+            run(turn, Arc::new(AtomicBool::new(false)), |events| {
+                for event in events {
+                    if let Event::SessionId(id) = event {
+                        sessions.push(id);
+                    }
+                }
+                Ok(())
+            })
+        })
+        .unwrap();
+        let starts = std::fs::read_to_string(&trace).unwrap();
+        assert_eq!(starts.lines().count(), 1, "{starts}");
+        assert!(!sessions.is_empty());
+        assert!(sessions.iter().all(|id| id == &sessions[0]));
+        assert!(starts.contains(&format!("--session-id {}", sessions[0])));
         configure(0);
         idle_pool().lock().unwrap().clear();
     }

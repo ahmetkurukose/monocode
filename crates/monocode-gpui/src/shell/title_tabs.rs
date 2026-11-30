@@ -256,13 +256,23 @@ impl Shell {
         if replace {
             self.leave_app_views(cx);
         }
+        let mut closed = HashSet::new();
         for tab in &closing {
             if let TitleTab::Session(id) = tab {
                 for pane in self.title_tab_panes(std::slice::from_ref(tab)) {
                     self.remember_closed_tab(pane, cx);
+                    closed.insert(pane);
                 }
                 self.workspace.close(*id);
             }
+        }
+        // A closed conversation's idle agent, prewarmed or left from its last
+        // turn, stops now instead of when it expires. Running turns go on.
+        closed.retain(|id| self.workspace.tab_of(*id).is_none());
+        if !closed.is_empty() {
+            cx.background_executor()
+                .spawn(async move { monocode_core::provider::retire_idle_sessions(&closed) })
+                .detach();
         }
         self.workspace
             .title_order

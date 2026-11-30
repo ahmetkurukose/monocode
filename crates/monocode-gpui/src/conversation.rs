@@ -242,6 +242,8 @@ pub(crate) struct Conversation {
     /// The prompt that started the running turn, and when. Stopping it
     /// within [`QUICK_STOP`] puts the prompt back in the composer.
     last_launch: Option<(String, std::time::Instant)>,
+    /// When the composer last asked for the next turn's process ahead of time.
+    prewarmed_at: Option<std::time::Instant>,
     /// Files this session's edit tools changed, across its whole history.
     session_edits: Vec<String>,
     /// Where `session_edits` stand in Git: uncommitted ones show the pill.
@@ -549,6 +551,9 @@ impl Conversation {
                 this.draft_has_value = has_value;
                 cx.notify();
             }
+            if has_value {
+                this.prewarm_turn(cx);
+            }
             this.open_typed_btw(cx);
         });
         input.update(cx, |input, _| input.set_alternate_submit(true));
@@ -711,6 +716,7 @@ impl Conversation {
             git_action_anchor: AnchorSlot::default(),
             history_anchor: AnchorSlot::default(),
             last_launch: None,
+            prewarmed_at: None,
             session_edits: Vec::new(),
             session_git: Default::default(),
             session_unpushed: false,
@@ -1064,6 +1070,65 @@ impl Conversation {
             },
         )
     }
+    /// The conversation's settings as a turn launched now sends them to the
+    /// provider, before what belongs to that one turn.
+    fn turn_settings(&self, cx: &gpui::App) -> monocode_core::agent::Settings {
+        let mut settings = self.settings.clone();
+        if let Some(model) = self.model_info() {
+            for control in &model.controls {
+                settings
+                    .model_settings
+                    .entry(control.id.clone())
+                    .or_insert_with(|| control.current.clone());
+            }
+        }
+        let preferences = cx.try_global::<crate::settings::Preferences>();
+        settings.disable_claude_hooks = preferences.is_some_and(|p| !p.claude_hooks);
+        settings.claude_chrome = preferences.is_some_and(|p| p.claude_chrome);
+        settings.extra_instructions = self.browser_copilot.as_deref().map(|memory| {
+            crate::modes::copilot_instructions(
+                crate::modes::CopilotMode::from_access(settings.access),
+                memory,
+            )
+        });
+        settings.model = self.model.clone();
+        settings.environment.extend(self.transport_environment(cx));
+        settings
+    }
+    /// Start the process the message being typed will run in, so sending it
+    /// does not wait for the provider to start. Unused, it stops like any
+    /// idle one; asked again while typing, it stays ready.
+    fn prewarm_turn(&mut self, cx: &mut Context<Self>) {
+        if self
+            .prewarmed_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30))
+            || self.summary.provider != Kind::Claude.id()
+            || self.sends_as_follow_up()
+            || !self.history_ready()
+            || self.account_switching
+            || self.settings.remote_control.is_some()
+            || self.settings.mono.is_some()
+            || cx
+                .try_global::<crate::settings::Preferences>()
+                .is_some_and(|p| p.idle_agents == 0)
+        {
+            return;
+        }
+        self.prewarmed_at = Some(std::time::Instant::now());
+        // As `launch_prompt` prepares a turn from the composer.
+        self.attach_account(cx);
+        let mut settings = self.turn_settings(cx);
+        settings.usage_limit = None;
+        settings.operator_enabled |= settings.operator;
+        if settings.orchestrator {
+            settings.plan = true;
+            settings.operator = false;
+        }
+        let summary = self.summary.clone();
+        cx.background_executor()
+            .spawn(async move { crate::runtime::prewarm(summary, settings) })
+            .detach();
+    }
     fn launch_prompt(&mut self, prompt: String, cx: &mut Context<Self>) {
         if self.stopping {
             let mode = if self.settings.orchestrator {
@@ -1158,17 +1223,9 @@ impl Conversation {
         self.app_read_only = self.settings.plan
             || self.settings.orchestrator
             || self.settings.access == AccessMode::ReadOnly;
-        let mut settings = self.settings.clone();
+        let mut settings = self.turn_settings(cx);
         if !from_composer {
             settings.attachments.clear();
-        }
-        if let Some(model) = self.model_info() {
-            for control in &model.controls {
-                settings
-                    .model_settings
-                    .entry(control.id.clone())
-                    .or_insert_with(|| control.current.clone());
-            }
         }
         settings.turn_model = Some(monocode_core::agent::TurnInfo {
             provider: self.summary.provider.clone(),
@@ -1195,20 +1252,6 @@ impl Conversation {
             let base = (settings.prepared_prompt.clone()).unwrap_or_else(|| prompt.to_string());
             settings.prepared_prompt = Some(copilot_hero::page_context(page, &base));
         }
-        settings.disable_claude_hooks = cx
-            .try_global::<crate::settings::Preferences>()
-            .is_some_and(|p| !p.claude_hooks);
-        settings.claude_chrome = cx
-            .try_global::<crate::settings::Preferences>()
-            .is_some_and(|p| p.claude_chrome);
-        settings.extra_instructions = self.browser_copilot.as_deref().map(|memory| {
-            crate::modes::copilot_instructions(
-                crate::modes::CopilotMode::from_access(settings.access),
-                memory,
-            )
-        });
-        settings.model = self.model.clone();
-        settings.environment.extend(self.transport_environment(cx));
         if from_composer {
             settings
                 .attachments

@@ -36,6 +36,35 @@ pub fn configure_idle_agents(limit: usize) {
     parked::configure(limit);
     opencode::configure(limit);
 }
+/// Start the provider process `request`'s turn would run in and keep it
+/// idle, so the turn finds it ready. Call it inside
+/// [`crate::process::owned_by`] with the request the turn will send, prompt
+/// aside. Only Claude Code, and only while idle agents are kept; it does
+/// nothing when that process is already waiting or starting. Blocks only for
+/// the spawn.
+pub fn prewarm(request: Request) {
+    if request.kind != Kind::Claude
+        || request.settings.text_only
+        || request.settings.remote_turn != crate::agent::RemoteTurn::None
+        || request.settings.remote_control.is_some()
+    {
+        return;
+    }
+    let session = request
+        .provider_id
+        .is_none()
+        .then(lifecycle::claude_session_id);
+    let Ok(mut command) = launch_command(&request, session.as_deref(), false, false) else {
+        return;
+    };
+    command
+        .current_dir(&request.cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    process::isolate(&mut command);
+    parked::prewarm(command, request, session);
+}
 pub fn keep_idle_agents(ids: Vec<i64>) {
     parked::keep(ids);
 }
@@ -1474,36 +1503,13 @@ fn run_process(
     run_operation(request, cancel, controls, probe, false, false, emit)
 }
 
-fn run_operation(
-    request: Request,
-    cancel: Arc<AtomicBool>,
-    controls: Option<mpsc::Receiver<Control>>,
+/// The provider process a turn of `request` runs in, ready to spawn.
+fn launch_command(
+    request: &Request,
+    claude_new_session: Option<&str>,
     probe: bool,
-    compact: bool,
     command_probe: bool,
-    mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
-) -> Result<Option<Value>, String> {
-    if cancel.load(Ordering::Relaxed) {
-        return Err("Stopped".into());
-    }
-    if request.kind == Kind::OpenCode {
-        return opencode::run(request, cancel, controls, probe, compact, emit);
-    }
-    let claude_new_session = (request.kind == Kind::Claude
-        && request.provider_id.is_none()
-        && !request.settings.text_only)
-        .then(lifecycle::claude_session_id);
-    #[cfg(unix)]
-    if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
-        unsafe {
-            let mut signals = std::mem::zeroed();
-            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
-            eprintln!(
-                "provider-launch sigchld_blocked={}",
-                libc::sigismember(&signals, libc::SIGCHLD)
-            );
-        }
-    }
+) -> Result<Command, String> {
     let mut command = Command::new(&request.binary);
     crate::scm::shell::apply_gui_env(&mut command);
     command.envs(&request.settings.environment);
@@ -1515,13 +1521,13 @@ fn run_operation(
             crate::db_bridge::configure_codex(&mut command, &request.settings.environment);
             crate::code::bridge::configure_codex(&mut command, &request.settings.environment);
             crate::browser::bridge::configure_codex(&mut command, &request.settings.environment);
+            crate::plugins::configure_codex(&mut command);
             crate::mono::bridge::configure_codex(
                 &mut command,
                 request.settings.mono.as_ref(),
                 &request.settings.environment,
             );
             if let Some(mono) = &request.settings.mono {
-            crate::plugins::configure_codex(&mut command);
                 if let Some(home) =
                     crate::mono::codex_home(&mono.root, &request.settings.account.id)?
                 {
@@ -1624,12 +1630,6 @@ fn run_operation(
                     allowed.push(tools);
                 }
             }
-            if let Some(extra) = settings
-                .extra_instructions
-                .as_deref()
-                .filter(|text| !settings.text_only && !text.trim().is_empty())
-            {
-                system.push(extra.to_owned());
             // MCP servers and skills of active plugins. Their tools are not
             // allowed up front: Claude asks the user before each call.
             if !settings.text_only {
@@ -1641,6 +1641,12 @@ fn run_operation(
                     command.arg("--plugin-dir").arg(dir);
                 }
             }
+            if let Some(extra) = settings
+                .extra_instructions
+                .as_deref()
+                .filter(|text| !settings.text_only && !text.trim().is_empty())
+            {
+                system.push(extra.to_owned());
             }
             if !system.is_empty() {
                 command.args(["--append-system-prompt", &system.join("\n\n")]);
@@ -1700,7 +1706,7 @@ fn run_operation(
             }
             if let Some(id) = &request.provider_id {
                 command.args(["--resume", id]);
-            } else if let Some(id) = &claude_new_session {
+            } else if let Some(id) = claude_new_session {
                 command.args(["--session-id", id]);
             }
             if let Some(model) = &request.model {
@@ -1717,8 +1723,8 @@ fn run_operation(
                 command.args(["--model", &model]);
             }
         }
-        kind if kind.is_pi() => pi::configure(&mut command, &request, probe || command_probe),
-        _ => acp::configure(&mut command, &request)?,
+        kind if kind.is_pi() => pi::configure(&mut command, request, probe || command_probe),
+        _ => acp::configure(&mut command, request)?,
     }
     command
         .current_dir(
@@ -1732,6 +1738,45 @@ fn run_operation(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     process::isolate(&mut command);
+    Ok(command)
+}
+
+fn run_operation(
+    request: Request,
+    cancel: Arc<AtomicBool>,
+    controls: Option<mpsc::Receiver<Control>>,
+    probe: bool,
+    compact: bool,
+    command_probe: bool,
+    mut emit: impl FnMut(Vec<Event>) -> Result<(), String>,
+) -> Result<Option<Value>, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Stopped".into());
+    }
+    if request.kind == Kind::OpenCode {
+        return opencode::run(request, cancel, controls, probe, compact, emit);
+    }
+    let claude_new_session = (request.kind == Kind::Claude
+        && request.provider_id.is_none()
+        && !request.settings.text_only)
+        .then(lifecycle::claude_session_id);
+    #[cfg(unix)]
+    if std::env::var_os("MONOCODE_NATIVE_TRACE").is_some() {
+        unsafe {
+            let mut signals = std::mem::zeroed();
+            libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut signals);
+            eprintln!(
+                "provider-launch sigchld_blocked={}",
+                libc::sigismember(&signals, libc::SIGCHLD)
+            );
+        }
+    }
+    let mut command = launch_command(
+        &request,
+        claude_new_session.as_deref(),
+        probe,
+        command_probe,
+    )?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Stopped".into());
     }
@@ -1746,6 +1791,16 @@ fn run_operation(
         Some(parked::take_remote().ok_or("The Remote Control turn is no longer running")?)
     } else {
         parked::take(&parked::key(&request))
+    };
+    // A new conversation's prewarmed process already opened its session.
+    let claude_new_session = match &cached {
+        Some(cached) if claude_new_session.is_some() => cached
+            .protocol
+            .request
+            .provider_id
+            .clone()
+            .or(claude_new_session),
+        _ => claude_new_session,
     };
     let mut backlog = std::collections::VecDeque::new();
     let (mut wire, mut protocol, warm) = if let Some(cached) = cached {
