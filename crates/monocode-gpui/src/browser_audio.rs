@@ -1,4 +1,4 @@
-//! A page's sound (Faz 4a): whether it plays any, for the speaker on its
+//! A page's sound (Phase 4a): whether it plays any, for the speaker on its
 //! tab (`monocode_core::browser::audio` tells), and the tab's mute, which
 //! Chromium applies to the page and the pane saves. A new view of the page
 //! (a reload after a crash, another profile) is muted again as it is made.

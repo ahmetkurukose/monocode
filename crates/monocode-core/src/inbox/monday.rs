@@ -311,7 +311,7 @@ mod tests {
             people: vec![PeopleCell {
                 column: "person".into(),
                 people: vec!["7".into()],
-                names: vec!["Ayşe".into()],
+                names: vec!["Zoë".into()],
             }],
             updated_at: Some("2026-11-20T10:00:00Z".into()),
         }
@@ -329,7 +329,7 @@ mod tests {
             (row.project_name.as_str(), row.team_name.as_str()),
             ("Sprint", "Sprint 4")
         );
-        assert_eq!(row.assignees[0].login, "Ayşe");
+        assert_eq!(row.assignees[0].login, "Zoë");
         assert_eq!(row.status(), "Open");
         let done = inbox_item(&work("13", "Done"), &snapshot());
         assert_eq!(done.state_type, "completed");

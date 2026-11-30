@@ -1,81 +1,83 @@
-# Faz 0 — bitiş notu (2026-11-20)
+# Phase 0 — completion note (2026-11-20)
 
-Durum: bitti, kullanıcı onayı bekliyor. Mimari ve kararlar: `context.md`.
+Status: done, awaiting user approval. Architecture and decisions: `context.md`.
 
-## Yapılanlar
-- **WebKit browser'ı kaldırıldı** (`4e09fa10`): pane'ler, ayar sayfası, agent MCP araçları,
-  self-test'ler, reload-on-save izleyicisi ve core köprüsü. Monos HTML kendi WKWebView
-  sandbox'ını koruyor; `objc2-web-kit` yalnızca onun kullandığı feature'larla kaldı.
-- **`crates/monocode-cef`**: GPUI'den bağımsız Chromium katmanı.
-  - `runtime`: lazy CEF başlatma (main thread), `CefAppProtocol` için NSApp uyarlaması,
-    `external_message_pump` + CFRunLoop kaynağı/zamanlayıcısı (common modes, yeniden girişe
-    karşı korumalı).
-  - `view`: Alloy style, child NSView sayfa; adres, başlık, yükleniyor/geri/ileri, ilerleme,
-    yükleme hatası ve popup olayları kanal üzerinden.
-  - `monocode-cef-helper`: sandbox'ı başlatıp framework'ü yükleyen ~560 KB'lık helper.
-- **Build ve paketleme** (`d295a460` ve bu faz):
-  - Crate native workspace'te; uygulama macOS'ta ona bağımlı.
-  - CEF SDK checkout başına bir kez çözülür (`.cargo/config.toml`), native betikleri
-    `~/Library/Caches/Monocode/cef-sdk`'yı paylaşır.
-  - `bundle-native-macos.sh`: framework'ü SDK'dan kopyalar ve imzalar, beş
-    `<App> Helper*.app`'i oluşturur, içten dışa imzalar.
-  - CI: macOS'ta helper derlenir, ninja kurulur.
+## What was done
+- **WebKit browser removed** (`4e09fa10`): panes, settings page, agent MCP tools,
+  self-tests, the reload-on-save watcher and the core bridge. Monos HTML keeps its own WKWebView
+  sandbox; `objc2-web-kit` remains only with the features it uses.
+- **`crates/monocode-cef`**: Chromium layer independent of GPUI.
+  - `runtime`: lazy CEF startup (main thread), NSApp adaptation for `CefAppProtocol`,
+    `external_message_pump` + CFRunLoop source/timer (common modes, guarded against
+    reentrancy).
+  - `view`: Alloy style, child NSView page; address, title, loading/back/forward, progress,
+    load error and popup events over a channel.
+  - `monocode-cef-helper`: a ~560 KB helper that starts the sandbox and loads the framework.
+- **Build and packaging** (`d295a460` and this phase):
+  - The crate is in the native workspace; the app depends on it on macOS.
+  - The CEF SDK is resolved once per checkout (`.cargo/config.toml`); the native scripts
+    share `~/Library/Caches/Monocode/cef-sdk`.
+  - `bundle-native-macos.sh`: copies the framework from the SDK and signs it, creates the five
+    `<App> Helper*.app` bundles, signs inside-out.
+  - CI: on macOS the helper is built and ninja is installed.
 - **Browser pane** (`browser.rs`, `shell/browser_panes.rs`):
-  - Grup şeridinin "+" menüsü → **New Browser**; sayfa o grupta sekme olur.
-    Pane sahibi oturumun projesini ödünç alır (terminal pane'leri
-    gibi); sahip yoksa görünmez bir sahip oturum açılır.
-  - Araç çubuğu: geri, ileri, yenile/durdur, adres alanı (URL, host, localhost/IP veya arama).
-    Yükleme çubuğu ve hata satırı.
-  - Sekmede globe ikonu ve sayfa başlığı; adres ve başlık workspace'e kaydedilir, restore'da
-    sayfa tekrar yüklenir. WebKit döneminden kalan kayıtlı sayfalar Chromium'da açılır.
-  - Görünürlük: her sayfa çizildiği kareyi işaretler; en son çizilen süpürücü, o karede
-    çizilmeyenleri (arkadaki sekme) ve menü, modal veya bildirim kartının örttüğü sayfaları
-    gizler (`Host::set_shown` → `WasHidden`, Chromium throttling yapar).
-- **Chromium sandbox'ı açık**: GPU, ağ, depolama ve renderer süreçleri sandbox'lı
-  (`--no-sandbox` yok).
+  - The group strip's "+" menu → **New Browser**; the page becomes a tab in that group.
+    The pane borrows the project of its owner session (like
+    terminal panes); if there is no owner, an invisible owner session is opened.
+  - Toolbar: back, forward, reload/stop, address field (URL, host, localhost/IP or search).
+    Loading bar and error line.
+  - Globe icon and page title in the tab; address and title are saved to the workspace, and on
+    restore the page is loaded again. Saved pages from the WebKit era open in Chromium.
+  - Visibility: each page marks the frame it was drawn in; the last-drawn sweeper hides
+    those not drawn in that frame (background tab) and pages covered by a menu, modal or
+    notification card (`Host::set_shown` → `WasHidden`, Chromium throttles them).
+- **Chromium sandbox on**: GPU, network, storage and renderer processes are sandboxed
+  (no `--no-sandbox`).
 
-## Plandan sapmalar
-- **K7–K9 revize: CEF uygulamayla geliyor, indirilmiyor.** İndirme yöneticisi yazıldı ve
-  çalıştı (devam eden indirme, SHA-1 doğrulama, açma). Ancak Chromium'un macOS sandbox'ı
-  helper'lara yalnızca çalışan uygulamanın bundle'ından okuma izni veriyor; bundle dışındaki
-  framework yüklenemedi ve GPU süreci açılamadığı için Chromium uygulamayı sonlandırdı.
-  `main_bundle_path` ile ayrı bir runtime bundle'ı da denendi, sonuç aynı. Kullanıcı
-  sandbox'ı kapatmak yerine gömmeyi seçti. İndirme kodu kaldırıldı (geçmişte `bfa3c1ac`).
-- `disable-library-validation` artık gerekmiyor: framework bizim kimliğimizle imzalanıyor.
-- CEF başlatma, ilk karede değil o karenin ardından yapılıyor; pane önce
-  "Starting Chromium…" gösteriyor.
+## Deviations from the plan
+- **K7–K9 revised: CEF ships with the app, it is not downloaded.** The download manager was
+  written and worked (resumable download, SHA-1 verification, extraction). However, Chromium's
+  macOS sandbox only lets helpers read from the running app's bundle; a framework outside the
+  bundle could not be loaded, and since the GPU process could not start, Chromium terminated
+  the app. A separate runtime bundle via `main_bundle_path` was also tried, with the same
+  result. The user chose embedding over disabling the sandbox. The download code was removed
+  (in history at `bfa3c1ac`).
+- `disable-library-validation` is no longer needed: the framework is signed with our identity.
+- CEF startup happens not in the first frame but right after it; the pane first shows
+  "Starting Chromium…".
 
-## Ölçümler
-- **Başlatma**: sıcak < 1 s; yeni kopyalanmış bundle'ın ilk açılışında ~2,5 s.
-- **Bellek** (tek sayfa; Wikipedia ve GitHub):
+## Measurements
+- **Startup**: warm < 1 s; ~2.5 s on the first launch of a freshly copied bundle.
+- **Memory** (single page; Wikipedia and GitHub):
 
-  | Süreç | Bellek |
+  | Process | Memory |
   |---|---|
-  | Ana süreç (GPUI dahil) | 191–279 MB |
+  | Main process (including GPUI) | 191–279 MB |
   | GPU | 86–106 MB |
-  | Ağ | 64–66 MB |
-  | Depolama | ~50 MB |
-  | Renderer | 71–206 MB, ayrıca Chromium'un tuttuğu bir yedek renderer |
-- **Boyut**: native-dev bundle 481 MB (framework ~300 MB). Release DMG ölçülmedi.
-- **Paketleme**: ilk paketleme ~7 s, framework değişmediğinde ~2,5 s.
+  | Network | 64–66 MB |
+  | Storage | ~50 MB |
+  | Renderer | 71–206 MB, plus a spare renderer Chromium keeps |
+- **Size**: native-dev bundle 481 MB (framework ~300 MB). Release DMG not measured.
+- **Packaging**: first packaging ~7 s, ~2.5 s when the framework has not changed.
 
-## Ertelenenler
-- **Scroll fps ve input gecikmesi ölçümü**: girdi otomasyonu olmadığı için yapılmadı. Elle
-  denenmeli (ProMotion ekranda uzun bir sayfada kaydırma; Chrome ile yan yana).
-- `cef::shutdown()` çağrılmıyor; helper süreçleri ana süreçle birlikte kapanıyor.
-  Faz 1'de düzgün kapanış (sayfaları kapat → shutdown).
-- Pane içinde çoklu sekme, popup'ların yeni sekmede açılması (şimdilik aynı sayfada),
-  DevTools ve zoom düğmeleri (API hazır), `OnPreKeyEvent` ile kısayol eşleme → Faz 1.
-- Windows ve Linux (stub "desteklenmiyor" der) → Faz 6.
+## Deferred
+- **Scroll fps and input latency measurement**: not done because there is no input
+  automation. Should be tried by hand (scrolling a long page on a ProMotion display; side by
+  side with Chrome).
+- `cef::shutdown()` is not called; helper processes exit together with the main process.
+  Clean shutdown in Phase 1 (close pages → shutdown).
+- Multiple tabs inside a pane, popups opening in a new tab (for now in the same page),
+  DevTools and zoom buttons (API ready), shortcut mapping via `OnPreKeyEvent` → Phase 1.
+- Windows and Linux (the stub says "not supported") → Phase 6.
 
-## Bilinen sorunlar
-- **Overlay**: menü, modal ve bildirim kartı sayfayı örterse sayfa tamamen gizlenir (son karenin
-  görüntüsü gösterilmiyor). Tooltip'ler ve bu üç yardımcıyı kullanmayan diğer overlay'ler
-  sayfanın altında kalır (§4.6, aşama 1/2).
-- `MONOCODE_BROWSER_OPEN=<url>` geliştirici kancası açılışta bir sayfa açar (ölçüm için);
-  kalıcı bir özellik değil.
-- Bu ağdan `example.com`'a erişilemiyor (curl ile de); sayfa doğru biçimde yükleniyor
-  durumunda bekliyor. Sorun browser'da değil.
-- `monocode-gpui`'de 3 test bu fazdan önce de başarısızdı
+## Known issues
+- **Overlay**: if a menu, modal or notification card covers the page, the page is hidden
+  entirely (no image of the last frame is shown). Tooltips and other overlays that do not use
+  these three helpers stay beneath the page (§4.6, stage 1/2).
+- The `MONOCODE_BROWSER_OPEN=<url>` developer hook opens a page at startup (for measurement);
+  it is not a permanent feature.
+- `example.com` is unreachable from this network (with curl too); the page correctly waits in
+  the loading state. The problem is not in the browser.
+- 3 tests in `monocode-gpui` were already failing before this phase
   (`many_blank_tabs_fit_…`, `worktree_tabs_cycle_close_…`, `copies_keep_running_sessions_…`);
-  1 test (`a_feature_knows_its_projects_…`) tam suite'te ara sıra başarısız oluyor.
+  1 test (`a_feature_knows_its_projects_…`) fails intermittently in the full suite.

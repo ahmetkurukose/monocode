@@ -15,6 +15,18 @@ and binary names (`monocode-gpui`), the bundle identifier (`dev.usemono.gpui`),
 the agents' MCP server names (`monocode_browser`, …). Do not rename those
 without a migration.
 
+## Language
+
+English only, everywhere in the repository, with no exceptions: code,
+identifiers, comments, user-facing strings, commit messages, docs and test
+data. Never write any other language, not even a word or an alias (no
+Turkish keywords, units or tags). Non-ASCII characters may appear only as
+test fixtures that exercise encoding (`ş` as a two-byte, one-UTF-16-unit
+letter, for example), never as words or sentences.
+
+This rule covers what is written into the repository, not the conversation:
+always reply in chat in the language the user writes in.
+
 ## Build
 
 `scripts/build.sh` builds the app and, on macOS, `SOCode.app`;

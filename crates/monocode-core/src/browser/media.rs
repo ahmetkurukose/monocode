@@ -1,5 +1,5 @@
 //! A page's camera and microphone requests, held until macOS has decided
-//! (docs/native/browser/context.md §11, "Mikrofon takılması").
+//! (docs/native/browser/context.md §11, Microphone "hang").
 //!
 //! Chromium's audio service reads the microphone before it asks the app
 //! (CEF's permission handler): while macOS has not decided whether the app

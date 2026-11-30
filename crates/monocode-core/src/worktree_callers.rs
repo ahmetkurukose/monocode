@@ -234,7 +234,7 @@ mod tests {
         let made = for_session_named(
             &main,
             None,
-            "bu projedeki tab yönetme biçiminden hoşlanmıyorum",
+            "I do not like how this project manages tabs",
             Some("worktree-experience-audit"),
             1,
             CreatedBy::Composer,

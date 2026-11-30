@@ -2295,7 +2295,7 @@ mod tests {
             people: vec![PeopleCell {
                 column: "person".into(),
                 people: vec!["7".into()],
-                names: vec!["Ayşe".into()],
+                names: vec!["Zoë".into()],
             }],
             updated_at: None,
         };

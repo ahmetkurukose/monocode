@@ -226,7 +226,7 @@ impl WorkItem {
                 slug.push(ch);
             } else if ch == '\u{307}' {
                 // The dot `İ` keeps when lowercased.
-            } else if let Some(ascii) = fold_turkish(ch) {
+            } else if let Some(ascii) = fold_to_ascii(ch) {
                 slug.push(ascii);
             } else if !slug.ends_with('-') && !slug.is_empty() {
                 slug.push('-');
@@ -247,7 +247,8 @@ impl WorkItem {
     }
 }
 
-fn fold_turkish(ch: char) -> Option<char> {
+/// The ASCII letter a dotted, cedilla or breve letter stands for.
+fn fold_to_ascii(ch: char) -> Option<char> {
     Some(match ch {
         'ç' => 'c',
         'ğ' => 'g',
@@ -429,8 +430,8 @@ mod tests {
             "mon-1234-fix-login-redirect"
         );
         assert_eq!(
-            item("Ödeme ekranı çöküyor").branch_name(),
-            "mon-1234-odeme-ekrani-cokuyor"
+            item("Fix ÇĞÖŞÜ ı İ crash").branch_name(),
+            "mon-1234-fix-cgosu-i-i-crash"
         );
         assert_eq!(item("  ").branch_name(), "mon-1234");
         assert!(item(&"x".repeat(200)).branch_name().len() <= 50);
@@ -470,7 +471,7 @@ mod tests {
             item: it,
             description: "Users loop back to /login.".into(),
             comments: vec![Comment {
-                author: "Ayşe".into(),
+                author: "Zoë".into(),
                 body: "Only on Safari".into(),
                 created_at: None,
             }],
@@ -479,6 +480,6 @@ mod tests {
         assert!(prompt.starts_with("# Fix login (monday.com item 1234)\nhttps://x.monday.com"));
         assert!(prompt.contains("Status: Working on it"));
         assert!(prompt.contains("Users loop back"));
-        assert!(prompt.contains("- Ayşe: Only on Safari"));
+        assert!(prompt.contains("- Zoë: Only on Safari"));
     }
 }

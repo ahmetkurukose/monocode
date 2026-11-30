@@ -576,7 +576,7 @@ mod tests {
             "group": { "id": "topics", "title": "Sprint 4", "color": "#579bfc" },
             "column_values": [
                 { "id": "status", "type": "status", "text": status, "label": status, "label_style": { "color": "#00c875" } },
-                { "id": "person", "type": "people", "text": "Ayşe",
+                { "id": "person", "type": "people", "text": "Zoë",
                   "persons_and_teams": [ { "id": person, "kind": "person" }, { "id": "55", "kind": "team" } ] },
                 { "id": "text", "type": "text", "text": "x" }
             ]
@@ -588,7 +588,7 @@ mod tests {
         let (monday, _) = client(vec![(
             200,
             json!({ "data": { "me": {
-            "id": 7, "name": "Ayşe", "email": "a@x.com", "account": { "id": 1, "name": "Acme", "slug": "acme" } } } }),
+            "id": 7, "name": "Zoë", "email": "a@x.com", "account": { "id": 1, "name": "Acme", "slug": "acme" } } } }),
         )]);
         let me = monday.me().unwrap();
         assert_eq!(
@@ -697,12 +697,12 @@ mod tests {
     fn an_item_brings_its_description_and_updates() {
         let mut value = item_json("1", "Stuck", "7");
         value["long"] = json!([{ "text": "Steps: open /login" }, { "text": "" }]);
-        value["updates"] = json!([{ "text_body": "Safari only", "created_at": "2026-11-01", "creator": { "name": "Ayşe" } }]);
+        value["updates"] = json!([{ "text_body": "Safari only", "created_at": "2026-11-01", "creator": { "name": "Zoë" } }]);
         let (monday, _) = client(vec![(200, json!({ "data": { "items": [value] } }))]);
         let detail = monday.item("1").unwrap();
         assert_eq!(detail.item.board_id, "9");
         assert_eq!(detail.description, "Steps: open /login");
-        assert_eq!(detail.comments[0].author, "Ayşe");
+        assert_eq!(detail.comments[0].author, "Zoë");
     }
 
     #[test]

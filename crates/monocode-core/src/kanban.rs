@@ -56,11 +56,11 @@ impl Column {
             .then(|| Column::ALL[next as usize])
     }
 
-    /// The column an `@tag` names, in English or Turkish.
+    /// The column an `@tag` names.
     pub fn from_tag(tag: &str) -> Option<Column> {
         match tag.to_lowercase().as_str() {
-            "today" | "bugun" | "bugün" => Some(Column::Today),
-            "week" | "this-week" | "thisweek" | "hafta" => Some(Column::ThisWeek),
+            "today" => Some(Column::Today),
+            "week" | "this-week" | "thisweek" => Some(Column::ThisWeek),
             "backlog" => Some(Column::Backlog),
             "done" => Some(Column::Done),
             _ => None,
@@ -498,14 +498,14 @@ pub struct QuickAdd {
 }
 
 /// "Write report 1h30m @today": durations (`45m`, `1.5h`, `1h30m`,
-/// `2sa 15dk`, `1:30`) add up to the estimate and `@today`, `@week` or
+/// `2h 15min`, `1:30`) add up to the estimate and `@today`, `@week` or
 /// `@backlog` picks the column; the rest is the title.
 pub fn parse_quick_add(input: &str) -> QuickAdd {
     static TAG: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?:^|\s)@([\p{L}-]+)(?:\s|$)").unwrap());
     static DURATION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(?i)(?:^|\s)(?:(\d{1,2}):([0-5]\d)|(\d+(?:[.,]\d+)?)\s*(?:h|sa|saat)(?:\s*(\d+)\s*(?:m|dk|min))?|(\d+)\s*(?:m|dk|min))(?:\s|$)",
+            r"(?i)(?:^|\s)(?:(\d{1,2}):([0-5]\d)|(\d+(?:[.,]\d+)?)\s*h(?:\s*(\d+)\s*(?:m|min))?|(\d+)\s*(?:m|min))(?:\s|$)",
         )
         .unwrap()
     });
@@ -551,7 +551,7 @@ pub fn parse_quick_add(input: &str) -> QuickAdd {
     }
 }
 
-/// "00:40", "40", "130" (1:30), "1h30m" or "2sa 15dk", in minutes.
+/// "00:40", "40", "130" (1:30), "1h30m" or "2h 15min", in minutes.
 pub fn parse_hhmm(input: &str) -> u32 {
     let text = input.trim();
     if text.is_empty() {
@@ -570,13 +570,12 @@ pub fn parse_hhmm(input: &str) -> u32 {
             value
         };
     }
-    static PART: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"(?i)(\d+(?:[.,]\d+)?)\s*(h|sa|m|dk)").unwrap()
-    });
+    static PART: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"(?i)(\d+(?:[.,]\d+)?)\s*(h|m)").unwrap());
     let mut minutes = 0_f64;
     for capture in PART.captures_iter(text) {
         let value = capture[1].replace(',', ".").parse::<f64>().unwrap_or(0.);
-        minutes += if matches!(capture[2].to_lowercase().as_str(), "h" | "sa") {
+        minutes += if matches!(capture[2].to_lowercase().as_str(), "h") {
             value * 60.
         } else {
             value
@@ -637,17 +636,17 @@ mod tests {
 
     #[test]
     fn quick_add_reads_durations_and_columns_out_of_the_title() {
-        let parsed = parse_quick_add("Rapor yaz 1h30m @today");
-        assert_eq!(parsed.title, "Rapor yaz");
+        let parsed = parse_quick_add("Write report 1h30m @today");
+        assert_eq!(parsed.title, "Write report");
         assert_eq!(parsed.estimate_min, 90);
         assert_eq!(parsed.column, Some(Column::Today));
         assert_eq!(parse_quick_add("Call 45m").estimate_min, 45);
         assert_eq!(
-            parse_quick_add("Read 1.5h @hafta").column,
+            parse_quick_add("Read 1.5h @week").column,
             Some(Column::ThisWeek)
         );
         assert_eq!(parse_quick_add("Read 1,5h").estimate_min, 90);
-        assert_eq!(parse_quick_add("Gym 2sa 15dk").estimate_min, 135);
+        assert_eq!(parse_quick_add("Gym 2h 15min").estimate_min, 135);
         assert_eq!(parse_quick_add("Sync 1:30").estimate_min, 90);
         let plain = parse_quick_add("Email @someone about 3 apples");
         assert_eq!(plain.title, "Email @someone about 3 apples");

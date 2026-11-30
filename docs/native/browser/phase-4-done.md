@@ -1,160 +1,161 @@
-# Faz 4 — bitiş notu (2026-11-23)
+# Phase 4 — completion note (2026-11-23)
 
-Durum: bitti. Kararlar `context.md`'de (K54–K68). Kod `browser/cef-spike`'ta ve
-`AK/monocode_enhancements`'a birleştirildi (`8ae0ef71`).
+Status: done. Decisions are in `context.md` (K54–K68). The code is on `browser/cef-spike` and
+was merged into `AK/monocode_enhancements` (`8ae0ef71`).
 
-## Yapılanlar
+## What was done
 
-### Süreçler: `fork` yok
-- **Alt süreçler.** `monocode-core`'un başlattığı her çocuk macOS'ta `posix_spawn` ile açılıyor
+### Processes: no `fork`
+- **Child processes.** Every child started by `monocode-core` is launched with `posix_spawn` on macOS
   (`process::spawn/output/status`).
-  - std `posix_spawn`'da sinyal maskesini sıfırlamıyor. Bu yüzden çağıran thread'in maskesi
-    spawn sırasında boşaltılıyor.
-  - Çıplak program adı + değişmiş PATH std'yi `fork`'a düşürüyordu. Program artık o PATH'te
-    mutlak yola çevriliyor (`program_on_path`).
-  - `pre_exec` kaldırıldı. Arka plan önceliği spawn'dan sonra `setpriority` ile veriliyor.
-- **Terminaller (K68).** PTY çocukları küçük `monocode-pty-exec` üzerinden başlıyor: kontrol
-  terminalini alıyor, sinyalleri sıfırlıyor ve `execve` ile programa geçiyor.
-  - Helper yoksa uygulamanın kendi image initializer trampoline'i yedek yol.
-  - Build betikleri, bundle, CI ve release workflow'ları helper'ı da derleyip paketliyor.
+  - std does not reset the signal mask in `posix_spawn`. So the calling thread's mask is
+    cleared during the spawn.
+  - A bare program name + a changed PATH made std fall back to `fork`. The program is now resolved
+    to an absolute path on that PATH (`program_on_path`).
+  - `pre_exec` was removed. Background priority is set with `setpriority` after the spawn.
+- **Terminals (K68).** PTY children start through the small `monocode-pty-exec`: it takes the
+  controlling terminal, resets signals and switches to the program with `execve`.
+  - If the helper is missing, the app's own image initializer trampoline is the fallback path.
+  - Build scripts, the bundle, CI and release workflows also build and package the helper.
 
 ### 4a
-- **Faz 3 artıkları.**
-  - DevTools'taki ~48 px fark gerçek bir boşluk değildi: `ui_scale` %90 ile GPUI pikseli ve
-    AppKit noktası karşılaştırılmıştı.
-  - DevTools menüsündeki "Send Selected Element to Agent", Elements'ta seçili öğeyi gönderiyor
-    (`$0`, DevTools'un kendi CDP oturumundan).
-  - Popup'ın başlattığı indirme, açan sayfanın klasörüne gidiyor.
-  - Smooth scroll ölçüldü, sorun yok: medyan 8,3 ms, 1350 karede 1 uzun kare.
-- **Ses ve yazdırma.**
-  - Sekmede hoparlör ikonu, sessize alma ve sekme menüsü; sessiz durumu kaydediliyor.
-  - ⌘P ve "Print…" Chromium'un yazdırmasını açıyor; macOS'un yazdırma paneli çıkıyor.
-- **Memory Saver ve lease'ler (K64).**
-  - Saf politika `browser/lifecycle.rs`'te.
-  - Discard edilen sekme görünce ya da agent kullanınca yeniden yükleniyor; scroll konumu
-    geri geliyor.
-  - Ayar Settings → General'da: Kapalı / 15 / 30 / 60 dk / 4 sa.
-- **Battery Saver (K52).** Chromium'unki kapalı. Düşük pilde, lease'i olmayan arka plan
-  sekmeleri donduruluyor.
-- **Site izinleri (K63).**
-  - İstekler sayfayı örtmeyen bir bantta soruluyor.
-  - Agent'ın arka plan sekmesinde istekler reddediliyor ve agent'a `permissionRequest` olarak
-    bildiriliyor.
-  - Site bilgisi düğmesi ve Settings'te sıfırlama var.
-- **Sertifika (K62).**
-  - Yerel adreslerde self-signed sertifika sorulmadan kabul ediliyor.
-  - Diğerlerinde GPUI uyarısı çıkıyor; "Proceed" yalnız oturum boyunca geçerli.
-  - Agent'a `browser_cert_error`.
-- **Geçmiş (K55, K65).**
-  - Proje bazlı SQLite, 90 gün saklama.
-  - ⌘Y penceresi ve adres çubuğu önerileri.
-  - Agent için `browser_history`.
-- **Yeni sekme (K66).**
-  - GPUI sayfası; gezinene kadar CEF browser'ı oluşmuyor.
-  - İçerik: projenin dev sunucuları, son açılanlar, en çok ziyaret edilenler.
-  - Browser sekmesindeyken ⌘T artık yeni sekme açıyor.
+- **Phase 3 leftovers.**
+  - The ~48 px difference in DevTools was not a real gap: with `ui_scale` at 90%, GPUI pixels and
+    AppKit points had been compared.
+  - "Send Selected Element to Agent" in the DevTools menu sends the element selected in Elements
+    (`$0`, from DevTools' own CDP session).
+  - A download started by a popup goes to the folder of the page that opened it.
+  - Smooth scroll was measured, no problem: median 8.3 ms, 1 long frame in 1350 frames.
+- **Audio and printing.**
+  - Speaker icon on the tab, muting and a tab menu; the muted state is saved.
+  - ⌘P and "Print…" open Chromium's printing; the macOS print panel appears.
+- **Memory Saver and leases (K64).**
+  - The pure policy is in `browser/lifecycle.rs`.
+  - A discarded tab reloads when it is seen or when an agent uses it; the scroll position
+    comes back.
+  - The setting is in Settings → General: Off / 15 / 30 / 60 min / 4 h.
+- **Battery Saver (K52).** Chromium's is off. On low battery, background tabs without a lease
+  are frozen.
+- **Site permissions (K63).**
+  - Requests are asked in a banner that does not cover the page.
+  - In an agent's background tab, requests are denied and reported to the agent as
+    `permissionRequest`.
+  - There is a site info button and a reset in Settings.
+- **Certificates (K62).**
+  - On local addresses, a self-signed certificate is accepted without asking.
+  - On others a GPUI warning appears; "Proceed" is valid only for the session.
+  - To the agent: `browser_cert_error`.
+- **History (K55, K65).**
+  - Per-project SQLite, 90-day retention.
+  - ⌘Y window and address bar suggestions.
+  - `browser_history` for the agent.
+- **New tab (K66).**
+  - A GPUI page; the CEF browser is not created until you navigate.
+  - Content: the project's dev servers, recently opened, most visited.
+  - In a browser tab, ⌘T now opens a new tab.
 
 ### 4b
-- **Şifre kasası (K56, K57, K60).**
-  - Profil başına `Browser Passwords/<profil>.db`. Her değer AES-256-GCM ile şifreli
-    (`ring`); anahtar Keychain'de.
-  - "Save password?" bandı; araç çubuğunda "Fill as …" ve anahtar menüsü.
-  - Settings → Passwords: göster/kopyala/düzenle için Touch ID.
-  - Agent `browser_fill_login` ile dolduruyor; şifreler bütün araç cevaplarında maskeleniyor.
+- **Password vault (K56, K57, K60).**
+  - Per profile, `Browser Passwords/<profile>.db`. Every value is encrypted with AES-256-GCM
+    (`ring`); the key is in the Keychain.
+  - "Save password?" banner; "Fill as …" and a key menu in the toolbar.
+  - Settings → Passwords: Touch ID for show/copy/edit.
+  - The agent fills with `browser_fill_login`; passwords are masked in all tool responses.
 - **Import (K61).**
-  - Chrome, Arc ve Brave'den cookie ve şifre; şifreler kasaya `merge_logins` kuralıyla giriyor.
-  - Google ve YouTube cookie'leri, ülke alan adları dahil, alınmıyor.
-- **Telefonla QR passkey (K58, K59).**
-  - Bluetooth izni ve güç durumu kontrol ediliyor; sorun varsa bant çıkıyor.
-  - Agent `passkeyRequest`'i görüyor ve `browser_dialog dismiss` ile iptal edebiliyor.
-  - Dev bundle'ı, varsa "Monocode Local Signing" sertifikasıyla imzalanıyor
+  - Cookies and passwords from Chrome, Arc and Brave; passwords enter the vault under the
+    `merge_logins` rule.
+  - Google and YouTube cookies, including country domains, are not imported.
+- **QR passkey with a phone (K58, K59).**
+  - Bluetooth permission and power state are checked; if there is a problem, a banner appears.
+  - The agent sees `passkeyRequest` and can cancel it with `browser_dialog dismiss`.
+  - The dev bundle is signed with the "Monocode Local Signing" certificate if it exists
     (`scripts/signing-cert.sh`).
-  - Dağıtım entitlement'larına `com.apple.security.device.bluetooth` eklendi.
-- **Mikrofon.** Sayfanın `getUserMedia`'sı, macOS kararı yoksa uygulama soruyu önce kendisi
-  sorana kadar tutuluyor (`browser::media`).
+  - `com.apple.security.device.bluetooth` was added to the distribution entitlements.
+- **Microphone.** The page's `getUserMedia` is held, when there is no macOS decision, until the app
+  asks the question itself first (`browser::media`).
 
-## Plandan sapmalar
-- **Battery Saver arka plan sekmelerini donduruyor, 30 fps'e indirmiyor.** Windowed view'da sekme
-  başına kare hızı yok; Chromium'un ayarı da küresel.
-- **PTY'de trampoline + ayrı helper.** Kontrol terminali `posix_spawn` dosya işlemleriyle
-  alınamıyor (K68).
-- **Autofill araç çubuğunda, sayfa üstünde açılır liste yok (K44).**
-- **İş bölümü (K67).** Worktree'lerde build, ortak target'la bile diski doldurdu. Faz ortasından
-  itibaren agent'lar yalnız kod yazdı; build ve testler ana worktree'de alındı.
+## Deviations from the plan
+- **Battery Saver freezes background tabs instead of lowering them to 30 fps.** A windowed view has no
+  per-tab frame rate; Chromium's setting is also global.
+- **Trampoline + separate helper for PTY.** The controlling terminal cannot be acquired with
+  `posix_spawn` file actions (K68).
+- **Autofill is in the toolbar; there is no dropdown over the page (K44).**
+- **Division of work (K67).** Builds in worktrees filled the disk, even with a shared target. From
+  mid-phase on, agents only wrote code; builds and tests were run in the main worktree.
 
-## Ertelenenler / Faz 5'e devredilenler
-- **1Password.** Faz 5'in ilk eklentisi. Kurulunca kendi kayıt ve doldurma tekliflerimiz kapanacak
+## Deferred / handed over to Phase 5
+- **1Password.** Phase 5's first extension. Once installed, our own save and fill offers will turn off
   (`password_extension_installed()`).
-- **Partitioned (CHIPS) cookie import'u.** CEF 156'nın `CefCookie`'sinde partition anahtarı yok.
-- **HTTP Basic auth şifreleri.** Ne import ediliyor ne kaydediliyor.
-- **Arka plan çocuklarında disk I/O kısıtlaması.** Başka bir süreç için ayarlayan public API yok.
+- **Partitioned (CHIPS) cookie import.** CEF 156's `CefCookie` has no partition key.
+- **HTTP Basic auth passwords.** Neither imported nor saved.
+- **Disk I/O throttling for background children.** There is no public API to set it for another process.
 
-## Ölçümler
-- **Memory Saver.** 10 sekme: helper'lar 1507 MB / 14 süreç. 8'i discard edilince 461 MB /
-  6 süreç.
-- **Battery Saver.** Chromium'unki zorla açılınca görünen sekme 30,3 fps; bizimki açıkken
-  görünen sekme 119,6 fps, arka plan sekmesinin zamanlayıcısı 65 sn durdu.
-- **PTY exec adımı.** Uygulamanın kendisiyle ~270 ms sıcak, 4,6 sn soğuk (debug, 367 MB).
-  `monocode-pty-exec` ile <10 ms.
+## Measurements
+- **Memory Saver.** 10 tabs: helpers 1507 MB / 14 processes. With 8 discarded, 461 MB /
+  6 processes.
+- **Battery Saver.** With Chromium's forced on, the visible tab ran at 30.3 fps; with ours on, the
+  visible tab ran at 119.6 fps, and the background tab's timer stopped for 65 s.
+- **PTY exec step.** With the app itself ~270 ms warm, 4.6 s cold (debug, 367 MB).
+  With `monocode-pty-exec` <10 ms.
 
-## Testler
-- Birleşik kodda (AK ile, `8ae0ef71`):
-  - core 1460/1460, cef 21/21, betik testleri 32/32.
-  - GPUI 1424/1425. Kalan `large_tsx…` Faz 2'den beri bilinen hata.
-- Clippy `-D warnings`: Faz 4 kodu temiz. AK'den gelen dört bulgu duruyor (monday.com, PR
-  diyaloğu, database testleri); bu faz dokunmadı.
-- Bundle paketleme testinin fixture'ı düzeldi: helper, `monocode-pty-exec` ve framework eksikti
-  (Faz 1'den beri kırıktı).
+## Tests
+- On the merged code (with AK, `8ae0ef71`):
+  - core 1460/1460, cef 21/21, script tests 32/32.
+  - GPUI 1424/1425. The remaining `large_tsx…` is the failure known since Phase 2.
+- Clippy `-D warnings`: Phase 4 code is clean. Four findings from AK remain (monday.com, PR
+  dialog, database tests); this phase did not touch them.
+- The bundle packaging test's fixture was fixed: the helper, `monocode-pty-exec` and the framework
+  were missing (broken since Phase 1).
 
-## Gerçek uygulamada doğrulama
-- **Agent'ların ayrı bundle'larda araçlarla doğruladıkları:**
-  - sertifika hataları ve yerel self-signed sertifika;
-  - arka plan izin reddi;
-  - Memory Saver discard ve yeniden yükleme;
-  - ses durumu ve sessize almanın kalıcılığı;
-  - ⌘P'nin yazdırma paneli;
-  - geçmiş kaydı ve `browser_history`;
-  - popup indirmesi;
-  - DevTools ölçümü.
-- **Yalnız testlerle sınananlar:**
-  - izin ve sertifika arayüzü;
-  - yeni sekme sayfası, ⌘Y ve adres önerileri;
-  - şifre kasası ve autofill;
-  - import arayüzü;
-  - Bluetooth ve mikrofon bantları;
-  - bundle'daki terminal.
-- **Kullanıcının elle denemesi bekleniyor:**
-  - imza sertifikası;
+## Verification in the real app
+- **What agents verified with the tools in separate bundles:**
+  - certificate errors and local self-signed certificates;
+  - background permission denial;
+  - Memory Saver discard and reload;
+  - audio state and persistence of muting;
+  - ⌘P's print panel;
+  - history recording and `browser_history`;
+  - popup download;
+  - DevTools measurement.
+- **Tested only with tests:**
+  - permission and certificate UI;
+  - new tab page, ⌘Y and address suggestions;
+  - password vault and autofill;
+  - import UI;
+  - Bluetooth and microphone banners;
+  - the terminal in the bundle.
+- **Awaiting the user's manual testing:**
+  - signing certificate;
   - Gmail QR;
-  - gerçek import;
-  - şifre kaydetme ve doldurma;
-  - mikrofon;
+  - real import;
+  - saving and filling passwords;
+  - microphone;
   - terminal;
-  - kapanışta profil kilidi.
+  - profile lock on quit.
 
-## Bilinen sorunlar
-- **QR ve mikrofon** sabit imza olmadan her build'de yeniden izin istiyor. `SOCode.app` aynı
-  bundle id'yi taşıdığı için TCC kaydı çakışıyor (§11).
-- **Mikrofon düzeltmesi bir hipoteze dayanıyor.** Ses servisinin macOS sorusunda beklediği
-  günlük ve kaynaktan çıkarıldı, canlı doğrulanmadı.
-- **Ses tespitinin kör noktaları:** belgeye eklenmemiş `new Audio()`, shadow DOM, Web Audio ve
-  süreç dışı iframe'ler.
-- **İndirme için açılan popup** boş sekme olarak kalıyor. `noopener` linklerin indirmeleri
-  yönlendirilmiyor.
-- **İzin istekleri:**
-  - Chromium aynı anda tek izin istemi gösteriyor.
-  - macOS, cihaz sayımı sırasında arka plan reddinden önce sorabiliyor.
-- **Sertifika hatasından sonra** sekmenin URL'i ve başlığı bazen eski kalıyor.
-- **Şifre maskeleme** cross-origin iframe girişlerini ve dönüştürülmüş şifreleri (hash, base64)
-  kapsamıyor. Ekran görüntüleri de maskelenmiyor.
-- **Discard edilen sekme** geri/ileri geçmişini kaybediyor.
+## Known issues
+- **QR and microphone** ask for permission again on every build without a stable signature. Because
+  `SOCode.app` carries the same bundle id, the TCC entry conflicts (§11).
+- **The microphone fix rests on a hypothesis.** That the audio service waits on the macOS prompt was
+  inferred from logs and source, not verified live.
+- **Blind spots of audio detection:** `new Audio()` not attached to the document, shadow DOM, Web Audio
+  and out-of-process iframes.
+- **A popup opened for a download** stays as an empty tab. Downloads from `noopener` links are not
+  redirected.
+- **Permission requests:**
+  - Chromium shows only one permission prompt at a time.
+  - macOS may ask during device enumeration before the background denial.
+- **After a certificate error,** the tab's URL and title sometimes stay stale.
+- **Password masking** does not cover cross-origin iframe inputs or transformed passwords (hash, base64).
+  Screenshots are not masked either.
+- **A discarded tab** loses its back/forward history.
 
-## Geliştirici kancaları
-Kullanıcıya dönük değil.
+## Developer hooks
+Not user-facing.
 - `MONOCODE_BROWSER_DISCARD_AFTER_SECS`, `MONOCODE_BROWSER_BATTERY_LOW=1`,
   `MONOCODE_BROWSER_CHROMIUM_BATTERY_SAVER=<0-3>`
-- `MONOCODE_BROWSER_FIDO_LOG=1`: Chromium'un device-log'u `chromium.log`'a.
-- `MONOCODE_PTY_EXEC=<yol>`: PTY exec helper'ının yeri (integration testi).
-- `MONOCODE_BROWSER_GRAB_DEV` artık `selected`, `print`, `mute` ve `audio` komutlarını da alıyor.
-- Faz 3 ve 2'dekiler: `MONOCODE_BROWSER_GRAB_DEV`, `MONOCODE_BROWSER_OPEN`,
+- `MONOCODE_BROWSER_FIDO_LOG=1`: Chromium's device-log to `chromium.log`.
+- `MONOCODE_PTY_EXEC=<path>`: location of the PTY exec helper (integration test).
+- `MONOCODE_BROWSER_GRAB_DEV` now also takes the `selected`, `print`, `mute` and `audio` commands.
+- From Phases 3 and 2: `MONOCODE_BROWSER_GRAB_DEV`, `MONOCODE_BROWSER_OPEN`,
   `MONOCODE_BROWSER_AGENT_DEV`, `MONOCODE_BROWSER_OPEN_DEVTOOLS`.

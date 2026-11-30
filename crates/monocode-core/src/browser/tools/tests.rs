@@ -579,7 +579,7 @@ fn waits_find_text_in_frames() {
         let expression = p["expression"].as_str().unwrap();
         Ok(if expression.starts_with("[location.href") {
             json!({"result": {"type": "object", "value": ["file:///p/index.html", "p", "complete"]}})
-        } else if expression.contains("Hedef tamam") {
+        } else if expression.contains("Target ready") {
             // Only the frame's world has it.
             json!({"result": {"type": "boolean", "value": p["contextId"] == 7}})
         } else {
@@ -589,10 +589,10 @@ fn waits_find_text_in_frames() {
     let mut driver = Driver::new(&host);
     let found = driver.run(
         "browser_wait",
-        json!({"text": "Hedef tamam", "timeout_ms": 1000}),
+        json!({"text": "Target ready", "timeout_ms": 1000}),
     );
     assert!(
-        text(&found).starts_with("Found text \"Hedef tamam\""),
+        text(&found).starts_with("Found text \"Target ready\""),
         "{}",
         text(&found)
     );

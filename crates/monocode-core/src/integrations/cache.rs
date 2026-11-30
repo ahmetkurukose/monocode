@@ -99,12 +99,12 @@ mod tests {
         cache
             .save_account(&Account {
                 id: "7".into(),
-                name: "Ayşe".into(),
+                name: "Zoë".into(),
                 ..Default::default()
             })
             .unwrap();
         assert_eq!(cache.board("1"), Some(snapshot.clone()));
-        assert_eq!(cache.account().unwrap().name, "Ayşe");
+        assert_eq!(cache.account().unwrap().name, "Zoë");
         assert!(snapshot.is_fresh(1_000 + FRESH_MS - 1));
         assert!(!snapshot.is_fresh(1_000 + FRESH_MS));
         // A hostile id cannot leave the cache directory.

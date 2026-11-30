@@ -1,4 +1,4 @@
-//! Whether a page plays sound, for its tab's audio indicator (Faz 4a).
+//! Whether a page plays sound, for its tab's audio indicator (Phase 4a).
 //!
 //! Chromium knows (its tab strip's speaker), but CEF does not say: its only
 //! audio hook, `CefAudioHandler`, captures the stream, which mutes the page.

@@ -1,185 +1,188 @@
-# Faz 2 — bitiş notu (2026-11-21)
+# Phase 2 — completion note (2026-11-21)
 
-Durum: bitti. Kararlar `context.md`'de (K21–K42; K18 ve K28 güncellendi).
+Status: done. Decisions are in `context.md` (K21–K42; K18 and K28 updated).
 
-## Yapılanlar
-- **CDP katmanı.** Her sayfanın tek bir ham DevTools kanalı var (`monocode-cef/src/devtools.rs`).
-  Kanalı sayfanın bütün CDP kullanıcıları paylaşıyor: agent araçları, dış istemciler,
-  DevTools. Paylaşımı `CdpClient` çoklayıcısı yapıyor (`monocode-core/src/browser/cdp.rs`):
-  - id'leri yeniden numaralıyor,
-  - cevabı soranına geri veriyor,
-  - olayları bütün abonelere dağıtıyor,
-  - sayfa kapanınca ya da çökünce bekleyen her çağrıya hemen hata dönüyor.
-- **Main-thread iş kuyruğu.** Köprü ve proxy kendi thread'lerinde dinliyor. Her iş `Job` olarak
-  main thread'e gidiyor ve uygulamanın `Host`'u ile çalışıyor (`browser/mod.rs`,
+## What was done
+- **CDP layer.** Each page has a single raw DevTools channel (`monocode-cef/src/devtools.rs`).
+  All of the page's CDP users share the channel: agent tools, external clients,
+  DevTools. The sharing is done by the `CdpClient` multiplexer (`monocode-core/src/browser/cdp.rs`):
+  - it renumbers ids,
+  - returns each response to whoever asked,
+  - distributes events to all subscribers,
+  - immediately returns an error to every pending call when the page closes or crashes.
+- **Main-thread job queue.** The bridge and the proxy listen on their own threads. Each job
+  goes to the main thread as a `Job` and runs with the app's `Host` (`browser/mod.rs`,
   `shell/browser_agent.rs`).
-- **MCP sunucusu `monocode_browser` (K41).**
-  - Desen: `code`/`db` köprüleriyle aynı. Loopback listener, oturum başına token,
-    `browser-mcp` stdio alt komutu.
-  - Bağlandığı yerler: Claude, Codex, ACP. Oturum ortamı `runtime.rs`'te veriliyor.
-  - Onay: `browser_eval` allow list'te yok, her seferinde kullanıcıya soruluyor (K25).
-  - Görüntüler MCP image content olarak dönüyor.
-- **Araç seti (K24).** 20 araç: `browser_tabs`, `_tab_open/close/show`, `_goto/back/forward/reload`,
+- **MCP server `monocode_browser` (K41).**
+  - Pattern: the same as the `code`/`db` bridges. Loopback listener, per-session token,
+    `browser-mcp` stdio subcommand.
+  - Where it is connected: Claude, Codex, ACP. The session environment is provided in `runtime.rs`.
+  - Approval: `browser_eval` is not on the allow list; the user is asked every time (K25).
+  - Images are returned as MCP image content.
+- **Tool set (K24).** 20 tools: `browser_tabs`, `_tab_open/close/show`, `_goto/back/forward/reload`,
   `_wait`, `_snapshot`, `_click/fill/type/press/scroll`, `_screenshot`, `_eval`, `_console`,
-  `_network`, `_dialog`. Hepsinde ortak olanlar:
-  - sekme başına FIFO ve zaman aşımları (K35),
-  - kullanıcı-aktif koruması (K34),
-  - diyalog koruması,
-  - 30 KB sınırı,
-  - sabit hata kodları (K41).
-- **Snapshot motoru.** Orca'nın motorunun Rust portu (`browser/tools/snapshot.rs`):
-  - Erişilebilirlik ağacına ek olarak tıklanabilir öğeler için DOM taraması.
-  - Aynı origin'li iframe'ler snapshot'ta; cross-origin iframe'ler ayrı oturumla (K42).
-  - `@eN` ref'leri aynı belgede sonraki snapshot'larda korunuyor.
-  - Kaybolan ref rol + isim + sıra ile kurtarılıyor; navigasyondan sonra `browser_stale_ref` (K33).
-- **Sayfa kaydı (K36).** Açılıştan itibaren console (500) ve network (300) ring buffer'ları.
-  Yeni sekmenin ana belgesi, isteğin başlangıcı kaçırılsa da cevabından kayda ekleniyor.
-- **Uygulama tarafı.**
-  - Kapsam: proje ve agent'ın kendi sekmeleri (K21).
-  - Agent sekmesinin yeri: chat'in grubu, arka planda (K39).
-  - `isolated` sekme: bellekte geçici profil (`Profile::Ephemeral`), kaydedilmiyor (K22).
-  - Hiç gösterilmemiş sekme gerektiğinde arka planda yükleniyor.
-  - `keep_drawn` (K23): agent'ın sürdüğü görünmeyen sekme pencere dışında çizmeye devam ediyor.
-    Pencere küçültülmüş ya da başka Space'teyse görünen sekme de böyle.
-  - Sayfa id'leri uygulamanın çalışması boyunca hiçbir başka sayfaya verilmiyor.
-- **Dış CDP uç noktası (K26, K27).** Proje başına, browser seviyesinde proxy
+  `_network`, `_dialog`. Common to all of them:
+  - per-tab FIFO and timeouts (K35),
+  - user-active guard (K34),
+  - dialog guard,
+  - 30 KB limit,
+  - stable error codes (K41).
+- **Snapshot engine.** A Rust port of Orca's engine (`browser/tools/snapshot.rs`):
+  - In addition to the accessibility tree, a DOM scan for clickable elements.
+  - Same-origin iframes are in the snapshot; cross-origin iframes via a separate session (K42).
+  - `@eN` refs are preserved in later snapshots of the same document.
+  - A lost ref is recovered by role + name + order; after navigation, `browser_stale_ref` (K33).
+- **Page log (K36).** Console (500) and network (300) ring buffers from the start.
+  The main document of a new tab is added to the log from its response even if the start of
+  the request was missed.
+- **App side.**
+  - Scope: the project's and the agent's own tabs (K21).
+  - Placement of the agent's tab: the chat's group, in the background (K39).
+  - `isolated` tab: temporary in-memory profile (`Profile::Ephemeral`), not saved (K22).
+  - A tab that has never been shown is loaded in the background when needed.
+  - `keep_drawn` (K23): an invisible tab the agent is driving keeps drawing outside the window.
+    The same applies to the visible tab when the window is minimized or on another Space.
+  - Page ids are never given to any other page for as long as the app runs.
+- **External CDP endpoint (K26, K27).** Per project, a browser-level proxy
   (`browser/proxy/`).
-  - Güvenlik: loopback, token, `Origin`/`Host` korumaları.
+  - Security: loopback, token, `Origin`/`Host` guards.
   - Discovery: `/json/*`.
-  - Target emülasyonu: `setAutoAttach`, `createTarget`, `closeTarget`; Puppeteer için tab
-    target'ları.
-  - Oturumlar: her dış istemci sayfada **kendi DevTools oturumunu** açıyor
-    (`Target.attachToTarget` sayfanın kendisine). Ortak oturum yalnız yedek yol.
-  - Ayarlar → General: "Allow external CDP connections" ve "Copy endpoint". Oturumlara
-    `MONOCODE_BROWSER_CDP` env ile veriliyor.
-- **Yapışık DevTools (K18, K28).** DevTools frontend'i (`devtools://devtools/bundled/devtools_app.html`)
-  sayfanın altında, kendi Alloy view'unda açılıyor.
-  - Bağlantı: proxy'nin sayfa seviyesindeki uç noktasına, iç bir token ile. Bu token yalnız
-    `devtools://devtools` origin'ini kabul ediyor ve dış CDP ayarı kapalıyken de çalışıyor.
-  - Elements, Console, Network, Sources çalışıyor.
-  - Bölücü sürüklenebiliyor.
-  - Ayrı pencere yalnız yedek yol.
-- **Faz 1 artıkları.**
-  - Çıkışta düzgün `cef::shutdown` (en çok 2 sn bekler; çıkış < 0,3 sn, helper kalmıyor).
-  - Script'le açılan her popup'ta `window.opener`.
-  - Sahipsiz popup'lar açanla ya da 10 sn sonra kapanıyor.
-  - Diyaloğu açık sekmeye dönünce odak diyaloğa gidiyor.
-- **Geliştirici kancaları.** Kullanıcıya dönük değil.
-  - `MONOCODE_BROWSER_AGENT_DEV=<dosya>`: köprü env'ini ve CDP uç noktasını dosyaya yazar.
-  - `MONOCODE_BROWSER_OPEN_DEVTOOLS=1`: yapışık DevTools'u açar.
+  - Target emulation: `setAutoAttach`, `createTarget`, `closeTarget`; tab targets for
+    Puppeteer.
+  - Sessions: each external client opens **its own DevTools session** on the page
+    (`Target.attachToTarget` to the page itself). The shared session is only a fallback.
+  - Settings → General: "Allow external CDP connections" and "Copy endpoint". Given to
+    sessions via the `MONOCODE_BROWSER_CDP` env.
+- **Docked DevTools (K18, K28).** The DevTools frontend (`devtools://devtools/bundled/devtools_app.html`)
+  opens below the page, in its own Alloy view.
+  - Connection: to the proxy's page-level endpoint, with an internal token. This token only
+    accepts the `devtools://devtools` origin and works even when the external CDP setting is off.
+  - Elements, Console, Network, Sources work.
+  - The divider can be dragged.
+  - The separate window is only a fallback.
+- **Phase 1 leftovers.**
+  - Clean `cef::shutdown` on exit (waits at most 2 s; exit < 0.3 s, no helpers left behind).
+  - `window.opener` on every popup opened by script.
+  - Ownerless popups close with their opener or after 10 s.
+  - When returning to a tab with an open dialog, focus goes to the dialog.
+- **Developer hooks.** Not user-facing.
+  - `MONOCODE_BROWSER_AGENT_DEV=<file>`: writes the bridge env and the CDP endpoint to a file.
+  - `MONOCODE_BROWSER_OPEN_DEVTOOLS=1`: opens docked DevTools.
 
-## Plandan sapmalar
-- **Dış istemcinin oturumu (K38).** Plan sayfanın tek oturumunu paylaşmaktı. Gerçekte V8, zaten açık
-  `Runtime`'a ikinci `Runtime.enable`'ı yok sayıyor; Playwright'ın `page.evaluate`'i
-  takılırdı. CEF sayfanın kendine attach'e izin verdiği için her istemci ayrı oturum alıyor. Bunun
-  sonuçları:
-  - `*.disable` çağrıları bizim kayda dokunmuyor.
-  - İstemci kopunca script ve binding'leri bitiyor.
-  - `Emulation.*` hâlâ sayfa geneli; istemcinin ayarladığı viewport vb. bizim araçları ve
-    kullanıcıyı da etkiliyor.
-- **`target=_blank`.** CEF `noopener`'ı bildirmediği için bu linkler de popup olarak oluşturulup
-  sekmeye alınıyor; eskiden adres baştan açılıyordu. Chrome'a daha yakın; yeni sekme biraz
-  geç beliriyor.
-- **URL politikası (K40).** Kara liste yerine izin listesi: http/https, `about:blank`, data,
-  blob. `javascript:` da reddediliyor; aksi hâlde `browser_eval` onayı atlanabilirdi.
-- **Fazladan araçlar.** Plan 17 araçtı. Sekme göster/kapat ve geri/ileri ayrı araçlar olunca 20 oldu.
+## Deviations from the plan
+- **The external client's session (K38).** The plan was to share the page's single session.
+  In practice V8 ignores a second `Runtime.enable` on an already enabled `Runtime`;
+  Playwright's `page.evaluate` would hang. Since CEF allows attaching to the page itself, each
+  client gets a separate session. The consequences:
+  - `*.disable` calls do not touch our log.
+  - When a client disconnects, its scripts and bindings end.
+  - `Emulation.*` is still page-wide; a viewport etc. set by a client also affects our tools
+    and the user.
+- **`target=_blank`.** Since CEF does not report `noopener`, these links are also created as
+  popups and taken into a tab; previously the address was opened from scratch. Closer to
+  Chrome; the new tab appears slightly later.
+- **URL policy (K40).** An allow list instead of a deny list: http/https, `about:blank`, data,
+  blob. `javascript:` is rejected too; otherwise the `browser_eval` approval could be bypassed.
+- **Extra tools.** The plan was 17 tools. With tab show/close and back/forward as separate
+  tools it became 20.
 
-## Testler
-- `monocode-core`: 1279+ test, `browser::` altında 86.
-- `monocode-cef`: 11 test.
-- `monocode-gpui`: tam set seri çalıştırıldı. Tek hata `editor_analysis::parity_tests::large_tsx_analysis…`
-  (QuickJS "dead lock", `App.tsx` analizi). Faz 2 bu testin girdilerine dokunmuyor; ayrıca
-  bakılmalı.
-- Clippy `-D warnings` ile temiz (üç crate).
+## Tests
+- `monocode-core`: 1279+ tests, 86 under `browser::`.
+- `monocode-cef`: 11 tests.
+- `monocode-gpui`: the full set was run serially. The only failure is `editor_analysis::parity_tests::large_tsx_analysis…`
+  (QuickJS "dead lock", `App.tsx` analysis). Phase 2 does not touch this test's inputs; it
+  should be looked at separately.
+- Clean with Clippy `-D warnings` (three crates).
 
-## Gerçek uygulamada doğrulama (K30)
-Bütün denemeler `native-dev` bundle'ı ve geçici veri klasörüyle yapıldı. Test sayfası:
-form, diyaloglar, console hatası, aynı ve farklı origin'li iframe.
-- **MCP senaryosu.** 20 aracın hepsi geçti, iframe'ler dahil. Diğer geçenler:
+## Verification in the real app (K30)
+All trials were done with the `native-dev` bundle and a temporary data folder. Test page:
+form, dialogs, console error, same-origin and cross-origin iframes.
+- **MCP scenario.** All 20 tools passed, including iframes. Others that passed:
   - ⌘A/C/V
-  - arka plan sekmesinin screenshot'ı (JPEG, ≤1568 px, 40–60 KB)
+  - screenshot of a background tab (JPEG, ≤1568 px, 40–60 KB)
   - alert/confirm/prompt
   - stale ref
-  - izole profil
-  - `file://` reddi
-  - wait sırasında sekme kapanması (`browser_page_gone`, 1,5 sn)
-- **Playwright `connectOverCDP`.** Geçti: `goto`, `fill`, `check`, `selectOption`, `click`, `evaluate`,
-  cross-origin frame, diyalog, `screenshot`, `newPage`, `close`. Script ~350 ms sürdü.
-  `browser.close()` uygulamanın sekmelerini kapatmıyor.
-- **Puppeteer `connect({browserURL})`.** Geçti.
-- **Yük testi.** 4 MCP istemcisi + sekme aç/kapa döngüsü + Playwright aynı anda, 246 çağrı:
-  hatasız, panik yok.
-- **Uçtan uca bulunup düzeltilenler:**
-  - `networkidle` hiç bitmiyordu.
-  - `browser_eval` `window`/DOM düğümünde hata veriyordu.
-  - Hiç gösterilmemiş sekmede snapshot yarım belge yakalıyordu.
-  - Pencere ekran dışındayken Puppeteer tıklaması 30 sn takılıyordu.
-  - Sekme id'leri yeniden kullanılıyordu.
-  - Yeni sekmenin ana belgesi kayda düşmüyordu.
-- **Gözle doğrulanmadı** (makinede ekran kaydı/tuş izni yok):
-  - agent sekmesinin chat'in arkasında odak çalmadan açılması,
-  - yapışık DevTools'ta tıklama ve yazma.
+  - isolated profile
+  - `file://` rejection
+  - tab closing during a wait (`browser_page_gone`, 1.5 s)
+- **Playwright `connectOverCDP`.** Passed: `goto`, `fill`, `check`, `selectOption`, `click`, `evaluate`,
+  cross-origin frame, dialog, `screenshot`, `newPage`, `close`. The script took ~350 ms.
+  `browser.close()` does not close the app's tabs.
+- **Puppeteer `connect({browserURL})`.** Passed.
+- **Load test.** 4 MCP clients + a tab open/close loop + Playwright at the same time, 246 calls:
+  no errors, no panics.
+- **Found and fixed end to end:**
+  - `networkidle` never finished.
+  - `browser_eval` failed on `window`/DOM nodes.
+  - Snapshot on a never-shown tab captured a half-loaded document.
+  - A Puppeteer click hung for 30 s while the window was off screen.
+  - Tab ids were being reused.
+  - A new tab's main document was not getting into the log.
+- **Not verified by eye** (no screen recording/keystroke permission on the machine):
+  - the agent's tab opening behind the chat without stealing focus,
+  - clicking and typing in docked DevTools.
 
-## Ölçümler
-MacBook Pro M4 Pro, dahili 120 Hz ProMotion ekran, macOS 26.6.2. Test sayfası: 1500 satır
-(~10,5k DOM düğümü), 982×709 @2×. Sürüş CDP ile yapıldı:
-- `Input.synthesizeScrollGesture` (12 000 px, 3000 px/s),
+## Measurements
+MacBook Pro M4 Pro, built-in 120 Hz ProMotion display, macOS 26.6.2. Test page: 1500 lines
+(~10.5k DOM nodes), 982×709 @2×. Driven via CDP:
+- `Input.synthesizeScrollGesture` (12,000 px, 3000 px/s),
 - 120/s wheel,
 - 60 `keyDown`.
 
-Karşılaştırma: Chrome 157 (geçici profil). SOCode CEF 156 kullanıyor.
+Comparison: Chrome 157 (temporary profile). SOCode uses CEF 156.
 
-| Battery Saver kapalı | SOCode | Chrome |
+| Battery Saver off | SOCode | Chrome |
 |---|---|---|
-| Boşta rAF | 120,0 fps, p95 9,7 ms | 120,0 fps, p95 9,7 ms |
-| Scroll gesture | 118,3 / 113,9 fps; ~1000 karenin 14 / 50'si 1,5×'ten uzun | 119,9 / 120,0 fps; 1 / 0 |
-| Wheel | 120 fps, uzun kare yok | 120 fps, uzun kare yok |
-| `keyDown` gidiş-dönüş (no-op farkı) p50 | ~0,65 ms | ~0,6–0,75 ms |
-| `event.timeStamp` → handler p50 / p95 | 0,3 / 0,4–0,5 ms | 0,3 / 0,4–0,5 ms |
+| Idle rAF | 120.0 fps, p95 9.7 ms | 120.0 fps, p95 9.7 ms |
+| Scroll gesture | 118.3 / 113.9 fps; 14 / 50 of ~1000 frames longer than 1.5× | 119.9 / 120.0 fps; 1 / 0 |
+| Wheel | 120 fps, no long frames | 120 fps, no long frames |
+| `keyDown` round trip (no-op difference) p50 | ~0.65 ms | ~0.6–0.75 ms |
+| `event.timeStamp` → handler p50 / p95 | 0.3 / 0.4–0.5 ms | 0.3 / 0.4–0.5 ms |
 
-Tuş gecikmesi CDP input'uyla ölçüldü; macOS'un gerçek input yolu ölçülmedi.
+Key latency was measured with CDP input; macOS's real input path was not measured.
 
-| Bellek (RSS, MB) | SOCode | Chrome |
+| Memory (RSS, MB) | SOCode | Chrome |
 |---|---|---|
-| 1 sekme | ana 290 (uygulamanın tamamı); helper 482 (5 süreç) | ana 292; helper 612 (7 süreç) |
-| 5 sekme | ana 305; helper 1077 (9 süreç) | ana 304; helper 1063 (12 süreç) |
+| 1 tab | main 290 (the whole app); helpers 482 (5 processes) | main 292; helpers 612 (7 processes) |
+| 5 tabs | main 305; helpers 1077 (9 processes) | main 304; helpers 1063 (12 processes) |
 
-**Battery Saver.** Pil %20'nin altındayken Chromium'un Battery Saver'ı **hem Chrome'da hem SOCode'da**
-sayfaları 30 fps'e kilitliyor. SOCode'da bunu kapatacak ayar yok (bkz. açık kararlar).
+**Battery Saver.** When the battery is below 20%, Chromium's Battery Saver locks pages to
+30 fps **in both Chrome and SOCode**. SOCode has no setting to turn this off (see open decisions).
 
-## Kapanıştan sonra (2026-11-22, kullanıcının uygulamasında deneme)
-- Erişilemeyen sunucuya `browser_goto` 30 sn'lik zaman aşımına düşüyordu; artık 20 sn'de
-  "cevap vermedi" diyor, Chromium'un hata sayfasını hata koduyla bildiriyor.
-- `browser_network` `data:` URL'lerini kırpmadan basıyordu; başarısız isteklerde boyut hatalıydı.
-- Dış CDP bağlantıları varsayılan açık (K27 revize).
-- Anahtarlık: Chromium kullanıcının Chromium.app'inin "Chromium Safe Storage" kaydını istiyor,
-  ad-hoc build'lerde her açılışta login şifresi sorup sayfayı kilitliyordu. Kendi kaydımız +
-  ad-hoc build'lerde mock keychain (§5.1).
+## After close-out (2026-11-22, trial in the user's app)
+- `browser_goto` to an unreachable server fell into the 30 s timeout; it now says "did not
+  respond" after 20 s, and reports Chromium's error page with its error code.
+- `browser_network` printed `data:` URLs without truncating; the size was wrong for failed requests.
+- External CDP connections are on by default (K27 revised).
+- Keychain: Chromium asked for the "Chromium Safe Storage" item of the user's Chromium.app,
+  and in ad-hoc builds asked for the login password on every launch and locked the page. Our
+  own item + a mock keychain in ad-hoc builds (§5.1).
 
-## Faz 3'e devredilenler
-- Battery Saver politikası (kullanıcı kararı bekliyor).
-- Programlı smooth scroll'da %1–5 uzun kare (Chrome'da ~%0); profillenmedi. Wheel Chrome'la aynı.
-- Cevabından kayda eklenen ana belge isteği her zaman `GET` görünüyor. Yeni sekmeye giden form
-  POST'u yanlış görünür. CEF'in kendi açtığı popup'lar da aynı durumda.
-- `browser_scroll` ref ile kaydırınca öğenin değil sayfanın konumunu bildiriyor; bazı belge
-  boyutları `0 B` görünüyor.
-- Yüklenmemiş geri yüklenmiş sekmeler, yüklenene kadar dış CDP'de target olarak görünmüyor.
-- **Yapışık DevTools eksikleri:**
-  - Panelde ⌘F/⌘P uygulamaya gidiyor.
-  - Dock tarafı menüsü çalışmıyor.
-  - Panelin diyalog/indirme/popup'ları sayfanınki gibi görünüyor.
-  - Açık olması kaydedilmiyor.
-- Faz 3 planındakiler: delta snapshot, aksiyon etkileri, `expect_url`, agent varlık UI'ı,
+## Handed over to Phase 3
+- Battery Saver policy (awaiting a user decision).
+- 1–5% long frames in programmatic smooth scroll (~0% in Chrome); not profiled. Wheel is the
+  same as Chrome.
+- A main document request added to the log from its response always appears as `GET`. A form
+  POST going to a new tab appears wrong. Popups CEF opens itself are in the same situation.
+- When `browser_scroll` scrolls by ref it reports the page's position, not the element's; some
+  document sizes appear as `0 B`.
+- Restored tabs that have not loaded do not appear as targets in external CDP until they load.
+- **Docked DevTools gaps:**
+  - In the panel, ⌘F/⌘P go to the app.
+  - The dock side menu does not work.
+  - The panel's dialogs/downloads/popups appear as if they were the page's.
+  - Its open state is not saved.
+- In the Phase 3 plan: delta snapshot, action effects, `expect_url`, agent presence UI,
   Grab/Annotate, HAR, intercept, upload/download, PDF, OSR.
 
-## Bilinen sorunlar
-- **Başlangıçta ara sıra kilitlenme.** ~15 açılışta 2 kez `cef_initialize` içinde main thread
-  bir malloc kilidinde bekledi; o sırada başka bir thread çıkıyordu. Örnek yığın
-  `/tmp/mcverify/cef-init-deadlock-sample.txt` (geçici). Ayrıca bir açılışta çıkış kancasından
-  sonra ikinci bir uygulama süreci kaldı ve profili tuttu.
-- Pane id'leri pencere başına; bugün tek ana pencere olduğu için çakışma yok.
-- Dış CDP ayarındaki "Copy endpoint", odaktaki pane projenin oturumu değilse oturum 0 ile
-  çalışıyor.
-- İzole bir sekme ile ondan açılan popup aynı geçici profili paylaşıyor. Biri kapanınca profil
-  bırakılıyor; sonraki popup yeni ve boş bir profil alıyor.
-- Chromium başlarken 2 sn'lik bir UI takılma raporu çıkıyor (agent katmanıyla ilgisiz).
+## Known issues
+- **Occasional hang at startup.** In 2 of ~15 launches the main thread waited on a malloc lock
+  inside `cef_initialize` while another thread was exiting. Sample stack
+  `/tmp/mcverify/cef-init-deadlock-sample.txt` (temporary). Also, in one launch a second app
+  process remained after the exit hook and held the profile.
+- Pane ids are per window; since there is a single main window today, there are no collisions.
+- "Copy endpoint" in the external CDP setting works with session 0 if the focused pane is not
+  the project's session.
+- An isolated tab and a popup opened from it share the same temporary profile. When one closes
+  the profile is released; the next popup gets a new, empty profile.
+- A 2 s UI hang report appears while Chromium starts (unrelated to the agent layer).

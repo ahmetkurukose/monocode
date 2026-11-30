@@ -1,126 +1,129 @@
-# Faz 1 — bitiş notu (2026-11-21)
+# Phase 1 — completion note (2026-11-21)
 
-Durum: bitti. Mimari ve kararlar `context.md`'de (K14–K20).
+Status: done. Architecture and decisions are in `context.md` (K14–K20).
 
-## Yapılanlar
-- **Sekmeler (K14).** Her sayfa bir sekme grubunun sekmesi; sekme modeli
-  `tab-unified-window-management` çalışmasından geliyor (`docs/native/tab-groups.md`). Popup,
-  `target=_blank`, orta tıklama ve ⌘-tıklama açanın yanında yeni sekme açar:
-  - Jestle açılan öne gelir, diğerleri arkada açılır.
-  - Jestsiz script popup'ları sayfa başına 2 saniyede en çok 4.
-  - `window.close()` yalnızca kendi sekmesini kapatır.
-- **OAuth popup'ları.** Boyut belirten `window.open`'larda `window.opener` korunur:
-  - Popup `OnBeforePopup`'ta gizli bir view'da oluşturulur.
-  - Yeni sekme açılınca view oraya taşınır.
-- **Profiller (K15).** Varsayılan tek ortak profil.
-  - Proje menüsünde "Isolated browser profile" seçeneği var.
-  - Seçenek açılınca proje ayrı bir `CefRequestContext` alır (`Profiles/<ad>-<hash>`).
-  - Değişince projenin açık sayfaları yeni profilde yeniden açılır.
-- **Kısayollar (K17).** Sayfa odaktayken ⌘/⌃ kısayolları uygulamaya gider. Sayfada kalanlar:
-  - Düzenleme: ⌘C/V/X/A/Z, ⇧⌘Z.
-  - İmleç tuşları.
-  - Emacs tuşları (⌃A/E/…).
-  - IME ile yazarken her tuş.
+## What was done
+- **Tabs (K14).** Each page is a tab in a tab group; the tab model comes from the
+  `tab-unified-window-management` work (`docs/native/tab-groups.md`). Popups,
+  `target=_blank`, middle-click and ⌘-click open a new tab next to the opener:
+  - One opened by a gesture comes to the front; others open in the background.
+  - Script popups without a gesture: at most 4 per page per 2 seconds.
+  - `window.close()` closes only its own tab.
+- **OAuth popups.** For `window.open` calls that specify a size, `window.opener` is preserved:
+  - The popup is created in a hidden view in `OnBeforePopup`.
+  - When the new tab opens, the view is moved there.
+- **Profiles (K15).** A single shared profile by default.
+  - The project menu has an "Isolated browser profile" option.
+  - When the option is on, the project gets its own `CefRequestContext` (`Profiles/<name>-<hash>`).
+  - When it changes, the project's open pages are reopened in the new profile.
+- **Shortcuts (K17).** While a page has focus, ⌘/⌃ shortcuts go to the app. Those that stay with the page:
+  - Editing: ⌘C/V/X/A/Z, ⇧⌘Z.
+  - Arrow keys.
+  - Emacs keys (⌃A/E/…).
+  - Every key while composing with an IME.
 
-  Karar `shell/shortcuts.rs`'te saf bir fonksiyon (`native_keeps`) ve testli. macOS'ta CEF
-  `OnPreKeyEvent` gerekmedi; mevcut NSEvent monitörü her tuşu Chromium'dan önce görüyor.
-- **Browser kısayolları.**
-  - ⌘L: adres çubuğu.
-  - ⌘R: yenile; ⇧⌘R: önbelleksiz yenile.
-  - ⌘F, ⌘G, ⇧⌘G: sayfada bul.
-  - ⌘+/−/0: sayfa zoom'u.
+  The decision is a pure function in `shell/shortcuts.rs` (`native_keeps`) and is tested. On
+  macOS CEF's `OnPreKeyEvent` was not needed; the existing NSEvent monitor sees every key
+  before Chromium.
+- **Browser shortcuts.**
+  - ⌘L: address bar.
+  - ⌘R: reload; ⇧⌘R: reload without cache.
+  - ⌘F, ⌘G, ⇧⌘G: find in page.
+  - ⌘+/−/0: page zoom.
   - ⌥⌘I: DevTools.
-- **Sayfada bul.** GPUI bulma çubuğu: "n / m" sayacı, önceki/sonraki, Esc.
-- **Zoom.** Chromium'un kuralıyla site başına; Chrome'un hazır yüzdeleri. Pane başına kaydedilir
-  ve yeniden açılışta geri gelir.
-- **DevTools (K18).** Ayrı pencere: araç çubuğu düğmesi ve ⌥⌘I. Yapışık hâli yazıldı, sonra
-  kaldırıldı (aşağıda).
-- **Overlay (K16).** Menü, modal veya bildirim sayfayı örterken sayfanın son karesi gösterilir.
-  - Görüntü CDP `Page.captureScreenshot` ile alınır.
-  - Alma zamanı: örtme başlarken ve her yüklemeden 500 ms sonra.
-  - Retina'da keskin.
-  - Doku, değiştiğinde ve sayfa kapanınca GPU atlas'ına geri verilir.
-- **İndirmeler.**
-  - `~/Downloads`'a diyalogsuz iner; ad çakışırsa `ad (1).uzantı` olur.
-  - Araç çubuğunda ilerleme göstergesi var; listesinde iptal ve Finder'da göster.
-- **HTTP girişi ve JS diyalogları.** Basic/Digest girişi ve `alert`, `confirm`, `prompt`,
-  `beforeunload` GPUI modalı olarak açılır, sırayla kuyruğa alınır. Kimlik bilgileri log'a
-  yazılmaz.
-- **Link yönlendirme (K19).** Karar `shell/browser_links.rs`'te saf bir fonksiyon:
+- **Find in page.** GPUI find bar: "n / m" counter, previous/next, Esc.
+- **Zoom.** Per site, following Chromium's rule; Chrome's preset percentages. Saved per pane
+  and restored on reopen.
+- **DevTools (K18).** Separate window: toolbar button and ⌥⌘I. A docked mode was written, then
+  removed (below).
+- **Overlay (K16).** While a menu, modal or notification covers the page, the page's last
+  frame is shown.
+  - The image is taken with CDP `Page.captureScreenshot`.
+  - Capture time: when covering starts and 500 ms after each load.
+  - Sharp on Retina.
+  - The texture is returned to the GPU atlas when it changes and when the page closes.
+- **Downloads.**
+  - Saved to `~/Downloads` without a dialog; on a name clash it becomes `name (1).ext`.
+  - The toolbar has a progress indicator; its list has cancel and Show in Finder.
+- **HTTP auth and JS dialogs.** Basic/Digest sign-in and `alert`, `confirm`, `prompt`,
+  `beforeunload` open as GPUI modals, queued in order. Credentials are not written to the
+  log.
+- **Link routing (K19).** The decision is a pure function in `shell/browser_links.rs`:
   `opens_in_app`.
-  - localhost, `*.localhost`, `*.local`, loopback ve makinenin kendi IP'leri SOCode'da
-    açılır; diğerleri sistem tarayıcısında.
-  - ⇧ ile tıklama tersini yapar.
-  - Ayarlar → General → "Open all links in SOCode".
-  - Uygulandığı yerler: terminal linkleri, markdown ve yanıt linkleri, transcript menüsü, run
-    chip'inin "Open in the browser" seçeneği.
-  - OAuth girişleri, PR akışı ve `file://` sistem tarayıcısında kalır.
-- **Restore (K20).** Önceki oturumun sekmeleri görünür olunca yüklenir.
-- **Adres çubuğu ve odak.** Adres ve bulma alanları hangi yoldan odak alırsa alsın klavyeyi
-  Chromium'dan geri alır. Etkin browser pane'ine tıklamak artık odağı sayfaya geri vermiyor.
+  - localhost, `*.localhost`, `*.local`, loopback and the machine's own IPs open in SOCode;
+    others open in the system browser.
+  - Clicking with ⇧ does the opposite.
+  - Settings → General → "Open all links in SOCode".
+  - Where it applies: terminal links, markdown and response links, the transcript menu, the
+    run chip's "Open in the browser" option.
+  - OAuth sign-ins, the PR flow and `file://` stay in the system browser.
+- **Restore (K20).** The previous session's tabs load when they become visible.
+- **Address bar and focus.** The address and find fields take the keyboard back from
+  Chromium no matter which way they get focus. Clicking the active browser pane no longer
+  gives focus back to the page.
 
-## Plandan sapmalar
-- **Sekmeler (K14).** "Her sayfa ayrı başlık sekmesi" iken sekme grubu modeline uyarlandı.
-- **DevTools (K18): yapışık değil, ayrı pencere.** Yapışık DevTools, uygulamayı her açılışta
-  ve tıklamada kapatıyordu. Sebep:
-  - CEF macOS'ta DevTools'u Alloy style açamıyor ("Alloy style is not supported for this
-    browser") ve Chrome style'a geçiyor.
-  - Chrome style bir host view'un içine konamıyor; `ShowDevTools` child view ile bir CHECK'te
-    duruyor.
-  - Gizli pencerede açıp view'u taşımak çökmedi, ama taşınan şey kendi penceresini bekleyen bir
-    Chrome style view'du; güvenilir bulunmadı.
-  - Yapışık DevTools'a dönüş yolu: Faz 2'deki CDP uç noktasıyla DevTools frontend'ini kendi
-    Alloy sayfamızda yüklemek.
-  - Kaydedilmiş "DevTools açık" durumu artık okunmuyor (testli).
-- **Overlay (K16).** Örtülen sayfa gizlenmiyor, pencere dışına taşınıyor: gizli view'da Chromium
-  çizmeyi durduruyor ve görüntü alınamıyor.
-- **Link işinin tabanı.** Link yönlendirme agent'ı eski tabanda (WebKit browser'ının üstünde)
-  çalışmıştı. Davranışı ikinci bir agent yeni koda taşıdı; eski `LinkQueue` yeniden kuruldu ve
-  pencere başına ayrıldı.
+## Deviations from the plan
+- **Tabs (K14).** Originally "each page a separate title tab"; adapted to the tab group model.
+- **DevTools (K18): not docked, a separate window.** Docked DevTools crashed the app on every
+  open and click. The cause:
+  - On macOS CEF cannot open DevTools in Alloy style ("Alloy style is not supported for this
+    browser") and switches to Chrome style.
+  - A Chrome style view cannot be placed inside a host view; `ShowDevTools` with a child view
+    stops at a CHECK.
+  - Opening in a hidden window and moving the view did not crash, but what was moved was a
+    Chrome style view expecting its own window; it was not considered reliable.
+  - The way back to docked DevTools: load the DevTools frontend in our own Alloy page via the
+    CDP endpoint in Phase 2.
+  - The saved "DevTools open" state is no longer read (tested).
+- **Overlay (K16).** The covered page is not hidden but moved outside the window: in a hidden
+  view Chromium stops drawing and no image can be captured.
+- **Base of the link work.** The link routing agent had worked on the old base (on top of the
+  WebKit browser). A second agent moved the behavior to the new code; the old `LinkQueue` was
+  rebuilt and split per window.
 
-## Testler
-- `monocode-gpui`: 1295 test geçti (seri, `--test-threads=1`).
-- `monocode-core`: 1196 test geçti.
-- Clippy `-D warnings` ile temiz.
-- Bu fazın yeni testleri:
-  - kısayol kuralı, zoom adımları, bulma sayacı
-  - overlay yerleşimi ve doku iadesi
-  - popup sınırı ve sekme yeri
-  - indirme adları, profil kimliği
-  - link kararı (6 birim, 5 GPUI testi)
-  - adres alanına tıklamanın odağı koruması
-- `monocode-gpui` testleri tam paralel çalışınca birbirine karışıp test sürecini durduruyor. Bu
-  paket, projenin kendi betiği gibi seri çalıştırılmalı.
-- Düzeltilen yarışlı test: `code_insight::diagnostics_land_per_server…`. Test, sunucunun
-  `didClose`'u almasını beklemeden sayıyordu.
+## Tests
+- `monocode-gpui`: 1295 tests passed (serial, `--test-threads=1`).
+- `monocode-core`: 1196 tests passed.
+- Clean with Clippy `-D warnings`.
+- New tests in this phase:
+  - shortcut rule, zoom steps, find counter
+  - overlay placement and texture return
+  - popup limit and tab placement
+  - download names, profile identity
+  - link decision (6 unit, 5 GPUI tests)
+  - clicking the address field preserving focus
+- When the `monocode-gpui` tests run fully in parallel they interfere with each other and
+  stall the test process. This package should be run serially, like the project's own script.
+- Fixed racy test: `code_insight::diagnostics_land_per_server…`. The test counted without
+  waiting for the server to receive `didClose`.
 
-## Elle doğrulama
-- **Doğrulandı:** sayfa yükleme, adres çubuğuna yazma, ayrı pencerede DevTools.
-- **Henüz elle denenmedi** (birim ve GPUI testleriyle kontrol edildi):
-  - overlay son karesi
-  - OAuth popup'ının `window.opener` ile girişi geri iletmesi
-  - indirmeler
-  - HTTP girişi ve JS diyalogları
-  - izole profil
-  - zoom'un yeniden açılışta gelmesi
+## Manual verification
+- **Verified:** page loading, typing in the address bar, DevTools in a separate window.
+- **Not yet tried by hand** (checked with unit and GPUI tests):
+  - overlay last frame
+  - the OAuth popup passing the sign-in back via `window.opener`
+  - downloads
+  - HTTP auth and JS dialogs
+  - isolated profile
+  - zoom being restored on reopen
   - IME
-  - terminal linklerinin yönlendirilmesi
+  - routing of terminal links
 
-## Faz 2'ye devredilenler
-- Yapışık DevTools (CDP frontend).
-- Çıkışta düzgün `cef::shutdown`. Şu an helper süreçleri ana süreçle birlikte kapanıyor.
-- `window.opener` düz `window.open` ve orta tıklamada da korunmalı.
-- Sahiplenilmeden açanı kapanan popup uygulama kapanana kadar gizli yaşıyor.
-- Diyaloğu açık bir sekmeye dönünce odak diyaloğa değil sayfaya gidiyor.
-- Scroll fps ve input gecikmesi ölçümü (Faz 0'dan beri).
-- Windows ve Linux'taki yer tutucu kod derlenmedi.
+## Handed over to Phase 2
+- Docked DevTools (CDP frontend).
+- Clean `cef::shutdown` on exit. Currently helper processes exit together with the main process.
+- `window.opener` should also be preserved for plain `window.open` and middle-click.
+- A popup whose opener closes before it is claimed lives on hidden until the app quits.
+- When returning to a tab with an open dialog, focus goes to the page instead of the dialog.
+- Scroll fps and input latency measurement (since Phase 0).
+- The placeholder code for Windows and Linux has not been compiled.
 
-## Bilinen sorunlar
-- **Overlay.** Tooltip'ler ve ortak modal/popover/bildirim yardımcılarını kullanmayan
-  overlay'ler sayfanın altında kalır.
-- **Kısayol yan etkisi.** Sayfa odaktayken ⌘↑/↓ ve ⇧⌘←/→ oturum ya da proje değiştirmez; metin
-  alanlarında imleç için sayfaya bırakıldı.
-- **Bellek.** Görünür her sayfa tam çözünürlükte bir son kare tutar; büyük bir Retina pane'de
-  yaklaşık 25 MB.
-- **Geliştirici kancası.** `MONOCODE_BROWSER_OPEN=<url>` açılışta bir sayfa açar. Ölçüm ve el
-  testi için tutuluyor; kullanıcıya dönük bir özellik değil.
+## Known issues
+- **Overlay.** Tooltips and overlays that do not use the shared modal/popover/notification
+  helpers stay beneath the page.
+- **Shortcut side effect.** While a page has focus, ⌘↑/↓ and ⇧⌘←/→ do not switch session or
+  project; they are left to the page for the cursor in text fields.
+- **Memory.** Every visible page keeps a full-resolution last frame; about 25 MB for a large
+  Retina pane.
+- **Developer hook.** `MONOCODE_BROWSER_OPEN=<url>` opens a page at startup. Kept for
+  measurement and manual testing; not a user-facing feature.

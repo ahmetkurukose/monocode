@@ -180,7 +180,7 @@ mod tests {
         assert_eq!(markers(text), vec![(2..12, 1), (15..26, 12)]);
         assert_eq!(live_markers(text, 2), vec![(2..12, 1)]);
         assert_eq!(markers("[Image [Image #3]"), vec![(7..17, 3)]);
-        assert_eq!(markers("ışık [Image #1]"), vec![(8..18, 1)]);
+        assert_eq!(markers("ığşa [Image #1]"), vec![(8..18, 1)]);
     }
 
     #[test]

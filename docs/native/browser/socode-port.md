@@ -1,60 +1,60 @@
-# SOCode browser: taşıma planı ve eşleme
+# SOCode browser: port plan and mapping
 
-Browser mode'un tarayıcısı, GR0SST'in Rust + GPUI + CEF tarayıcısından
-(izinle, birlikte çalışarak) taşınır. Proje içinde her şeyin adı **socode**'dur.
+Browser mode's browser is ported from GR0SST's Rust + GPUI + CEF browser
+(with permission, working together). Inside the project, everything is named **socode**.
 
-## İlke
+## Principle
 
-- Kullanıcının gördüğü tarayıcı özellikleri SOCode'dan gelir.
-- SOCode'da kalanlar: agent katmanı (MCP araçları, dış CDP uç noktası, Grab,
-  rozet ve kontrol devri, Send to Chat), proje entegrasyonu (proje profili ve
-  geçmişi, dev sunucuları, Projeler bölümü, Dev mode panelleri) ve SOCode'da
-  olmayanlar (passkey, Memory/Battery Saver, yerel sertifikalar K62, PDF).
-- Motor: bizim CEF sürümümüz (`cef = "=156.7.0"`); SOCode'un motor
-  parçaları bunun üzerine taşınır.
-- Alınmayanlar (kullanıcı kararı): Spaces, Library, profiller, Boosts, Arc'tan
-  içe aktarma, Easel/notlar, AI.
+- The browser features the user sees come from SOCode.
+- What stays in SOCode: the agent layer (MCP tools, external CDP endpoint, Grab,
+  badge and control handover, Send to Chat), project integration (project profile and
+  history, dev servers, Projects section, Dev mode panels) and what SOCode
+  does not have (passkey, Memory/Battery Saver, local certificates K62, PDF).
+- Engine: our CEF version (`cef = "=156.7.0"`); SOCode's engine
+  parts are ported on top of it.
+- Not taken (user decision): Spaces, Library, profiles, Boosts, import from
+  Arc, Easel/notes, AI.
 
-## Crate'ler
+## Crates
 
-| Crate | İçerik |
+| Crate | Contents |
 | --- | --- |
-| `crates/socode-browser` (`socode_browser`) | UI'sız model: tab'lar, favoriler, pinned, klasörler, arşiv, undo, split, omnibox, link kuralları. Zaman dışarıdan verilir; 312 birim testi. |
-| `crates/socode-ai` (`socode_ai`) | Modelin ayarlarındaki AI tipleri (yalnız veri). AI özellikleri kullanılmaz. |
+| `crates/socode-browser` (`socode_browser`) | UI-less model: tabs, favorites, pinned, folders, archive, undo, split, omnibox, link rules. Time is supplied from outside; 312 unit tests. |
+| `crates/socode-ai` (`socode_ai`) | AI types in the model's settings (data only). AI features are not used. |
 
-Kaynak commit: `55c624df` (2026-11-09).
+Source commit: `55c624df` (2026-11-09).
 
-## Eşleme
+## Mapping
 
-| Alan | Bugün (SOCode) | SOCode | Birleşim |
+| Area | Currently (SOCode) | SOCode | Merged |
 | --- | --- | --- | --- |
-| Sidebar modeli | `modes::BrowseState` (tabs, favorites, pinned ağacı, home, names) | `socode_browser::Browser`: tek Space, `favorites` (profil), `pinned` + `pinned_items` + `folders`, `today`, `archive` | Model `Browser` olur; tek Space kullanılır, Space arayüzü yok. Her model tab'ı bir browser pane'ine bağlanır (`TabId` ↔ pane id). |
-| Tab ↔ sayfa | Pane'ler `workspace.browser_panes` | `TabId`, `url`, `title`, `custom_title`, `pinned_url` | Model tab'ı pane'i belirler; sayfa olayları (`PageChanged`) modele `set_url`/`set_title` olarak döner. Uzlaştırma (`reconcile`) her model değişikliğinden sonra pane açar/kapatır. |
-| ⌘W | Today kapanır, pinned uyur | `close_tab`: Today arşive, pinned/favori pinned URL'ine dönüp uyur | SOCode'unki. |
-| Clear | Today'i kapatır | `clear_today` (arşive, ⌘Z ile geri) | SOCode'unki. |
-| ⇧⌘T | Son 25 adres | `restore_last_archived` | SOCode'unki. |
-| ⌘Z / ⇧⌘Z | Yok | `undo_sidebar` / `redo_sidebar` | SOCode'unki; uzlaştırma pane'leri geri getirir. |
-| Otomatik arşiv | Yok | `archive_idle_except` (12 saat) | Dakikada bir; açık sayfa, ses çalan ve agent'ın kullandığı tab'lar korunur. |
-| Yeniden adlandırma | `names` | `rename_tab` / `reset_tab_name` | SOCode'unki. |
-| Pinned URL | `home` | `pinned_url`, `reset_pinned_tab`, `replace_pinned_url` | SOCode'unki. |
-| Klasörler | `Pinned` ağacı | `create_folder`, `move_item_to_folder`, `move_folder`, `set_folder_collapsed` | SOCode'unki; klasör silmek tab'ları köke taşır. |
-| Projeler bölümü | Proje pane'leri | — | SOCode'da kalır. |
-| Link yönlendirme | K19 | `routing` | K19 varsayılan kural; SOCode kuralları üstüne. |
+| Sidebar model | `modes::BrowseState` (tabs, favorites, pinned tree, home, names) | `socode_browser::Browser`: single Space, `favorites` (profile), `pinned` + `pinned_items` + `folders`, `today`, `archive` | The model becomes `Browser`; a single Space is used, with no Space UI. Each model tab is bound to a browser pane (`TabId` ↔ pane id). |
+| Tab ↔ page | Panes in `workspace.browser_panes` | `TabId`, `url`, `title`, `custom_title`, `pinned_url` | The model tab determines the pane; page events (`PageChanged`) flow back to the model as `set_url`/`set_title`. Reconciliation (`reconcile`) opens/closes panes after every model change. |
+| ⌘W | Today closes, pinned sleeps | `close_tab`: Today goes to the archive, pinned/favorite returns to its pinned URL and sleeps | SOCode's. |
+| Clear | Closes Today | `clear_today` (to the archive, undo with ⌘Z) | SOCode's. |
+| ⇧⌘T | Last 25 addresses | `restore_last_archived` | SOCode's. |
+| ⌘Z / ⇧⌘Z | None | `undo_sidebar` / `redo_sidebar` | SOCode's; reconciliation brings the panes back. |
+| Auto-archive | None | `archive_idle_except` (12 hours) | Once a minute; open pages, tabs playing audio and tabs the agent is using are kept. |
+| Renaming | `names` | `rename_tab` / `reset_tab_name` | SOCode's. |
+| Pinned URL | `home` | `pinned_url`, `reset_pinned_tab`, `replace_pinned_url` | SOCode's. |
+| Folders | `Pinned` tree | `create_folder`, `move_item_to_folder`, `move_folder`, `set_folder_collapsed` | SOCode's; deleting a folder moves its tabs to the root. |
+| Projects section | Project panes | — | Stays in SOCode. |
+| Link routing | K19 | `routing` | K19 is the default rule; SOCode rules on top. |
 
-## Veri taşıma
+## Data migration
 
-Eski `browse` kaydı (`tabs`, `favorites`, `pinned`, `home`, `names`) ilk
-açılışta modele aktarılır: her pane bir model tab'ı olur, favoriler ve pinned
-(klasörleriyle) korunur, `home` → `pinned_url`, `names` → `custom_title`.
+The old `browse` record (`tabs`, `favorites`, `pinned`, `home`, `names`) is
+imported into the model on first launch: each pane becomes a model tab, favorites and pinned
+(with their folders) are kept, `home` → `pinned_url`, `names` → `custom_title`.
 
-## Aşamalar
+## Stages
 
-1. Model crate'leri (bitti) ve bu doküman.
-2. Sidebar modelinin geçişi: arşiv, ⌘Z, otomatik arşiv.
-3. Command Bar ve sidebar'da adres.
-4. Split View ve Peek.
-5. Little window, medya + PiP.
-6. Capture ve Site Control Center.
-7. Ortak parçaların değişimi (indirmeler, parolalar, eklentiler, …) veri
-   taşımasıyla.
-8. Link yönlendirme arayüzü.
+1. Model crates (done) and this document.
+2. Migration of the sidebar model: archive, ⌘Z, auto-archive.
+3. Command Bar and address in the sidebar.
+4. Split View and Peek.
+5. Little window, media + PiP.
+6. Capture and Site Control Center.
+7. Replacement of shared parts (downloads, passwords, extensions, …) with
+   data migration.
+8. Link routing UI.

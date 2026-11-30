@@ -1,80 +1,81 @@
-# Faz 5 — bitiş notu (2026-11-24)
+# Phase 5 — completion note (2026-11-24)
 
-Durum: bitti. Kararlar `context.md`'de: K60, K69, K70. Kod `browser/cef-spike`'ta ve
-`AK/monocode_enhancements`'a birleştirildi (`e08b8a8d`).
+Status: done. Decisions are in `context.md`: K60, K69, K70. The code is on `browser/cef-spike` and
+was merged into `AK/monocode_enhancements` (`e08b8a8d`).
 
-## Yapılanlar
-- **İki spike, Proton Pass ile.**
-  - **Hibrit** (`browser/ext-spike-hybrid`): Chromium'un eklenti sistemini `--load-extension`
-    ile kullandı. Kısmen çalıştı:
-    - `tabs.query` ve `windows` bizim sekmeleri görmüyor.
-    - Eklenti sayfaları gömülü (Alloy) sekmelerde açılamıyor.
-    - Kurulum ve güncelleme için CEF'te API yok.
-  - **Kendi katmanımız** (`browser/ext-spike-own`): dört başarı maddesi de geçti. Fazın
-    mimarisi bu oldu (K69).
-- **Eklenti katmanı (5a).** Chromium'un eklenti sistemi kullanılmıyor; katman genel, yani
-  eklentiye özel kod yok.
-  - **Kurulum:** Web Store'dan indirme, CRX3 imza doğrulaması, kurma, kaldırma, aç/kapa.
-  - **Güncelleme:** açılıştan 60 sn sonra ve 5 saatte bir. Yeni izin isteyen sürüm onay
-    bekliyor.
-  - **`mcext://` şeması:** web sayfaları yalnız eklentinin izin verdiği dosyalara
-    (web_accessible_resources) erişebiliyor; manifest CSP uygulanıyor.
-  - **Arka plan:** gizli bir sayfada dedicated worker. Çökünce yeniden başlıyor.
-  - **Content script'ler:** CDP ile isolated ve MAIN world'e, cross-origin iframe'ler dahil.
-  - **`chrome.*`:** API'ler tek bir callback/promise adaptöründen geçiyor ve bizim sekme
-    modelimizle cevaplanıyor.
-  - **Cross-origin fetch:** profilin cookie'leriyle akışlı bir proxy üzerinden.
-  - **Site → eklenti mesajlaşması:** `externally_connectable` çalışıyor.
-  - **Arayüz:** araç çubuğu düğmesi ve rozet, düğmenin altında açılan popup,
+## What was done
+- **Two spikes, with Proton Pass.**
+  - **Hybrid** (`browser/ext-spike-hybrid`): used Chromium's extension system with
+    `--load-extension`. It partly worked:
+    - `tabs.query` and `windows` do not see our tabs.
+    - Extension pages cannot be opened in embedded (Alloy) tabs.
+    - CEF has no API for installing and updating.
+  - **Our own layer** (`browser/ext-spike-own`): all four success criteria passed. This became the
+    phase's architecture (K69).
+- **Extension layer (5a).** Chromium's extension system is not used; the layer is generic, meaning
+  there is no extension-specific code.
+  - **Installation:** download from the Web Store, CRX3 signature verification, install, uninstall,
+    enable/disable.
+  - **Updates:** 60 s after launch and every 5 hours. A version that asks for new permissions waits
+    for approval.
+  - **`mcext://` scheme:** web pages can access only the files the extension allows
+    (web_accessible_resources); the manifest CSP is enforced.
+  - **Background:** a dedicated worker in a hidden page. It restarts when it crashes.
+  - **Content scripts:** via CDP into the isolated and MAIN worlds, including cross-origin iframes.
+  - **`chrome.*`:** APIs go through a single callback/promise adapter and are answered with our
+    tab model.
+  - **Cross-origin fetch:** through a streaming proxy with the profile's cookies.
+  - **Site → extension messaging:** `externally_connectable` works.
+  - **UI:** toolbar button and badge, a popup that opens below the button,
     Settings → Extensions.
-  - **K60:** etkin bir şifre yöneticisi eklentisi varken kendi şifre yöneticimiz kayıt ve
-    doldurma önermiyor.
-- **Proton Pass:** kullanıcının gerçek girişiyle doğrulandı (2026-11-24).
-- **Skill:** `.claude/skills/browser-extension/SKILL.md`. Yeni bir eklentiyi eklemenin adımları:
-  - API envanterini çıkarmak, shim ve dispatcher'daki boşlukları doldurmak, testler;
-  - dev kancasıyla gerçek uygulamada doğrulamak;
-  - hesap gerektiren kontrolleri kullanıcıya bırakmak;
-  - bilinen tuzaklar.
+  - **K60:** while an enabled password manager extension is present, our own password manager does
+    not offer to save or fill.
+- **Proton Pass:** verified with the user's real sign-in (2026-11-24).
+- **Skill:** `.claude/skills/browser-extension/SKILL.md`. Steps for adding a new extension:
+  - take an API inventory, fill the gaps in the shim and dispatcher, tests;
+  - verify in the real app with the dev hook;
+  - leave account-bound checks to the user;
+  - known pitfalls.
 
-## Plandan sapmalar
-- **Mimari, hibrit model değil kendi katmanımız.** Gerekçe yukarıdaki spike sonuçları (K69).
-- **Faz Proton Pass ile kapandı.** Hedefteki 20–30 eklenti fazın içinde yapılmadı; bundan
-  sonra skill'le ayrı işler olarak eklenecek.
+## Deviations from the plan
+- **The architecture is our own layer, not the hybrid model.** The reason is the spike results above (K69).
+- **The phase closed with Proton Pass.** The targeted 20–30 extensions were not done within the phase;
+  from now on they will be added as separate work using the skill.
 
-## Ertelenenler
-- **Diğer eklentiler:** 1Password, Bitwarden (ikisi de `PASSWORD_MANAGERS` listesinde),
-  reklam engelleyici, React DevTools ve diğerleri.
-- **Henüz yazılmamış parçalar:** `declarativeNetRequest`, `sidePanel`, `contextMenus`,
-  `notifications`, `identity`, engelleyen `webRequest`, fetch proxy'sinde XHR, gerçek service
-  worker yaşam döngüsü.
+## Deferred
+- **Other extensions:** 1Password, Bitwarden (both in the `PASSWORD_MANAGERS` list),
+  an ad blocker, React DevTools and others.
+- **Pieces not yet written:** `declarativeNetRequest`, `sidePanel`, `contextMenus`,
+  `notifications`, `identity`, blocking `webRequest`, XHR in the fetch proxy, a real service
+  worker lifecycle.
 
-## Ölçümler (Proton Pass 1.44.0)
-- **Arka planın hazır olma süresi:** soğukta 170–180 ms, sıcakta 43–82 ms.
-- **Eklenti host'u:** renderer ~90 MB RSS. Eklenti kapatılınca uygulama ağacı 837 MB'tan
-  789 MB'a düştü.
+## Measurements (Proton Pass 1.44.0)
+- **Background ready time:** 170–180 ms cold, 43–82 ms warm.
+- **Extension host:** renderer ~90 MB RSS. With the extension disabled, the app tree dropped from
+  837 MB to 789 MB.
 
-## Testler
-- Birleşik kodda (`e08b8a8d`):
+## Tests
+- On the merged code (`e08b8a8d`):
   - core 1506/1506, cef 21/21.
-  - GPUI 1432/1433. Kalan `large_tsx…` Faz 2'den beri bilinen hata.
-- Shim testi (QuickJS) 420 metodun her birinin callback'ini tam bir kez çağırdığını ve hatada
-  `lastError`'u ayarladığını doğruluyor.
+  - GPUI 1432/1433. The remaining `large_tsx…` is the failure known since Phase 2.
+- The shim test (QuickJS) verifies that each of 420 methods calls its callback exactly once and sets
+  `lastError` on error.
 
-## Bilinen sorunlar
-- **Fetch proxy'si:** yalnız `fetch` geçiyor, XHR geçmiyor; `redirect: manual` opak dönmüyor.
-- **Content script kapsamı:** dosyalar kendi fonksiyon kapsamında çalışıyor; dosyalar arası üst
-  düzey `var` paylaşımı yok.
-- **OPFS:** `mcext://` şemasında çalışmıyor. Proton IndexedDB'ye düşüyor.
-- **`permissions.request`:** opsiyonel izinlerden yalnız `privacy` veriliyor, diğerleri
-  reddediliyor.
-- **Dış CDP istemcileri:** eklentinin isolated world bağlamlarını görebiliyor; Chrome'da da
-  böyle.
+## Known issues
+- **Fetch proxy:** only `fetch` goes through, not XHR; `redirect: manual` does not return opaque.
+- **Content script scope:** files run in their own function scope; there is no sharing of top-level
+  `var`s between files.
+- **OPFS:** does not work on the `mcext://` scheme. Proton falls back to IndexedDB.
+- **`permissions.request`:** of the optional permissions only `privacy` is granted; the others are
+  denied.
+- **External CDP clients:** can see the extension's isolated world contexts; Chrome behaves the
+  same way.
 
-## Geliştirici kancaları
-- **`MONOCODE_BROWSER_EXT_DEV=<dir>`:** `state.json` yazıyor, `cmd` dosyasından komut alıyor:
-  - kurulum ve güncelleme: `install`, `updates`;
-  - aç/kapa ve kaldırma: `enable`, `uninstall`;
-  - deneme: `popup`, `eval`, `crash`.
-- **`MONOCODE_NATIVE_DATA_DIR`:** log'u `<veri>/Logs/` altına alıyor. `MONOCODE_NATIVE_LOG_DIR`
-  log klasörünü ayrıca seçiyor.
-- **Betikler:** `scripts/browser-extensions/` altında `run.sh`, `cdp.mjs` ve `mcp.mjs`.
+## Developer hooks
+- **`MONOCODE_BROWSER_EXT_DEV=<dir>`:** writes `state.json`, takes commands from the `cmd` file:
+  - install and update: `install`, `updates`;
+  - enable/disable and uninstall: `enable`, `uninstall`;
+  - experimenting: `popup`, `eval`, `crash`.
+- **`MONOCODE_NATIVE_DATA_DIR`:** puts the log under `<data>/Logs/`. `MONOCODE_NATIVE_LOG_DIR`
+  chooses the log folder separately.
+- **Scripts:** `run.sh`, `cdp.mjs` and `mcp.mjs` under `scripts/browser-extensions/`.
