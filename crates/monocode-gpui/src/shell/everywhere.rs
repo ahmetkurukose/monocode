@@ -267,6 +267,7 @@ impl Shell {
         add("Git", "Pull", "arrow-down-circle", || Box::new(GitPull));
         add("Git", "Push", "cloud-upload", || Box::new(GitPush));
         add("Git", "Branches…", "git-branch", || Box::new(GitBranches));
+        add("Git", "Merge…", "git-merge", || Box::new(GitMerge));
         add("Git", "Stash Changes", "archive", || Box::new(GitStash));
         add("Git", "Unstash Changes", "archive", || Box::new(GitUnstash));
         add("View", "Browser History", "clock", || {

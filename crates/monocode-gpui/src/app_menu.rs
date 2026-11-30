@@ -145,6 +145,7 @@ pub(crate) fn install(prefs: &crate::settings::Preferences, cx: &mut App) {
             MenuItem::action("Push", GitPush),
             MenuItem::separator(),
             MenuItem::action("Branches…", GitBranches),
+            MenuItem::action("Merge…", GitMerge),
             MenuItem::separator(),
             MenuItem::action("Stash Changes…", GitStash),
             MenuItem::action("Unstash Changes…", GitUnstash),

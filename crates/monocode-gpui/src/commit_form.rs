@@ -212,6 +212,12 @@ impl CommitForm {
     fn set_message(&mut self, text: String, cx: &mut Context<Self>) {
         self.message.update(cx, |m, cx| m.set_text(text, cx));
     }
+    /// Puts `text` in the message box when nothing is written there yet.
+    pub(crate) fn offer_message(&mut self, text: String, cx: &mut Context<Self>) {
+        if !text.is_empty() && self.message.read(cx).content.trim().is_empty() {
+            self.set_message(text, cx);
+        }
+    }
     fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
         let placeholder = if self.amend.is_some() {
             format!("Amend message ({MOD}↩ to amend)")

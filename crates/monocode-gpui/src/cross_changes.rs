@@ -158,7 +158,7 @@ impl CrossChanges {
                     ChangesEvent::ShowPullRequest(pr) => {
                         CrossChangesEvent::ShowPullRequest(pr.clone())
                     }
-                    ChangesEvent::Overlays => CrossChangesEvent::Overlays,
+                    ChangesEvent::Overlays | ChangesEvent::Reveal => CrossChangesEvent::Overlays,
                     ChangesEvent::OpenProject(path) => CrossChangesEvent::OpenProject(path.clone()),
                     ChangesEvent::AllProjects(on) => CrossChangesEvent::AllProjects(*on),
                 })

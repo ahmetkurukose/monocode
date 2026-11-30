@@ -1307,19 +1307,161 @@ fn merge_branch_brings_in_another_branch_and_reports_it() {
     std::fs::write(dir.path().join("f.txt"), "f\n").unwrap();
     assert!(git(dir.path(), &["add", "."]) && git(dir.path(), &["commit", "-m", "feature work"]));
     assert!(git(dir.path(), &["switch", "main"]));
-    let report = merge_branch(dir.path(), "feature").unwrap();
+    let report = merge_branch(dir.path(), "feature", &MergeOptions::default()).unwrap();
     assert_eq!(report.upstream, "feature");
     assert_eq!(report.commits.len(), 1);
     assert_eq!(report.files.len(), 1);
     assert_eq!(report.files[0].relative, "f.txt");
     assert!(dir.path().join("f.txt").exists());
     // Merging again changes nothing.
-    assert!(merge_branch(dir.path(), "feature")
+    let plain = MergeOptions::default();
+    assert!(merge_branch(dir.path(), "feature", &plain)
         .unwrap()
         .commits
         .is_empty());
-    assert!(merge_branch(dir.path(), "nope").is_err());
-    assert!(merge_branch(dir.path(), "--abort").is_err());
+    assert!(merge_branch(dir.path(), "nope", &plain).is_err());
+    assert!(merge_branch(dir.path(), "--abort", &plain).is_err());
+}
+
+/// `main` with a `feature` branch one commit ahead, checked out on `main`.
+fn repo_with_feature() -> tempfile::TempDir {
+    let dir = tmp();
+    assert!(init_git_commit(dir.path(), &[("a.txt", "a\n")]));
+    assert!(git(dir.path(), &["switch", "-c", "feature"]));
+    std::fs::write(dir.path().join("f.txt"), "f\n").unwrap();
+    assert!(git(dir.path(), &["add", "."]) && git(dir.path(), &["commit", "-m", "feature work"]));
+    assert!(git(dir.path(), &["switch", "main"]));
+    dir
+}
+
+#[test]
+fn merge_branch_makes_a_merge_commit_when_asked_not_to_fast_forward() {
+    let dir = repo_with_feature();
+    let options = MergeOptions {
+        no_ff: true,
+        message: Some("Bring feature in".into()),
+        ..Default::default()
+    };
+    let report = merge_branch(dir.path(), "feature", &options).unwrap();
+    assert!(!report.uncommitted);
+    assert_eq!(report.files.len(), 1);
+    assert_eq!(
+        git_stdout(dir.path(), &["rev-list", "--merges", "--count", "HEAD"]).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        git_stdout(dir.path(), &["log", "-1", "--format=%s"]).unwrap(),
+        "Bring feature in"
+    );
+}
+
+#[test]
+fn merge_branch_without_committing_leaves_the_merge_to_review_and_commit() {
+    let dir = repo_with_feature();
+    let before = git_stdout(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+    let options = MergeOptions {
+        no_ff: true,
+        no_commit: true,
+        ..Default::default()
+    };
+    assert!(!merge_in_progress(dir.path()));
+    let report = merge_branch(dir.path(), "feature", &options).unwrap();
+    assert!(report.uncommitted && report.conflicts.is_empty());
+    assert_eq!(report.commits.len(), 1);
+    assert!(report.merge_message.starts_with("Merge branch 'feature'"));
+    assert_eq!(
+        git_stdout(dir.path(), &["rev-parse", "HEAD"]).unwrap(),
+        before
+    );
+    assert!(merge_in_progress(dir.path()));
+    // The merge shows as changes to commit.
+    assert_eq!(index(dir.path()).files[0].relative, "f.txt");
+    // A second merge waits for this one.
+    assert!(merge_branch(dir.path(), "feature", &options)
+        .unwrap_err()
+        .contains("in progress"));
+
+    // An edit made while reviewing goes into the merge commit, and choosing
+    // only that file still concludes the whole merge.
+    std::fs::write(dir.path().join("a.txt"), "a, reviewed\n").unwrap();
+    commit_paths(dir.path(), "Merge feature", &["a.txt".into()], false).unwrap();
+    assert!(!merge_in_progress(dir.path()));
+    assert_eq!(
+        git_stdout(dir.path(), &["rev-list", "--merges", "--count", "HEAD"]).unwrap(),
+        "1"
+    );
+    let names = git_stdout(dir.path(), &["diff", "--name-only", &before, "HEAD"]).unwrap();
+    assert_eq!(names.lines().collect::<Vec<_>>(), ["a.txt", "f.txt"]);
+    assert!(git_stdout(dir.path(), &["status", "--porcelain"])
+        .unwrap_or_default()
+        .is_empty());
+}
+
+#[test]
+fn merge_branch_without_committing_can_be_aborted() {
+    let dir = repo_with_feature();
+    let options = MergeOptions {
+        no_ff: true,
+        no_commit: true,
+        ..Default::default()
+    };
+    merge_branch(dir.path(), "feature", &options).unwrap();
+    abort_update(dir.path()).unwrap();
+    assert!(!merge_in_progress(dir.path()));
+    assert!(!dir.path().join("f.txt").exists());
+}
+
+#[test]
+fn merge_branch_squashes_into_staged_changes() {
+    let dir = repo_with_feature();
+    let before = git_stdout(dir.path(), &["rev-parse", "HEAD"]).unwrap();
+    let options = MergeOptions {
+        squash: true,
+        ..Default::default()
+    };
+    let report = merge_branch(dir.path(), "feature", &options).unwrap();
+    assert!(report.uncommitted);
+    assert!(report.merge_message.contains("feature work"));
+    assert_eq!(
+        git_stdout(dir.path(), &["rev-parse", "HEAD"]).unwrap(),
+        before
+    );
+    assert!(!merge_in_progress(dir.path()));
+    commit_paths(dir.path(), "Feature, squashed", &["f.txt".into()], false).unwrap();
+    assert_eq!(
+        git_stdout(dir.path(), &["rev-list", "--merges", "--count", "HEAD"]).unwrap(),
+        "0"
+    );
+}
+
+#[test]
+fn merge_branch_refuses_what_only_fast_forward_cannot_do_and_mixed_strategies() {
+    let dir = repo_with_feature();
+    std::fs::write(dir.path().join("m.txt"), "m\n").unwrap();
+    assert!(git(dir.path(), &["add", "."]) && git(dir.path(), &["commit", "-m", "main work"]));
+    let only = MergeOptions {
+        ff_only: true,
+        ..Default::default()
+    };
+    assert!(merge_branch(dir.path(), "feature", &only).is_err());
+    assert!(!merge_in_progress(dir.path()));
+    let mixed = MergeOptions {
+        no_ff: true,
+        squash: true,
+        ..Default::default()
+    };
+    assert!(merge_branch(dir.path(), "feature", &mixed)
+        .unwrap_err()
+        .contains("only one"));
+    assert_eq!(
+        MergeOptions {
+            no_ff: true,
+            no_commit: true,
+            ..Default::default()
+        }
+        .flags(),
+        ["--no-ff", "--no-commit"]
+    );
 }
 
 #[test]

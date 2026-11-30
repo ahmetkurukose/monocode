@@ -135,6 +135,8 @@ pub(crate) struct Preferences {
     pub project_providers: HashMap<String, ProviderDefaults>,
     pub favorite_models: Vec<ModelChoice>,
     pub recent_models: Vec<ModelChoice>,
+    /// The options last used in the Merge window, offered again next time.
+    pub merge_options: monocode_core::scm::MergeOptions,
     pub model_picker_tab: Option<String>,
     /// The last access mode picked in a composer; new chats start with it.
     pub default_access: Option<String>,
@@ -245,6 +247,7 @@ impl Default for Preferences {
             project_providers: HashMap::new(),
             favorite_models: Vec::new(),
             recent_models: Vec::new(),
+            merge_options: Default::default(),
             model_picker_tab: None,
             default_access: None,
             provider_efforts: HashMap::new(),
