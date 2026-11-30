@@ -250,7 +250,7 @@ worker                                   host
 | Pending requests per direction | 256 | `rate_limited` |
 | `init` | 10 s | the start counts as a failure |
 | `command.invoke` | 30 s | `timeout`, the call is cancelled |
-| `event.deliver` | 5 min, 64 pending | over 64 pending, the worker is restarted |
+| `event.deliver` | 5 min, 64 pending | over 64 pending, further events to that worker are dropped and logged on its card |
 | `hook.run` | 200 ms (`editor.save.before`), 500 ms (`agent.*`), sent as `deadlineMs` | the plugin is skipped, or the action denied if the hook declared `onError: "deny"` |
 | `tool.call` | 120 s | `timeout` returned to the agent |
 | Host method default | 30 s, per method in the spec | `timeout` |

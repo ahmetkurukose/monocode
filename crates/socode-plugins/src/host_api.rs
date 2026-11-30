@@ -81,6 +81,29 @@ pub fn gate(name: &str, tier: Tier, granted: &[Capability]) -> Result<&'static M
     Ok(method)
 }
 
+/// The capability an event needs (host-api.md §4): `Some(None)` for one
+/// anyone may receive, `None` for an event API 1 does not have.
+pub fn event_capability(event: &str) -> Option<Option<Kind>> {
+    Some(match event {
+        "workspace.changed" | "project.added" | "project.removed" => Some(Kind::WorkspaceRead),
+        "editor.opened" | "editor.saved" | "editor.closed" => Some(Kind::EditorRead),
+        "code.diagnosticsChanged" => Some(Kind::CodeRead),
+        "run.started" | "run.finished" => Some(Kind::RunRead),
+        "agent.statusChanged" => Some(Kind::AgentRead),
+        "theme.changed" => None,
+        _ => return None,
+    })
+}
+
+/// Whether a plugin granted `granted` may receive `event`.
+pub fn may_receive(event: &str, granted: &[Capability]) -> bool {
+    match event_capability(event) {
+        Some(Some(kind)) => granted.iter().any(|c| c.kind == kind),
+        Some(None) => true,
+        None => false,
+    }
+}
+
 /// A required string parameter.
 pub fn param_str<'a>(params: &'a Value, name: &str) -> Result<&'a str, WireError> {
     params.get(name).and_then(Value::as_str).ok_or_else(|| {
@@ -112,6 +135,18 @@ mod tests {
             ErrorCode::UnknownMethod
         );
         assert!(gate("statusItem.update", Tier::Script, &[]).is_ok());
+    }
+
+    #[test]
+    fn every_event_has_its_capability() {
+        for event in crate::contributions::EVENTS {
+            assert!(event_capability(event).is_some(), "{event}");
+        }
+        let workspace = [Capability::new(Kind::WorkspaceRead)];
+        assert!(may_receive("workspace.changed", &workspace));
+        assert!(!may_receive("editor.saved", &workspace));
+        assert!(may_receive("theme.changed", &[]));
+        assert!(!may_receive("made.up", &workspace));
     }
 
     #[test]

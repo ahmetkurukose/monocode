@@ -573,10 +573,21 @@ P2, done:
 - [x] `examples/plugins/hello-script` (one hand-written ES module, no build),
       run end to end in a core test and against the real binary.
 
+- [x] Events: `event.deliver` to plugins that subscribe and hold the
+      event's capability (`host_api::event_capability`), starting stopped
+      workers (not within 30 s of a failed start); at most 64 waiting per
+      worker. Wired: `workspace.changed` (also sent first after each start),
+      `theme.changed`, `editor.opened`/`saved`/`closed` and
+      `code.diagnosticsChanged` from the editors' hub.
+- [x] Idle stops: a worker without status items stops (`shutdown` reason
+      `idle`) after 5 minutes without a command or an event; callers that
+      arrive while a worker starts wait for that one start.
+
 P2, to do:
 
-- [ ] Events (`event.deliver`), idle stops for non-resident workers, the
-      rest of host API 1 (`fs`, `net`, `process`, `terminal`, `run`,
+- [ ] Events still unwired: `project.added`/`removed`, `run.started`/
+      `finished`, `agent.statusChanged`.
+- [ ] The rest of host API 1 (`fs`, `net`, `process`, `terminal`, `run`,
       `agents`, `editor`, `secrets`).
 - [ ] Authoring: `plugin dev watch`, `plugin logs`, MCP tools for agents,
       the TypeScript and Go SDKs.

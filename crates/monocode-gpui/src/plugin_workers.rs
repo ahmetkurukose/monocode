@@ -9,14 +9,17 @@
 //! are gated in `monocode_core::plugin_host`.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, ClipboardItem, Global, SharedString};
 use monocode_core::plugin_host::{self, Granted, HostApi};
 use monocode_core::plugin_worker::{self, Spec, Worker};
+use monocode_core::plugins::socode_plugins::host_api::may_receive;
 use serde_json::{Value, json};
 
+use crate::code_editor::{DocumentEvent, DocumentInfo, HubEvent};
 use crate::code_shell::chips::{self, ChipState, FooterChip, Tone};
 
 /// Restarts of a resident worker after crashes, and the waits before them.
@@ -25,6 +28,18 @@ const BACKOFF: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(5),
 ];
+/// A worker nothing needs (no status item) stops after this long without a
+/// command or an event. `Instant` does not count time the Mac slept.
+const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How often idle workers are looked for.
+const IDLE_CHECK: Duration = Duration::from_secs(30);
+/// Event deliveries one worker may have waiting; later ones are dropped.
+const MAX_DELIVERIES: usize = 64;
+/// How long a worker may take over one event.
+const DELIVERY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+/// An event does not start a worker that failed to start this recently;
+/// a command (the user's own click) still tries.
+const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
 
 /// What workers ask of the screen, carried to the main thread.
 enum Ask {
@@ -51,11 +66,30 @@ struct AppSide {
 /// shell when it changes.
 static CONTEXT: LazyLock<RwLock<Value>> = LazyLock::new(|| RwLock::new(json!({})));
 
-pub(crate) fn set_context(project: &str) {
-    if let Ok(mut context) = CONTEXT.write()
-        && context["project"].as_str() != Some(project)
-    {
-        *context = json!({ "project": project });
+/// Records the active project; a change is `workspace.changed` for the
+/// plugins that subscribe to it.
+pub(crate) fn set_context(project: &str, cx: &mut App) {
+    let changed = match CONTEXT.write() {
+        Ok(mut context) if context["project"].as_str() != Some(project) => {
+            *context = json!({ "project": project });
+            Some(context.clone())
+        }
+        _ => None,
+    };
+    if let Some(context) = changed {
+        cx.defer(move |cx| emit("workspace.changed", context, cx));
+    }
+}
+
+/// The scheme last seen (`true`: dark); `None` before the first frame.
+static DARK: LazyLock<Mutex<Option<bool>>> = LazyLock::new(Default::default);
+
+/// Records the app's scheme; a change is `theme.changed`.
+pub(crate) fn set_scheme(dark: bool, cx: &mut App) {
+    let previous = DARK.lock().map(|mut d| d.replace(dark)).unwrap_or_default();
+    if previous.is_some_and(|was| was != dark) {
+        let scheme = if dark { "dark" } else { "light" };
+        cx.defer(move |cx| emit("theme.changed", json!({ "scheme": scheme }), cx));
     }
 }
 
@@ -96,10 +130,14 @@ struct Status {
     command: Option<String>,
 }
 
+/// What runs once a starting worker is up (or failed to start).
+type Waiter = Box<dyn FnOnce(Result<Worker, String>, &mut App)>;
+
 pub(crate) struct Workers {
     host: Arc<HostApi>,
     running: HashMap<String, Worker>,
-    starting: HashSet<String>,
+    /// Workers being started, with what waits for each.
+    starting: HashMap<String, Vec<Waiter>>,
     /// Being stopped on purpose: their exit is not a crash.
     stopping: HashSet<String>,
     crashes: HashMap<String, usize>,
@@ -107,6 +145,12 @@ pub(crate) struct Workers {
     pub failures: HashMap<String, String>,
     statuses: HashMap<(String, String), Status>,
     specs: HashMap<String, Spec>,
+    /// When each worker last served a command or an event.
+    last_used: HashMap<String, Instant>,
+    /// Event deliveries waiting on each worker.
+    deliveries: HashMap<String, Arc<AtomicUsize>>,
+    /// When each worker last failed to start.
+    failed_at: HashMap<String, Instant>,
 }
 impl Global for Workers {}
 
@@ -117,16 +161,50 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
     cx.set_global(Workers {
         host,
         running: HashMap::new(),
-        starting: HashSet::new(),
+        starting: HashMap::new(),
         stopping: HashSet::new(),
         crashes: HashMap::new(),
         failures: HashMap::new(),
         statuses: HashMap::new(),
         specs: HashMap::new(),
+        last_used: HashMap::new(),
+        deliveries: HashMap::new(),
+        failed_at: HashMap::new(),
     });
     cx.spawn(async move |cx| {
         while let Ok(ask) = receive.recv().await {
             cx.update(|cx| handle(ask, cx));
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(IDLE_CHECK).await;
+            cx.update(stop_idle);
+        }
+    })
+    .detach();
+    // Editor events come from the editors' hub.
+    let hub = crate::code_editor::hub(cx);
+    cx.subscribe(&hub, |_, event: &DocumentEvent, cx| {
+        let (name, doc) = match event {
+            DocumentEvent::Opened { doc, .. } => ("editor.opened", doc),
+            DocumentEvent::Saved { doc, .. } => ("editor.saved", doc),
+            DocumentEvent::Closed { doc } => ("editor.closed", doc),
+            DocumentEvent::Changed { .. } => return,
+        };
+        emit(name, document(doc), cx);
+    })
+    .detach();
+    cx.subscribe(&hub, |hub, event: &HubEvent, cx| {
+        if let HubEvent::Diagnostics { path, .. } = event {
+            let counts = hub.read(cx).diagnostic_counts(path);
+            let count = counts.errors + counts.warnings + counts.infos + counts.hints;
+            emit(
+                "code.diagnosticsChanged",
+                json!({ "path": path, "count": count }),
+                cx,
+            );
         }
     })
     .detach();
@@ -350,7 +428,7 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
             workers.stopping.insert(spec.key.clone());
             std::thread::spawn(move || worker.stop());
         }
-        if !manifest.contributes.status_items.is_empty() {
+        if is_resident(&spec) {
             resident.push(spec.key.clone());
         }
         workers.specs.insert(spec.key.clone(), spec);
@@ -400,10 +478,15 @@ pub(crate) fn ensure(
         let worker = worker.clone();
         return then(Ok(worker), cx);
     }
+    // One start at a time: later callers wait for it.
+    if let Some(waiting) = workers.starting.get_mut(&key) {
+        waiting.push(Box::new(then));
+        return;
+    }
     let Some(spec) = workers.specs.get(&key).cloned() else {
         return then(Err("The plugin is not turned on.".into()), cx);
     };
-    workers.starting.insert(key.clone());
+    workers.starting.insert(key.clone(), Vec::new());
     let host = workers.host.clone();
     let env: HashMap<String, String> = std::env::vars().collect();
     let start = cx
@@ -413,16 +496,28 @@ pub(crate) fn ensure(
         let result = start.await;
         cx.update(|cx| {
             let workers = cx.global_mut::<Workers>();
-            workers.starting.remove(&key);
+            let waiting = workers.starting.remove(&key).unwrap_or_default();
+            let started = result.is_ok();
             match &result {
                 Ok(worker) => {
                     workers.failures.remove(&key);
+                    workers.failed_at.remove(&key);
                     workers.running.insert(key.clone(), worker.clone());
+                    workers.last_used.insert(key.clone(), Instant::now());
                 }
                 Err(error) => {
                     log::warn!("plugins: {key} did not start: {error}");
                     workers.failures.insert(key.clone(), error.clone());
+                    workers.failed_at.insert(key.clone(), Instant::now());
                 }
+            }
+            // A subscriber hears where the user is first thing.
+            if started {
+                let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
+                send_event(&key, "workspace.changed", context, cx);
+            }
+            for waiter in waiting {
+                waiter(result.clone(), cx);
             }
             then(result, cx);
             cx.refresh_windows();
@@ -442,10 +537,7 @@ fn exited(key: String, cx: &mut App) {
     if workers.stopping.remove(&key) {
         return;
     }
-    let resident = workers
-        .specs
-        .get(&key)
-        .is_some_and(|s| !s.manifest.contributes.status_items.is_empty());
+    let resident = workers.specs.get(&key).is_some_and(is_resident);
     let crashes = workers.crashes.entry(key.clone()).or_default();
     *crashes += 1;
     let attempt = *crashes;
@@ -470,6 +562,7 @@ fn exited(key: String, cx: &mut App) {
 /// Runs a plugin command, starting its worker if needed; its answer's
 /// `message` shows as a notice.
 pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
+    touch(&key, cx);
     let key_for_message = key.clone();
     let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
     ensure(key.clone(), cx, move |worker, cx| {
@@ -498,6 +591,147 @@ pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
         })
         .detach();
     });
+}
+
+/// Whether a plugin's worker runs for as long as the plugin is on: one with
+/// status items (hooks and open modes later).
+fn is_resident(spec: &Spec) -> bool {
+    !spec.manifest.contributes.status_items.is_empty()
+}
+
+fn touch(key: &str, cx: &mut App) {
+    if cx.has_global::<Workers>() {
+        cx.global_mut::<Workers>()
+            .last_used
+            .insert(key.to_owned(), Instant::now());
+    }
+}
+
+/// An editor document as events carry it.
+fn document(doc: &DocumentInfo) -> Value {
+    json!({ "path": doc.path, "language": doc.language })
+}
+
+/// Delivers `event` to every active plugin that subscribes to it and may
+/// receive it, starting stopped workers.
+pub(crate) fn emit(event: &'static str, payload: Value, cx: &mut App) {
+    let Some(workers) = cx.try_global::<Workers>() else {
+        return;
+    };
+    let keys: Vec<String> = workers
+        .specs
+        .values()
+        .filter(|s| s.manifest.contributes.events.iter().any(|e| e.on == event))
+        .map(|s| s.key.clone())
+        .collect();
+    for key in keys {
+        send_event(&key, event, payload.clone(), cx);
+    }
+}
+
+/// One delivery to one plugin, if it subscribes and holds the event's
+/// capability; at most [`MAX_DELIVERIES`] waiting at once.
+fn send_event(key: &str, event: &'static str, payload: Value, cx: &mut App) {
+    let Some(workers) = cx.try_global::<Workers>() else {
+        return;
+    };
+    let Some(spec) = workers.specs.get(key) else {
+        return;
+    };
+    if !spec
+        .manifest
+        .contributes
+        .events
+        .iter()
+        .any(|e| e.on == event)
+        || !may_receive(event, &spec.manifest.capabilities)
+    {
+        return;
+    }
+    let running = workers.running.get(key).is_some_and(Worker::alive);
+    let failed_lately = workers
+        .failed_at
+        .get(key)
+        .is_some_and(|at| at.elapsed() < RETRY_AFTER_FAILURE);
+    if !running {
+        if failed_lately {
+            return;
+        }
+        // Starting a worker already tells it where the user is.
+        if event == "workspace.changed" {
+            touch(key, cx);
+            ensure(key.to_owned(), cx, |_, _| {});
+            return;
+        }
+    }
+    touch(key, cx);
+    let key = key.to_owned();
+    ensure(key.clone(), cx, move |worker, cx| {
+        let Ok(worker) = worker else {
+            return;
+        };
+        let waiting = cx
+            .global_mut::<Workers>()
+            .deliveries
+            .entry(key)
+            .or_default()
+            .clone();
+        if waiting.load(Ordering::SeqCst) >= MAX_DELIVERIES {
+            worker.note(format!(
+                "socode: dropped {event}: {MAX_DELIVERIES} events are waiting"
+            ));
+            return;
+        }
+        waiting.fetch_add(1, Ordering::SeqCst);
+        // Its own thread: a slow handler may hold it for minutes, which the
+        // app's few background threads must not wait out.
+        let delivery = waiting.clone();
+        let spawned = std::thread::Builder::new()
+            .name("plugin-event".into())
+            .spawn(move || {
+                let _ = worker.request(
+                    "event.deliver",
+                    json!({ "event": event, "payload": payload }),
+                    DELIVERY_TIMEOUT,
+                );
+                delivery.fetch_sub(1, Ordering::SeqCst);
+            });
+        if spawned.is_err() {
+            waiting.fetch_sub(1, Ordering::SeqCst);
+        }
+    });
+}
+
+/// Stops workers nothing has needed for [`IDLE_AFTER`]; the next command or
+/// event starts them again.
+fn stop_idle(cx: &mut App) {
+    if !cx.has_global::<Workers>() {
+        return;
+    }
+    let workers = cx.global_mut::<Workers>();
+    let idle: Vec<String> = workers
+        .running
+        .iter()
+        .filter(|(key, worker)| {
+            !worker.busy()
+                && !workers.specs.get(*key).is_some_and(is_resident)
+                && workers
+                    .last_used
+                    .get(*key)
+                    .is_none_or(|at| at.elapsed() >= IDLE_AFTER)
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    if idle.is_empty() {
+        return;
+    }
+    for key in idle {
+        if let Some(worker) = workers.running.remove(&key) {
+            workers.stopping.insert(key);
+            std::thread::spawn(move || worker.stop_because("idle"));
+        }
+    }
+    cx.refresh_windows();
 }
 
 /// A plugin's worker log, for its card.

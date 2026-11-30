@@ -25,9 +25,16 @@ async function sayHi(_args, context) {
 let api = null;
 const socode = () => api;
 
+// Each save shows in the status item's tooltip.
+function saved(file) {
+  const name = String(file.path).split("/").pop();
+  return socode().statusItem.update({ id: "count", tooltip: `Last saved: ${name}` });
+}
+
 export default function activate(host) {
   api = host;
   host.commands.handle("say-hi", sayHi);
+  host.events.on("editor.saved", saved);
   console.log("Hello Script started");
 }
 

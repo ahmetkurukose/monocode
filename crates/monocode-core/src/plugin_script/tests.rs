@@ -41,16 +41,20 @@ impl Host for TestHost {
 
 /// A script plugin in `dir` with `main.js` and the commands listed.
 fn plugin(dir: &Path, key: &str, commands: &[&str], main: &str, extra: &str) -> Spec {
-    std::fs::write(dir.join("main.js"), main).unwrap();
     let commands: Vec<Value> = commands
         .iter()
         .map(|id| json!({ "id": id, "title": id }))
         .collect();
+    plugin_with(dir, key, json!({ "commands": commands }), main, extra)
+}
+
+/// A script plugin with the contributions given.
+fn plugin_with(dir: &Path, key: &str, contributes: Value, main: &str, extra: &str) -> Spec {
+    std::fs::write(dir.join("main.js"), main).unwrap();
     let manifest = Manifest::parse(&format!(
         r#"{{"manifestVersion":1,"id":"t","name":"Test","version":"1.0.0",
             "engines":{{"socode":">=0.16.0"}},"execution":"script","pluginApi":1,
-            "main":"main.js","contributes":{{"commands":{}}}{extra}}}"#,
-        Value::from(commands)
+            "main":"main.js","contributes":{contributes}{extra}}}"#
     ))
     .unwrap();
     manifest.validate().unwrap();
@@ -269,6 +273,64 @@ fn plugins_that_fail_to_start_say_why() {
 }
 
 #[test]
+fn events_reach_the_listeners_a_plugin_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(TestHost::default());
+    let spec = plugin_with(
+        dir.path(),
+        "local.events",
+        json!({
+            "commands": [{ "id": "seen", "title": "Seen" }],
+            "events": [{ "on": "workspace.changed" }, { "on": "editor.saved" }]
+        }),
+        r#"
+const seen = [];
+export default function activate(socode) {
+  socode.events.on("workspace.changed", (p) => { seen.push(`workspace ${p.project}`); });
+  socode.events.on("editor.saved", async (p) => {
+    await socode.storage.set({ key: "last", value: p.path });
+    seen.push(`saved ${p.path}`);
+  });
+  socode.commands.handle("seen", () => seen.join(", "));
+}
+"#,
+        r#","capabilities":[{"kind":"workspace:read"},{"kind":"editor:read"}]"#,
+    );
+    let worker = start(&spec, host.clone()).unwrap();
+    assert_eq!(
+        worker.handlers.events,
+        vec!["workspace.changed", "editor.saved"]
+    );
+    for (event, payload) in [
+        ("workspace.changed", json!({ "project": "/p" })),
+        (
+            "editor.saved",
+            json!({ "path": "/p/a.rs", "language": "rust" }),
+        ),
+    ] {
+        let answer = worker
+            .request(
+                "event.deliver",
+                json!({ "event": event, "payload": payload }),
+                Duration::from_secs(10),
+            )
+            .unwrap();
+        assert_eq!(answer, json!({}));
+    }
+    assert_eq!(
+        invoke(&worker, "seen").unwrap()["message"],
+        "workspace /p, saved /p/a.rs"
+    );
+    assert!(host
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(_, method, params)| method == "storage.set" && params["value"] == "/p/a.rs"));
+    worker.stop();
+}
+
+#[test]
 fn a_bundle_outside_its_folder_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
@@ -351,5 +413,16 @@ fn the_hello_script_example_runs_through_the_host() {
         "Hello JS x2"
     );
     assert!(worker.log().iter().any(|l| l == "info: said hi (2)"));
+    worker
+        .request(
+            "event.deliver",
+            json!({ "event": "editor.saved", "payload": { "path": "/p/src/lib.rs", "language": "rust" } }),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert_eq!(
+        app.statuses.lock().unwrap().last().unwrap()["tooltip"],
+        "Last saved: lib.rs"
+    );
     worker.stop();
 }

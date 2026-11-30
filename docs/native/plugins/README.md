@@ -52,7 +52,7 @@ every place a plugin can sit in a hot path has a hard deadline.
 |---|---|---|
 | P0 | core crate, discovery, Settings → Plugins, `data` tier (themes, keybindings, command aliases, skills, MCP servers) | done; small follow-ups in [design.md](design.md) §14 |
 | P1 | `web` tier, custom editors, new-file templates, Orca compatibility | done; small follow-ups in §14 |
-| P2 | protocol, plugin host, native runner, host API, authoring CLI and MCP | in progress: protocol, native runner, `script` tier (QuickJS plugin host), commands and status items done; events, the rest of host API 1, authoring tools, settings values to do |
+| P2 | protocol, plugin host, native runner, host API, authoring CLI and MCP | in progress: protocol, native runner, `script` tier (QuickJS plugin host), commands, status items, events and idle stops done; the rest of host API 1, authoring tools, settings values to do |
 | P3 | declarative UI, modes, panels, streams, Go SDK | planned |
 | P4 | agent tools, hooks, editor providers, language servers | planned |
 | P5 | marketplace, updates, kill list, signing | planned |

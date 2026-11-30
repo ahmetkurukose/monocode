@@ -385,6 +385,11 @@ impl Worker {
             .unwrap_or_default()
     }
 
+    /// Adds a line of the app's own to its log.
+    pub fn note(&self, line: impl Into<String>) {
+        self.inner.log(line);
+    }
+
     /// Sends a request and waits for its answer, or `timeout`. Blocks.
     pub fn request(
         &self,
@@ -428,14 +433,25 @@ impl Worker {
         let _ = self.inner.send(Message::event(event, payload));
     }
 
+    /// Whether a request to it is waiting for an answer.
+    pub fn busy(&self) -> bool {
+        self.inner.pending.lock().map_or(false, |p| !p.is_empty())
+    }
+
     /// Asks the worker to stop, then ends it after a short grace: kills its
     /// process, or lets its `plugin-host` drop it (and exit, when it was the
     /// last).
     pub fn stop(&self) {
+        self.stop_because("disabled");
+    }
+
+    /// [`Worker::stop`] with the `shutdown` reason: `quit`, `idle`,
+    /// `disabled`, `update` or `restart`.
+    pub fn stop_because(&self, reason: &str) {
         if self.alive() {
             let _ = self.request(
                 "shutdown",
-                json!({ "reason": "disabled" }),
+                json!({ "reason": reason }),
                 Duration::from_secs(2),
             );
         }
