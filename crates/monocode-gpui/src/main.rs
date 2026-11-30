@@ -217,6 +217,21 @@ fn data_dir() -> PathBuf {
         });
     base.join("Monocode Development")
 }
+/// The database the `plugin` commands and the plugin MCP server work on:
+/// `<--data-dir>/monocode.db`, else the one the app would open.
+fn plugin_database(args: &[String]) -> PathBuf {
+    match args.iter().position(|a| a == "--data-dir") {
+        Some(i) => args
+            .get(i + 1)
+            .map(|dir| PathBuf::from(dir).join("monocode.db"))
+            .unwrap_or_default(),
+        None if bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)) => {
+            monocode_core::store::monocode_database()
+        }
+        None => data_dir().join("monocode.db"),
+    }
+}
+
 // The packaged app runs this binary directly: a launcher that execs it changes the
 // process's pid version, and macOS then refuses its menu bar item. The bundle
 // records its data mode in Info.plist instead of passing a flag.
@@ -330,18 +345,20 @@ fn main() {
         }
         return;
     }
+    // The plugin authoring MCP server agents get (`monocode_plugins`). The
+    // app passes its data folder; without one it finds the folder as
+    // `plugin` does.
+    if cli_args.first().is_some_and(|a| a == monocode_core::plugin_mcp::SUBCOMMAND) {
+        let database = plugin_database(&cli_args[1..]);
+        if let Err(error) = monocode_core::plugin_mcp::mcp_stdio(&database) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "plugin") {
         let rest = &cli_args[1..];
-        let database = match rest.iter().position(|a| a == "--data-dir") {
-            Some(i) => rest
-                .get(i + 1)
-                .map(|dir| PathBuf::from(dir).join("monocode.db"))
-                .unwrap_or_default(),
-            None if bundle_uses_monocode_data().unwrap_or(!cfg!(debug_assertions)) => {
-                monocode_core::store::monocode_database()
-            }
-            None => data_dir().join("monocode.db"),
-        };
+        let database = plugin_database(rest);
         let value = monocode_core::plugins_cli::run(rest, &database);
         // A streaming command printed its lines already.
         if value.is_null() {

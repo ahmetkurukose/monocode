@@ -1637,6 +1637,10 @@ fn launch_command(
                 for (name, server) in crate::plugins::claude_mcp_servers() {
                     servers.insert(name, server);
                 }
+                // SOCode's plugin authoring tools: the reading ones up front.
+                if servers.contains_key(crate::plugin_mcp::SERVER_NAME) {
+                    allowed.push(crate::plugin_mcp::CLAUDE_ALLOWED_TOOLS);
+                }
                 if let Some(dir) = plugins.claude_plugin_dir {
                     command.arg("--plugin-dir").arg(dir);
                 }

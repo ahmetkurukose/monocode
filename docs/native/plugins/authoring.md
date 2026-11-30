@@ -348,6 +348,13 @@ command on the user's behalf.
 
 ## 10. MCP tools (`monocode_plugins`)
 
+Served today by `monocode-gpui plugins-mcp`: `plugin_list`,
+`plugin_create`, `plugin_validate`, `plugin_inspect`, `plugin_dev_load`,
+`plugin_dev_reload`, `plugin_dev_unload`, `plugin_logs`, `plugin_status`,
+`plugin_emit`, `plugin_install`, `plugin_enable`, `plugin_disable`. The
+others (`plugin_check`, `plugin_shot`, `plugin_test`, `plugin_request`,
+`plugin_hook`) come with views and hooks (P3–P4).
+
 The same actions for agents, on the `monocode_plugins` MCP server SOCode
 gives every session. Paths may be a folder or a plugin key.
 

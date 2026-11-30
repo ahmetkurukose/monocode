@@ -123,6 +123,7 @@ pub(super) fn track(shell: &mut Shell, cx: &mut Context<Shell>) {
         return;
     }
     let next = shell.code_snapshot(cx);
+    crate::plugin_api::sync_projects(&next.projects, cx);
     let state = cx.global_mut::<State>();
     state.stamp = stamp;
     let before = std::mem::replace(&mut state.snapshot, next.clone());

@@ -100,7 +100,7 @@ outside the plugin. **G** — needs a user gesture.
 
 | Method | Tiers | Capability | Mut | G | Params → Result |
 |---|---|---|---|---|---|
-| `workspace.context` | S N | `workspace:read` | | | `{}` → `{ project?, checkout?, file?, selection?, mode }` |
+| `workspace.readContext` | S N | `workspace:read` | | | `{}` → `{ project? }` (today; `checkout`, `file`, `selection` and `mode` come later) |
 | `project.list` | S N | `workspace:read` | | | `{}` → `{ projects: [{ id, name, root, checkouts: [{ path, branch }] }] }` |
 | `workspace.openFile` | S N | `workspace:write` | ✓ | | `{ path, line?, column?, preview? }` → `{}` |
 | `workspace.openUrl` | S N | `browser:open` | ✓ | | `{ url, background? }` → `{ tab }` (project browser tab) |
@@ -171,6 +171,16 @@ the terminals it opened. Reading other terminals needs `terminal:read`;
 typing into them needs `terminal:send`. Focusing and closing stay limited to
 its own terminals.
 
+**Positions** in `code.*` and `editor.*`: `{ line, character }`, both
+counting from 1, `character` in Unicode characters (`column` is accepted
+in params); a range's `end` is exclusive. Terminals and runs:
+`terminal.open` answers a terminal id (a string) and remembers the plugin
+as its owner; `terminal.read` answers `cursor` as `{ line, column }` from
+0 (`line` null when above the lines returned). Run ids are numbers;
+`run.list` also answers `project`, `run.output` also `truncated` and
+`state`; runs a plugin starts show in the footer and running work, not as
+a dock tab.
+
 ### code, editor
 
 | Method | Tiers | Capability | Mut | Params → Result |
@@ -215,7 +225,7 @@ API 1.
 |---|---|---|---|---|---|
 | `notifications.show` | S N | `notifications:show` | | | `{ title, body?, tone?, desktop?, action? }` → `{ clicked? }` (a notice in the app; a desktop notification only when `desktop` and the app is in the background) |
 | `clipboard.readText` | S N | `clipboard:read` | | ✓ | `{}` → `{ text }` |
-| `clipboard.writeText` | S N | `clipboard:write` | ✓ | ✓ | `{ text }` → `{}` |
+| `clipboard.write` | S N | `clipboard:write` | ✓ | ✓ | `{ text }` → `{}` (the gesture is not checked yet) |
 
 ### storage, secrets, settings
 
@@ -228,7 +238,7 @@ API 1.
 | `secrets.get` | S N | `secrets:own` | | `{ name }` → `{ value? }` |
 | `secrets.set` | S N | `secrets:own` | | `{ name, value }` → `{}` |
 | `secrets.delete` | S N | `secrets:own` | | `{ name }` → `{}` |
-| `settings.get` | S N | `settings:own` | | `{ keys?, project? }` → `{ values }` (`secret` settings are left out; read them with `secrets.get("settings.<key>")`) |
+| `settings.get` | S N | `settings:own` | | `{ keys?, project? }` → `{ values }`: the project's own values over the global ones (`project` defaults to the focused one); `secret` settings are left out (read them with `secrets.get({ name: "settings.<key>" })`) |
 
 - **Storage** is SQLite in the app database, keyed by plugin. `scope` is
   `global` (default) or `project` (the focused project). Limits: 256 KiB per
@@ -271,6 +281,15 @@ capability of its domain.
 | `run.started` / `run.finished` | `run:read` | `{ run, config?, code? }` |
 | `agent.statusChanged` | `agent:read` | `{ session, status }` |
 | `theme.changed` | — | `{ scheme }` |
+
+`project.added` / `project.removed` follow the open projects (those open at
+start are not announced); `agent.statusChanged` carries `waiting`,
+`running`, `idle` or `archived` and fires only on a change; `run.finished`
+carries `code` when the process exited by itself.
+
+`editor.decorate` kinds: `error`, `warning`, `info`, `hint` (underlines
+with the message on hover) and `note`, `noteSuccess`, `noteError` (a
+message after the line). They live under the source `plugin:<key>/<set>`.
 
 Events are delivered to running workers and start idle ones. A plugin with no
 running view should not subscribe to high-frequency events it does not need;

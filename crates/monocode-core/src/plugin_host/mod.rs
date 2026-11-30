@@ -22,6 +22,10 @@ use socode_plugins::Tier;
 
 use crate::plugin_worker::Host;
 
+/// Stored keys of a project scope start with this, the project path and a
+/// NUL (which plugin keys cannot hold).
+const PROJECT_SLOT: &str = "\u{0}project:";
+
 /// Storage limits per plugin.
 pub const MAX_VALUE_BYTES: usize = 256 * 1024;
 pub const MAX_STORAGE_BYTES: usize = 10 * 1024 * 1024;
@@ -63,7 +67,9 @@ pub struct Granted {
     pub tier: Tier,
     pub capabilities: Vec<Capability>,
     pub status_items: Vec<String>,
-    /// Current values of its declared settings.
+    /// Current values of its declared settings, as
+    /// `crate::plugins::granted_settings` builds them:
+    /// `{ "values": {…}, "projects": { "<path>": {…} } }` (secrets left out).
     pub settings: Value,
 }
 
@@ -131,21 +137,57 @@ impl HostApi {
         socode_plugins::lockfile::write_atomic(&path, &bytes).map_err(|e| failed(e.message))
     }
 
+    /// Where a stored key lives: as given for `scope: "global"` (the
+    /// default), under the focused (or given) project for `"project"`.
+    fn storage_slot(&self, params: &Value) -> Result<String, WireError> {
+        match params.get("scope").and_then(Value::as_str) {
+            None | Some("global") => Ok(String::new()),
+            Some("project") => {
+                let project = match params.get("project").and_then(Value::as_str) {
+                    Some(project) => project.to_owned(),
+                    None => self.app.context()["project"]
+                        .as_str()
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("scope \"project\" needs an open project"))?,
+                };
+                Ok(format!("{PROJECT_SLOT}{project}\u{0}"))
+            }
+            Some(_) => Err(invalid("\"scope\" is \"global\" or \"project\"")),
+        }
+    }
+
     fn storage(&self, key: &str, method: &str, params: &Value) -> Result<Value, WireError> {
         let _lock = self
             .storage
             .lock()
             .map_err(|_| failed("storage is unavailable"))?;
         let mut values = self.read_storage(key);
+        let slot = self.storage_slot(params)?;
+        let stored = |name: &str| format!("{slot}{name}");
         match method {
             "storage.get" => {
                 let name = param_str(params, "key")?;
-                Ok(json!({ "value": values.get(name).cloned().unwrap_or(Value::Null) }))
+                Ok(json!({ "value": values.get(&stored(name)).cloned().unwrap_or(Value::Null) }))
             }
-            "storage.keys" => Ok(json!({ "keys": values.keys().collect::<Vec<_>>() })),
+            "storage.keys" => {
+                let prefix = params.get("prefix").and_then(Value::as_str).unwrap_or("");
+                let keys: Vec<&str> = values
+                    .keys()
+                    .filter_map(|k| {
+                        if slot.is_empty() {
+                            (!k.starts_with(PROJECT_SLOT)).then_some(k.as_str())
+                        } else {
+                            k.strip_prefix(slot.as_str())
+                        }
+                    })
+                    .filter(|k| k.starts_with(prefix))
+                    .collect();
+                Ok(json!({ "keys": keys }))
+            }
             "storage.delete" => {
                 let name = param_str(params, "key")?;
-                if values.remove(name).is_some() {
+                if values.remove(&stored(name)).is_some() {
                     self.write_storage(key, &values)?;
                 }
                 Ok(json!({}))
@@ -154,9 +196,10 @@ impl HostApi {
                 let name = param_str(params, "key")?;
                 let value = params.get("value").cloned().unwrap_or(Value::Null);
                 let size = serde_json::to_vec(&value).map_or(0, |v| v.len());
-                if name.is_empty() || name.len() > 256 {
+                if name.is_empty() || name.len() > 256 || name.contains('\u{0}') {
                     return Err(invalid("\"key\" must be 1–256 characters"));
                 }
+                let name = &stored(name);
                 if size > MAX_VALUE_BYTES {
                     return Err(WireError::new(
                         ErrorCode::TooLarge,
@@ -182,6 +225,49 @@ impl HostApi {
             }
             _ => Err(WireError::new(ErrorCode::UnknownMethod, method.to_owned())),
         }
+    }
+
+    /// `settings.get { keys?, project? }` → `{ values }`: the values in
+    /// `project` (default: the focused one), only `keys` when given.
+    /// `secret` settings are never in [`Granted::settings`].
+    fn settings_get(&self, granted: &Granted, params: &Value) -> Result<Value, WireError> {
+        let project = match params.get("project") {
+            None | Some(Value::Null) => self.app.context()["project"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned),
+            Some(Value::String(project)) => Some(project.clone()),
+            Some(_) => return Err(invalid("\"project\" must be a path")),
+        };
+        let keys: Option<Vec<&str>> = match params.get("keys") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(keys)) => Some(
+                keys.iter()
+                    .map(|k| {
+                        k.as_str()
+                            .ok_or_else(|| invalid("\"keys\" must be strings"))
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            Some(_) => return Err(invalid("\"keys\" must be a list of setting keys")),
+        };
+        let doc = &granted.settings;
+        // Global values, with the project's own on top.
+        let mut values = doc
+            .get("values")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(own) = project
+            .as_deref()
+            .and_then(|p| doc.get("projects")?.get(p)?.as_object())
+        {
+            values.extend(own.clone());
+        }
+        if let Some(keys) = keys {
+            values.retain(|name, _| keys.contains(&name.as_str()));
+        }
+        Ok(json!({ "values": values }))
     }
 }
 
@@ -211,12 +297,7 @@ impl Host for HostApi {
         }
         match method {
             m if m.starts_with("storage.") => self.storage(key, m, &params),
-            "settings.get" => match params.get("key").and_then(Value::as_str) {
-                Some(name) => Ok(
-                    json!({ "value": granted.settings.get(name).cloned().unwrap_or(Value::Null) }),
-                ),
-                None => Ok(json!({ "values": granted.settings })),
-            },
+            "settings.get" => self.settings_get(&granted, &params),
             "notifications.show" => {
                 let title = param_str(&params, "title")?;
                 let body = params
@@ -325,10 +406,48 @@ mod tests {
                 tier: Tier::Native,
                 capabilities: capabilities.iter().map(|k| Capability::new(*k)).collect(),
                 status_items: vec!["count".into()],
-                settings: json!({ "namespace": "socradar" }),
+                settings: json!({
+                    "values": { "namespace": "socradar", "refresh": 60 },
+                    "projects": { "/q": { "namespace": "ops" } },
+                }),
             },
         );
         (dir, host, app)
+    }
+
+    #[test]
+    fn project_storage_is_kept_apart_and_keys_filter_by_prefix() {
+        let (_dir, host, _) = host(&[Kind::Storage]);
+        let set = |params: Value| host.call("local.p", "storage.set", params).unwrap();
+        set(json!({"key": "a.1", "value": "global"}));
+        set(json!({"key": "a.1", "value": "here", "scope": "project"}));
+        set(json!({"key": "b", "value": 2, "scope": "project", "project": "/q"}));
+        let get =
+            |params: Value| host.call("local.p", "storage.get", params).unwrap()["value"].clone();
+        assert_eq!(get(json!({"key": "a.1"})), "global");
+        assert_eq!(get(json!({"key": "a.1", "scope": "project"})), "here");
+        assert_eq!(
+            get(json!({"key": "a.1", "scope": "project", "project": "/q"})),
+            Value::Null
+        );
+        let keys =
+            |params: Value| host.call("local.p", "storage.keys", params).unwrap()["keys"].clone();
+        assert_eq!(keys(json!({})), json!(["a.1"]));
+        assert_eq!(
+            keys(json!({"scope": "project", "project": "/q"})),
+            json!(["b"])
+        );
+        assert_eq!(keys(json!({"prefix": "b"})), json!([]));
+        assert_eq!(
+            host.call(
+                "local.p",
+                "storage.get",
+                json!({"key": "a", "scope": "team"})
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::InvalidParams
+        );
     }
 
     #[test]
@@ -407,6 +526,37 @@ mod tests {
             ErrorCode::ConsentRequired
         );
     }
+    #[test]
+    fn settings_get_answers_for_a_project_and_a_subset() {
+        let (_dir, host, _) = host(&[Kind::Settings]);
+        // The focused project (`/p`) has no values of its own.
+        assert_eq!(
+            host.call("local.p", "settings.get", json!({})).unwrap(),
+            json!({ "values": { "namespace": "socradar", "refresh": 60 } })
+        );
+        assert_eq!(
+            host.call(
+                "local.p",
+                "settings.get",
+                json!({ "project": "/q", "keys": ["namespace"] })
+            )
+            .unwrap(),
+            json!({ "values": { "namespace": "ops" } })
+        );
+        // A project's own values go over the global ones.
+        assert_eq!(
+            host.call("local.p", "settings.get", json!({ "project": "/q" }))
+                .unwrap(),
+            json!({ "values": { "namespace": "ops", "refresh": 60 } })
+        );
+        assert_eq!(
+            host.call("local.p", "settings.get", json!({ "keys": "namespace" }))
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidParams
+        );
+    }
+
     /// The example native plugin, run for real against this host.
     #[test]
     fn the_hello_native_example_runs_through_the_host() {

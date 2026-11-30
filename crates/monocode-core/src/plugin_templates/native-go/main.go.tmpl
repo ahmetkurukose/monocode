@@ -1,0 +1,33 @@
+// {{name}}: a SOCode native plugin written with the Go SDK
+// (socode-plugin-go). stdout is the protocol: log with h.Logf or to stderr,
+// never with fmt.Print.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"sync/atomic"
+
+	socode "socode-plugin-go"
+)
+
+func main() {
+	socode.Run(func(h *socode.Host) error {
+		// Commands can run at the same time.
+		var count atomic.Int64
+		// Handlers are registered here, before the plugin is ready.
+		h.Command("hello", func(ctx context.Context, _ json.RawMessage, _ socode.CommandContext) (string, error) {
+			n := count.Add(1)
+			if err := h.StatusItem.Update(ctx, socode.StatusItemUpdate{
+				ID:   "status",
+				Text: fmt.Sprintf("{{name}} x%d", n),
+			}); err != nil {
+				return "", err
+			}
+			h.Logf(socode.LogInfo, "said hello (%d)", n)
+			return fmt.Sprintf("Hello from {{name}} (%d)", n), nil
+		})
+		return nil
+	})
+}

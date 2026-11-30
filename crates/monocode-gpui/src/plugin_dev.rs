@@ -1,5 +1,6 @@
 //! The app half of the plugin development commands (`plugin logs`,
-//! `plugin restart`, `plugin dev watch`, `plugin dev emit`; see
+//! `plugin restart`, `plugin status`, `plugin dev watch`, `plugin dev emit`,
+//! and the `monocode_plugins` MCP tools that use them; see
 //! docs/native/plugins/authoring.md §4). Requests come through
 //! `monocode_core::plugin_dev`'s loopback door; answers are JSON lines.
 
@@ -106,6 +107,12 @@ fn handle(call: Call, cx: &mut App) {
             crate::plugins::reload(cx);
             let _ = reply.send(json!({ "ok": true }));
         }
+        "status" => {
+            let Some(key) = resolve(target, cx) else {
+                return not_found(&reply, target);
+            };
+            let _ = reply.send(status(&key, cx));
+        }
         "watch" => {
             let Some(folder) = input["folder"].as_str().map(PathBuf::from) else {
                 let _ = reply.send(failure("usage", "watch needs a folder"));
@@ -117,6 +124,34 @@ fn handle(call: Call, cx: &mut App) {
             let _ = reply.send(failure("usage", format!("unknown action \"{action}\"")));
         }
     }
+}
+
+/// `plugin status`: the plugin's consent state, its load error, its
+/// worker's state (with the last failure) and the revision loaded.
+fn status(key: &str, cx: &App) -> Value {
+    let plugin = cx
+        .try_global::<crate::plugins::Plugins>()
+        .and_then(|plugins| plugins.list.iter().find(|p| p.key() == key));
+    let (worker, last_failure) = plugin_workers::state(key, cx);
+    let Some(plugin) = plugin else {
+        return failure("not_found", format!("no plugin \"{key}\""));
+    };
+    let loaded = plugin.discovered.loaded.as_ref().ok();
+    json!({
+        "ok": true,
+        "key": key,
+        "state": plugin.state,
+        "active": plugin.active(),
+        "tier": plugin.manifest().map(|m| m.execution.as_str()),
+        "version": plugin.manifest().map(|m| m.version.clone()),
+        "devFolder": plugin.dev_folder(),
+        "error": plugin.error(),
+        "worker": worker,
+        "running": plugin_workers::running(key, cx),
+        "lastFailure": last_failure,
+        "revision": loaded.map(|l| l.content_hash.clone()),
+        "fingerprint": plugin.fingerprint(),
+    })
 }
 
 fn not_found(reply: &Sender<Value>, target: &str) {

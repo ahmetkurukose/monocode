@@ -583,17 +583,22 @@ P2, done:
       `idle`) after 5 minutes without a command or an event; callers that
       arrive while a worker starts wait for that one start.
 
-P2, to do:
-
-- [ ] Events still unwired: `project.added`/`removed`, `run.started`/
-      `finished`, `agent.statusChanged`.
+- [x] Every event of API 1: `project.added`/`removed` (from the shell's
+      project list), `run.started`/`finished` (the run registry),
+      `agent.statusChanged` (session marks).
 - [x] Host API: `fs.*` (except `fs.watch`), `net.fetch`, `process.run`
       and `secrets.*`, with scopes checked in
       `monocode_core::plugin_host::scope` (paths after resolving symlinks,
       hosts with ports, listed programs only). Uninstalling a plugin deletes
       its secrets.
-- [ ] The rest of host API 1 (`terminal`, `run`, `agents`, `editor`,
-      `code`, `workspace` beyond `readContext`, `project.list`).
+- [x] The rest of host API 1, served on the main thread
+      (`plugin_host::App::call` → `monocode-gpui` `plugin_api/`):
+      `project.list`, `workspace.openFile`/`reveal`/`openUrl`,
+      `terminal.*` (own terminals unless `terminal:read`/`send`), `run.*`
+      (streams are P3), `code.*` (joins running language servers),
+      `editor.*` (edits with version checks, decorations), `agents.*`
+      (no conversation contents). `storage.*` honor `scope: "project"`
+      and `prefix`.
 - [x] Authoring against the running app (`monocode_core::plugin_dev`, a
       loopback door announced in `plugin-dev.json`): `plugin dev watch`
       (NDJSON `loaded`, `reloaded`, `invalid`, `approval`, `status`, `log`,
@@ -602,9 +607,33 @@ P2, to do:
       app re-reads plugin settings from disk on each reload (its shared
       store kept them in memory, so CLI approvals never reached it).
       A save in a development folder restarts the worker (content hash).
-- [ ] Authoring, still: MCP tools for agents, the TypeScript and Go SDKs,
-      `plugin open`, `dev request`/`hook`/`tool` (P3–P4).
-- [ ] Settings values (`plugins.settings.<key>`) edited on the plugin page.
+- [x] `monocode_plugins` MCP server (`monocode-gpui plugins-mcp`, given to
+      Claude and Codex sessions): list, create, validate, inspect, dev
+      load/reload/unload, logs, status, emit, install, enable (never
+      approves), disable. CLI `plugin create --template
+      theme|editor|script|native-go`, `plugin inspect`, `plugin status`.
+- [x] SDKs: `sdk/typescript` (`@socode/plugin` types, checked against the
+      method table by `crates/socode-plugins/tests/typescript_sdk.rs`) and
+      `sdk/go` (`socode-plugin-go`, standard library only), with
+      `sdk/typescript/examples/hello` and `examples/plugins/hello-go`.
+- [x] Settings values: `plugins.settings.<key>` (`{ values, projects }`),
+      edited on the plugin's card (switch, field, dropdown, keychain for
+      `secret`); a change reaches the worker as `data.changed`, not a
+      restart.
+- [x] Script heaps are counted by their own allocator, so running out of
+      memory ends the runtime even when QuickJS cannot build the error.
+
+P2, smaller follow-ups:
+
+- [ ] Project-scoped settings on the project's settings page (stored by
+      project path in the plugin's object today); number bounds.
+- [ ] Runs a plugin starts as dock tabs; `run.stop` limited to a plugin's
+      own runs if that proves wanted.
+- [ ] Decorations and terminals of a plugin cleared when it is turned off;
+      an `error` agent status.
+- [ ] `plugin open`, `dev request`/`hook`/`tool`, `plugin_check`/`shot`/
+      `test` (with views and hooks, P3–P4); the authoring skill and
+      `plugin guide`.
 
 P1, to do (smaller follow-ups):
 

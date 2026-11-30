@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "description": "A native plugin in Go: a command and a status item.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "native",
+  "pluginApi": 1,
+  "main": {
+    "darwin-arm64": "bin/darwin-arm64/{{id}}",
+    "darwin-x64": "bin/darwin-x64/{{id}}",
+    "linux-arm64": "bin/linux-arm64/{{id}}",
+    "linux-x64": "bin/linux-x64/{{id}}"
+  },
+  "contributes": {
+    "commands": [{ "id": "hello", "title": "{{name}}: Say hello" }],
+    "statusItems": [
+      { "id": "status", "text": "{{name}}", "tooltip": "Run {{name}}: Say hello", "command": "hello" }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "manifestVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "description": "A color theme for the app, the editor and terminals.",
+  "categories": ["themes"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "data",
+  "contributes": {
+    "themes": [{ "id": "{{id}}", "title": "{{name}}", "path": "themes/{{id}}.json" }]
+  }
+}

@@ -86,6 +86,15 @@ pub(crate) fn set_context(project: &str, cx: &mut App) {
     }
 }
 
+/// The focused project's path, if one is open.
+pub(crate) fn current_project() -> Option<String> {
+    CONTEXT
+        .read()
+        .ok()
+        .and_then(|c| c["project"].as_str().map(str::to_owned))
+        .filter(|p| !p.is_empty())
+}
+
 /// The scheme last seen (`true`: dark); `None` before the first frame.
 static DARK: LazyLock<Mutex<Option<bool>>> = LazyLock::new(Default::default);
 
@@ -185,6 +194,9 @@ pub(crate) struct Workers {
     pub failures: HashMap<String, String>,
     statuses: HashMap<(String, String), Status>,
     specs: HashMap<String, Spec>,
+    /// The settings each plugin was last granted (`Granted::settings`), to
+    /// tell its worker which ones changed.
+    granted_settings: HashMap<String, Value>,
     /// When each worker last served a command or an event.
     last_used: HashMap<String, Instant>,
     /// Event deliveries waiting on each worker.
@@ -211,6 +223,7 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
         failures: HashMap::new(),
         statuses: HashMap::new(),
         specs: HashMap::new(),
+        granted_settings: HashMap::new(),
         last_used: HashMap::new(),
         deliveries: HashMap::new(),
         failed_at: HashMap::new(),
@@ -230,6 +243,7 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
         }
     })
     .detach();
+    crate::plugin_api::init_run_events(cx);
     // Editor events come from the editors' hub.
     let hub = crate::code_editor::hub(cx);
     cx.subscribe(&hub, |_, event: &DocumentEvent, cx| {
@@ -425,6 +439,11 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
     if !cx.has_global::<Workers>() {
         return;
     }
+    // Read before the workers are borrowed: they come from `Plugins`.
+    let settings: HashMap<String, Value> = specs
+        .iter()
+        .map(|s| (s.key.clone(), crate::plugins::granted_settings(&s.key, cx)))
+        .collect();
     let workers = cx.global_mut::<Workers>();
     let wanted: HashSet<String> = specs.iter().map(|s| s.key.clone()).collect();
     let gone: Vec<String> = workers
@@ -451,28 +470,26 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
     }
     let mut resident = Vec::new();
     for spec in specs {
-        let manifest = &spec.manifest;
-        workers.host.grant(
-            &spec.key,
-            Granted {
-                tier: manifest.execution,
-                capabilities: manifest.capabilities.clone(),
-                status_items: manifest
-                    .contributes
-                    .status_items
-                    .iter()
-                    .map(|s| s.id.clone())
-                    .collect(),
-                settings: spec.settings.clone(),
-            },
-        );
-        // A changed plugin (new version, edited dev folder) restarts.
+        let granted = settings.get(&spec.key).cloned().unwrap_or(Value::Null);
+        workers
+            .host
+            .grant(&spec.key, granted_of(&spec, granted.clone()));
+        // A changed plugin (new version, edited dev folder) restarts. Its
+        // settings are left out on purpose: a running worker hears of a
+        // settings change instead (`data.changed`).
         let changed = workers.specs.get(&spec.key).is_some_and(|old| {
             old.root != spec.root || old.manifest != spec.manifest || old.revision != spec.revision
         });
+        let before = workers
+            .granted_settings
+            .insert(spec.key.clone(), granted.clone())
+            .unwrap_or(Value::Null);
         if changed && let Some(worker) = workers.running.remove(&spec.key) {
             workers.stopping.insert(spec.key.clone());
             std::thread::spawn(move || worker.stop());
+        } else if let Some(worker) = workers.running.get(&spec.key).filter(|w| w.alive()) {
+            // Settings changed elsewhere (the `plugin` command line).
+            announce_settings(worker, &before, &granted);
         }
         if is_resident(&spec) {
             resident.push(spec.key.clone());
@@ -480,6 +497,9 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
         workers.specs.insert(spec.key.clone(), spec);
     }
     workers.specs.retain(|key, _| wanted.contains(key));
+    workers
+        .granted_settings
+        .retain(|key, _| wanted.contains(key));
     for (key, id) in removed_chips {
         chips::unregister(chip_id(&key, &id), cx);
     }
@@ -507,6 +527,75 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
         }
         ensure(key, cx, |_, _| {});
     }
+}
+
+/// What `spec`'s plugin may do, from its approved manifest, with `settings`
+/// as `crate::plugins::granted_settings` builds them.
+fn granted_of(spec: &Spec, settings: Value) -> Granted {
+    let manifest = &spec.manifest;
+    Granted {
+        tier: manifest.execution,
+        capabilities: manifest.capabilities.clone(),
+        status_items: manifest
+            .contributes
+            .status_items
+            .iter()
+            .map(|s| s.id.clone())
+            .collect(),
+        settings,
+    }
+}
+
+/// Tells a running worker which settings changed, if any did.
+fn announce_settings(worker: &Worker, before: &Value, after: &Value) {
+    let keys = monocode_core::plugins::changed_settings(before, after);
+    if !keys.is_empty() {
+        worker.notify("data.changed", json!({ "area": "settings", "keys": keys }));
+    }
+}
+
+/// The user changed one of `key`'s settings: the host answers with the new
+/// values from now on, a worker started later gets them in `init`, and a
+/// running worker hears `data.changed` (it is not restarted).
+pub(crate) fn settings_changed(key: &str, cx: &mut App) {
+    if !cx.has_global::<Workers>() {
+        return;
+    }
+    let granted = crate::plugins::granted_settings(key, cx);
+    let current = crate::plugins::current_settings(key, cx);
+    let workers = cx.global_mut::<Workers>();
+    let Some(spec) = workers.specs.get_mut(key) else {
+        return;
+    };
+    spec.settings = Value::Object(current);
+    let grant = granted_of(spec, granted.clone());
+    workers.host.grant(key, grant);
+    let before = workers
+        .granted_settings
+        .insert(key.to_owned(), granted.clone())
+        .unwrap_or(Value::Null);
+    if let Some(worker) = workers.running.get(key).filter(|w| w.alive()) {
+        announce_settings(worker, &before, &granted);
+    }
+}
+
+/// The user kept or removed one of `key`'s `secret` settings: a running
+/// worker hears `data.changed` for the secret `settings.<setting>`.
+pub(crate) fn secret_setting_changed(key: &str, setting: &str, cx: &mut App) {
+    let Some(worker) = cx
+        .try_global::<Workers>()
+        .and_then(|w| w.running.get(key))
+        .filter(|w| w.alive())
+    else {
+        return;
+    };
+    worker.notify(
+        "data.changed",
+        json!({
+            "area": "secrets",
+            "keys": [monocode_core::plugins::secret_setting_name(setting)],
+        }),
+    );
 }
 
 /// Starts `key`'s worker if it is not running, then calls `then` with it

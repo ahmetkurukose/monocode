@@ -1,0 +1,23 @@
+{
+  "name": "@socode/plugin",
+  "version": "0.1.0",
+  "description": "Types for SOCode script plugins (host API 1).",
+  "license": "MIT",
+  "private": true,
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "index.d.ts",
+    "README.md"
+  ],
+  "keywords": [
+    "socode",
+    "plugin",
+    "quickjs"
+  ]
+}

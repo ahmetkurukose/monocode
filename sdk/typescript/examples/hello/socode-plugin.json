@@ -1,0 +1,25 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-typescript",
+  "name": "Hello TypeScript",
+  "version": "0.1.0",
+  "description": "The Hello Script example in TypeScript, bundled with esbuild: a command, a counter in its storage, a status item, a timer, an event and a notification.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "dist/main.js",
+  "contributes": {
+    "commands": [{ "id": "say-hi", "title": "Hello TypeScript: Say hi" }],
+    "statusItems": [
+      { "id": "count", "text": "Hello TS", "tooltip": "Times Hello TypeScript said hi", "command": "say-hi" }
+    ],
+    "events": [{ "on": "editor.saved" }]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" },
+    { "kind": "editor:read" }
+  ]
+}

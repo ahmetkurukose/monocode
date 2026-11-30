@@ -12,6 +12,9 @@ mod run;
 mod terminal;
 mod workspace;
 
+pub(crate) use run::init as init_run_events;
+pub(crate) use workspace::sync_projects;
+
 use std::sync::mpsc::Sender;
 
 use gpui::App;

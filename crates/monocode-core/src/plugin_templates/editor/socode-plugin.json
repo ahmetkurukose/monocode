@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "description": "A custom editor: a web page that edits a file type.",
+  "categories": ["editors"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "web",
+  "contributes": {
+    "customEditors": [
+      {
+        "id": "{{id}}",
+        "title": "{{name}}",
+        "extensions": [".sample"],
+        "entry": "editor/index.html",
+        "priority": "default",
+        "contentKind": "text"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "{{id}}-file",
+        "title": "{{name}} file",
+        "extension": ".sample",
+        "template": "templates/empty.sample"
+      }
+    ]
+  }
+}

@@ -13,7 +13,7 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use socode_plugins::consent::{self, Context};
+use socode_plugins::consent::{self, Context, State};
 use socode_plugins::contributions::Point;
 use socode_plugins::discovery::Verify;
 use socode_plugins::install;
@@ -24,7 +24,10 @@ use crate::plugins::{self, host_version};
 use crate::store::Store;
 
 pub const USAGE: &str = "usage: monocode-gpui plugin <command>
+  create <dir> --template theme|editor|script|native-go [--id <id>] [--name <name>]
+                                    write a new plugin folder from a template
   validate <folder>                 check a plugin folder; prints its access and fingerprint
+  inspect <folder>                  validate, plus every contribution and capability
   list                              installed plugins and development folders
   install <folder> [--approve <fp>] install a folder (content-only plugins need no --approve)
   enable <key> --approve <fp>       turn a plugin on with the access it was reviewed with
@@ -35,6 +38,7 @@ pub const USAGE: &str = "usage: monocode-gpui plugin <command>
   dev emit <key|folder> <event> --data '<json>'   deliver an event to one plugin
   logs <key|folder> [--lines N] [--follow]        a plugin's log in the running app
   restart <key|folder>              restart a plugin's worker in the running app
+  status <key|folder>               a plugin's state, last error and worker in the running app
   import-theme <theme.json> [--terminal <terminal.json>] [--out <file>]
 options: --data-dir <folder> uses another SOCode data folder";
 
@@ -61,7 +65,7 @@ pub fn run(args: &[String], database: &Path) -> Value {
     }
 }
 
-type Failure = (&'static str, String);
+pub(crate) type Failure = (&'static str, String);
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
     (code, message.into())
@@ -95,9 +99,18 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
     };
     let open = || Store::open_monocode(database).map_err(|e| fail("database", e));
     match command.as_str() {
+        "create" => {
+            let dir = positional.first().ok_or_else(|| fail("usage", USAGE))?;
+            let template = flag("--template").ok_or_else(|| fail("usage", USAGE))?;
+            create(Path::new(dir), template, flag("--id"), flag("--name"))
+        }
         "validate" => {
             let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
             validate(Path::new(folder))
+        }
+        "inspect" => {
+            let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
+            inspect(Path::new(folder))
         }
         "list" => {
             let store = open()?;
@@ -126,24 +139,20 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
                     let plugin = plugins::load(&store, Verify::Lockfile)
                         .into_iter()
                         .find(|p| p.key() == key);
-                    let pending = plugin
-                        .as_ref()
-                        .is_some_and(|p| p.state != socode_plugins::consent::State::Approved);
-                    let fingerprint = plugin
-                        .as_ref()
-                        .and_then(|p| p.fingerprint().map(str::to_owned));
-                    Ok(if pending {
-                        json!({
-                            "ok": true,
-                            "key": key,
-                            "state": "pending",
-                            "next": format!(
-                                "installed turned off: show the user its access, then run monocode-gpui plugin enable {key} --approve {}",
-                                fingerprint.unwrap_or_default()
-                            ),
-                        })
-                    } else {
-                        json!({ "ok": true, "key": key, "state": "approved" })
+                    Ok(match plugin.filter(|p| p.state != State::Approved) {
+                        Some(plugin) => {
+                            let fingerprint = plugin.fingerprint().unwrap_or_default();
+                            json!({
+                                "ok": true,
+                                "key": key,
+                                "state": "pending",
+                                "approval": approval(&plugin),
+                                "next": format!(
+                                    "installed turned off: show the user its access, then run monocode-gpui plugin enable {key} --approve {fingerprint}"
+                                ),
+                            })
+                        }
+                        None => json!({ "ok": true, "key": key, "state": "approved" }),
                     })
                 }
                 Err(message) => Err(approval_or("install_failed", message)),
@@ -165,14 +174,12 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
                     plugins::approve(&store, key, &current).map_err(|e| fail("database", e))?;
                     Ok(json!({ "ok": true, "key": key }))
                 }
-                Some(_) => Err(fail(
+                Some(_) => Ok(approval_failure(
                     "approval_stale",
-                    format!("{key} changed since it was reviewed; review it again and approve {current}"),
+                    format!("{key} changed since it was reviewed; show the user its access again, then they approve {current}"),
+                    &plugin,
                 )),
-                None => Err(fail(
-                    "approval_required",
-                    format!("show the user the access below, then run: monocode-gpui plugin enable {key} --approve {current}"),
-                )),
+                None => Ok(approval_required(&plugin)),
             }
         }
         "disable" => {
@@ -185,7 +192,7 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             plugins::uninstall(&open()?, key).map_err(|e| fail("uninstall_failed", e))?;
             Ok(json!({ "ok": true, "key": key }))
         }
-        "logs" | "restart" => {
+        "logs" | "restart" | "status" => {
             let target = positional.first().ok_or_else(|| fail("usage", USAGE))?;
             let follow = rest.iter().any(|a| a == "--follow");
             let lines = flag("--lines").and_then(|n| n.parse::<u64>().ok());
@@ -225,15 +232,20 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             };
             let store = open()?;
             match action {
-                "add" => plugins::add_dev_folder(&store, &folder),
-                "remove" => plugins::remove_dev_folder(
-                    &store,
-                    &folder.canonicalize().unwrap_or(folder.clone()),
-                ),
-                _ => return Err(fail("usage", USAGE)),
+                "add" | "load" => {
+                    plugins::add_dev_folder(&store, &folder).map_err(|e| fail("database", e))?;
+                    Ok(dev_loaded(&store, &folder))
+                }
+                "remove" | "unload" => {
+                    plugins::remove_dev_folder(
+                        &store,
+                        &folder.canonicalize().unwrap_or(folder.clone()),
+                    )
+                    .map_err(|e| fail("database", e))?;
+                    Ok(json!({ "ok": true, "folder": folder }))
+                }
+                _ => Err(fail("usage", USAGE)),
             }
-            .map_err(|e| fail("database", e))?;
-            Ok(json!({ "ok": true, "folder": folder }))
         }
         "import-theme" => {
             let file = positional.first().ok_or_else(|| fail("usage", USAGE))?;
@@ -302,7 +314,79 @@ fn approval_or(code: &'static str, message: String) -> Failure {
     }
 }
 
-fn validate(folder: &Path) -> Result<Value, Failure> {
+/// What a development folder looks like after `dev add`: loaded, its load
+/// error, or the approval it waits for (`approval` with the fingerprint,
+/// access and command the user needs).
+fn dev_loaded(store: &Store, folder: &Path) -> Value {
+    let canonical = folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    let found = plugins::load(store, Verify::Lockfile)
+        .into_iter()
+        .find(|p| p.dev_folder() == Some(canonical.as_path()));
+    let Some(plugin) = found else {
+        return json!({ "ok": true, "folder": canonical, "state": "unknown" });
+    };
+    let mut value = json!({
+        "ok": true,
+        "folder": canonical,
+        "key": plugin.key(),
+        "state": plugin.state,
+        "fingerprint": plugin.fingerprint(),
+    });
+    if let Some(error) = plugin.error() {
+        value["error"] = json!({ "code": "plugin_invalid", "message": error });
+    } else if plugin.state == State::Pending {
+        value["approval"] = approval(&plugin);
+    }
+    value
+}
+
+/// The approval a plugin waits for: its key, the fingerprint, the access
+/// lines the consent screen shows and the command the user runs.
+pub(crate) fn approval(plugin: &plugins::Plugin) -> Value {
+    let key = plugin.key();
+    let fingerprint = plugin.fingerprint().unwrap_or_default();
+    json!({
+        "key": key,
+        "fingerprint": fingerprint,
+        "access": plugin.manifest().map(access).unwrap_or_default(),
+        "command": format!("monocode-gpui plugin enable {key} --approve {fingerprint}"),
+    })
+}
+
+/// `approval_required`, with what the user has to see before approving.
+pub(crate) fn approval_required(plugin: &plugins::Plugin) -> Value {
+    approval_failure(
+        "approval_required",
+        format!(
+            "{} needs the user's approval: show them the access below and ask them to turn it on in the app or to run the command themselves",
+            plugin.key()
+        ),
+        plugin,
+    )
+}
+
+fn approval_failure(code: &str, message: String, plugin: &plugins::Plugin) -> Value {
+    let mut value = approval(plugin);
+    value["ok"] = json!(false);
+    value["error"] = json!({ "code": code, "message": message });
+    value
+}
+
+pub(crate) fn validate(folder: &Path) -> Result<Value, Failure> {
+    validated(folder).map(|(_, value)| value)
+}
+
+/// `validate`, plus the full contributions and capabilities.
+pub(crate) fn inspect(folder: &Path) -> Result<Value, Failure> {
+    let (manifest, mut value) = validated(folder)?;
+    value["description"] = json!(manifest.description);
+    value["contributions"] = serde_json::to_value(&manifest.contributes).unwrap_or_default();
+    value["capabilities"] = serde_json::to_value(&manifest.capabilities).unwrap_or_default();
+    value["main"] = serde_json::to_value(&manifest.main).unwrap_or_default();
+    Ok(value)
+}
+
+fn validated(folder: &Path) -> Result<(Manifest, Value), Failure> {
     let manifest = install::inspect(folder, &host_version()).map_err(from_plugin)?;
     let binaries: Vec<String> = match &manifest.main {
         Some(socode_plugins::manifest::Main::Targets(t)) => t.values().cloned().collect(),
@@ -319,7 +403,7 @@ fn validate(folder: &Path) -> Result<Value, Failure> {
             skill_hashes: &skills,
         },
     );
-    Ok(json!({
+    let value = json!({
         "ok": true,
         "id": manifest.id,
         "name": manifest.name,
@@ -329,7 +413,8 @@ fn validate(folder: &Path) -> Result<Value, Failure> {
         "access": access(&manifest),
         "contentHash": content_hash,
         "fingerprint": fingerprint,
-    }))
+    });
+    Ok((manifest, value))
 }
 
 fn contribution_counts(manifest: &Manifest) -> Value {
@@ -344,7 +429,7 @@ fn contribution_counts(manifest: &Manifest) -> Value {
 }
 
 /// The lines the consent screen shows.
-fn access(manifest: &Manifest) -> Vec<String> {
+pub(crate) fn access(manifest: &Manifest) -> Vec<String> {
     let mut lines = vec![manifest.execution.consent_text().to_owned()];
     lines.extend(manifest.capabilities.iter().map(|c| {
         let scopes: Vec<&str> = c
@@ -367,6 +452,257 @@ fn access(manifest: &Manifest) -> Vec<String> {
         ));
     }
     lines
+}
+
+// ---- plugin create -----------------------------------------------------------
+
+/// The templates `plugin create` offers.
+pub const TEMPLATES: &[&str] = &["theme", "editor", "script", "native-go"];
+
+/// `(path in the new folder, contents)`; `{{id}}` and `{{name}}` are filled
+/// in both.
+type TemplateFile = (&'static str, &'static str);
+
+const COMMON: &[TemplateFile] = &[
+    (
+        ".gitattributes",
+        include_str!("plugin_templates/common/gitattributes"),
+    ),
+    (
+        ".gitignore",
+        include_str!("plugin_templates/common/gitignore"),
+    ),
+];
+
+const THEME: &[TemplateFile] = &[
+    (
+        "socode-plugin.json",
+        include_str!("plugin_templates/theme/socode-plugin.json"),
+    ),
+    (
+        "themes/{{id}}.json",
+        include_str!("plugin_templates/theme/theme.json"),
+    ),
+    (
+        "README.md",
+        include_str!("plugin_templates/theme/README.md"),
+    ),
+];
+
+const EDITOR: &[TemplateFile] = &[
+    (
+        "socode-plugin.json",
+        include_str!("plugin_templates/editor/socode-plugin.json"),
+    ),
+    (
+        "editor/index.html",
+        include_str!("plugin_templates/editor/index.html"),
+    ),
+    (
+        "editor/app.js",
+        include_str!("plugin_templates/editor/app.js"),
+    ),
+    (
+        "templates/empty.sample",
+        include_str!("plugin_templates/editor/templates/empty.sample"),
+    ),
+    (
+        "README.md",
+        include_str!("plugin_templates/editor/README.md"),
+    ),
+];
+
+const SCRIPT: &[TemplateFile] = &[
+    (
+        "socode-plugin.json",
+        include_str!("plugin_templates/script/socode-plugin.json"),
+    ),
+    ("main.js", include_str!("plugin_templates/script/main.js")),
+    (
+        "README.md",
+        include_str!("plugin_templates/script/README.md"),
+    ),
+];
+
+const NATIVE_GO: &[TemplateFile] = &[
+    (
+        "socode-plugin.json",
+        include_str!("plugin_templates/native-go/socode-plugin.json"),
+    ),
+    (
+        "cmd/plugin/main.go",
+        include_str!("plugin_templates/native-go/main.go.tmpl"),
+    ),
+    (
+        "go.mod",
+        include_str!("plugin_templates/native-go/go.mod.tmpl"),
+    ),
+    (
+        "Makefile",
+        include_str!("plugin_templates/native-go/Makefile"),
+    ),
+    (
+        "README.md",
+        include_str!("plugin_templates/native-go/README.md"),
+    ),
+];
+
+fn template_files(template: &str) -> Option<&'static [TemplateFile]> {
+    Some(match template {
+        "theme" => THEME,
+        "editor" => EDITOR,
+        "script" => SCRIPT,
+        "native-go" => NATIVE_GO,
+        _ => return None,
+    })
+}
+
+/// "my-plugin" → "My Plugin".
+fn title_case(id: &str) -> String {
+    id.split('-')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let mut chars = part.chars();
+            chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect::<String>())
+                .unwrap_or_default()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `name` written into a file of the kind `path` names, escaped for it.
+fn escaped_name(name: &str, path: &str) -> String {
+    let json = || {
+        let quoted = serde_json::to_string(name).unwrap_or_default();
+        // Always at least the two quotes.
+        quoted[1..quoted.len() - 1].to_owned()
+    };
+    match Path::new(path).extension().and_then(|e| e.to_str()) {
+        Some("json") => json(),
+        // Names land in string and template literals.
+        Some("js") => json().replace('`', "\\`").replace("${", "\\${"),
+        // And in a Sprintf format.
+        Some("go") => json().replace('%', "%%"),
+        Some("html") => name
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;"),
+        _ => name.to_owned(),
+    }
+}
+
+/// `plugin create`: writes a new plugin folder from a template, then
+/// validates it. Writes only into a missing or empty folder (a `.git`
+/// folder is allowed) and never overwrites a file.
+pub(crate) fn create(
+    dir: &Path,
+    template: &str,
+    id: Option<&str>,
+    name: Option<&str>,
+) -> Result<Value, Failure> {
+    let files = template_files(template).ok_or_else(|| {
+        fail(
+            "usage",
+            format!(
+                "unknown template \"{template}\"; use one of {}",
+                TEMPLATES.join(", ")
+            ),
+        )
+    })?;
+    if dir.exists() {
+        if !dir.is_dir() {
+            return Err(fail("not_empty", format!("{} is a file", dir.display())));
+        }
+        let entries =
+            std::fs::read_dir(dir).map_err(|e| fail("io", format!("{}: {e}", dir.display())))?;
+        for entry in entries.flatten() {
+            if entry.file_name() != ".git" {
+                return Err(fail(
+                    "not_empty",
+                    format!(
+                        "{} is not empty; create the plugin in a new or empty folder",
+                        dir.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let folder_name = dir
+        .canonicalize()
+        .unwrap_or_else(|_| dir.to_owned())
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let id = id.map(str::to_owned).unwrap_or(folder_name);
+    socode_plugins::identity::check_slug("id", &id)
+        .map_err(|e| fail("usage", format!("{}; pass --id <id>", e.message)))?;
+    let name = name.map(str::to_owned).unwrap_or_else(|| title_case(&id));
+    if name.trim().is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return Err(fail("usage", "--name must be 1–64 printable characters"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| fail("io", format!("{}: {e}", dir.display())))?;
+    let mut written = Vec::new();
+    for (path, text) in COMMON.iter().chain(files) {
+        let relative = path.replace("{{id}}", &id);
+        let contents = text
+            .replace("{{id}}", &id)
+            .replace("{{name}}", &escaped_name(&name, &relative));
+        let target = dir.join(&relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| fail("io", format!("{}: {e}", parent.display())))?;
+        }
+        write_new(&target, contents.as_bytes())?;
+        written.push(relative);
+    }
+    let folder = dir.canonicalize().unwrap_or_else(|_| dir.to_owned());
+    let validation = match validate(&folder) {
+        Ok(value) => value,
+        Err((code, message)) => {
+            json!({ "ok": false, "error": { "code": code, "message": message } })
+        }
+    };
+    // The access is the manifest's, even while files (native binaries) are
+    // still missing.
+    let access_lines = Manifest::read(&folder)
+        .ok()
+        .map(|m| access(&m))
+        .unwrap_or_default();
+    let next = if template == "native-go" {
+        format!(
+            "add the SDK's replace line to go.mod, run make, then: monocode-gpui plugin dev add {}",
+            folder.display()
+        )
+    } else {
+        format!("monocode-gpui plugin dev add {}", folder.display())
+    };
+    Ok(json!({
+        "ok": true,
+        "folder": folder,
+        "template": template,
+        "id": id,
+        "name": name,
+        "files": written,
+        "validation": validation,
+        "access": access_lines,
+        "next": next,
+    }))
+}
+
+/// Creates `path` with `bytes`; an existing file is an error, never
+/// overwritten.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), Failure> {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| fail("io", format!("{}: {e}", path.display())))?;
+    file.write_all(bytes)
+        .map_err(|e| fail("io", format!("{}: {e}", path.display())))
 }
 
 /// The `default` palette, for keys a source theme leaves out.
@@ -574,6 +910,106 @@ mod tests {
         let removed = run(&args(&["uninstall", "local.dracula-theme"]), &db);
         assert_eq!(removed["ok"], true);
         assert_eq!(run(&args(&["list"]), &db)["plugins"], json!([]));
+    }
+
+    #[test]
+    fn every_template_creates_a_valid_plugin() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monocode.db");
+        let name = "My `Odd` \"Name\" <100%>";
+        for &template in TEMPLATES {
+            let folder = dir.path().join(format!("my-{template}"));
+            let folder_arg = folder.to_str().unwrap();
+            let created = run(
+                &args(&["create", folder_arg, "--template", template, "--name", name]),
+                &db,
+            );
+            assert_eq!(created["ok"], true, "{template}: {created}");
+            assert!(created["files"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("socode-plugin.json")));
+            assert!(folder.join(".gitattributes").is_file());
+            let manifest = Manifest::read(&folder).unwrap();
+            manifest.validate().unwrap();
+            assert_eq!(manifest.id, format!("my-{template}"));
+            assert_eq!(manifest.name, name);
+            assert!(
+                !created["access"].as_array().unwrap().is_empty(),
+                "{created}"
+            );
+            if template == "native-go" {
+                // Valid once the binaries are built.
+                assert_eq!(created["validation"]["ok"], false, "{created}");
+                let Some(socode_plugins::manifest::Main::Targets(targets)) = &manifest.main else {
+                    panic!("native-go names binaries per target");
+                };
+                for path in targets.values() {
+                    let binary = folder.join(path);
+                    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+                    std::fs::write(&binary, b"binary").unwrap();
+                }
+                let checked = run(&args(&["validate", folder_arg]), &db);
+                assert_eq!(checked["ok"], true, "{checked}");
+            } else {
+                assert_eq!(created["validation"]["ok"], true, "{template}: {created}");
+                assert!(created["validation"]["fingerprint"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("spf1-"));
+            }
+            // Never into a folder that has files.
+            let again = run(&args(&["create", folder_arg, "--template", template]), &db);
+            assert_eq!(again["error"]["code"], "not_empty", "{again}");
+        }
+
+        let bad = dir.path().join("Not A Slug");
+        let refused = run(
+            &args(&["create", bad.to_str().unwrap(), "--template", "theme"]),
+            &db,
+        );
+        assert_eq!(refused["error"]["code"], "usage", "{refused}");
+        assert!(!bad.exists());
+        let unknown = run(
+            &args(&["create", bad.to_str().unwrap(), "--template", "nope"]),
+            &db,
+        );
+        assert_eq!(unknown["error"]["code"], "usage");
+        assert_eq!(title_case("my-cool-plugin"), "My Cool Plugin");
+    }
+
+    #[test]
+    fn inspect_lists_contributions_and_matches_validate() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monocode.db");
+        let inspected = run(&args(&["inspect", &dracula()]), &db);
+        assert_eq!(inspected["ok"], true, "{inspected}");
+        assert_eq!(inspected["contributions"]["themes"][0]["id"], "dracula");
+        let validated = run(&args(&["validate", &dracula()]), &db);
+        assert_eq!(inspected["fingerprint"], validated["fingerprint"]);
+        assert_eq!(inspected["contentHash"], validated["contentHash"]);
+        assert_eq!(inspected["access"], validated["access"]);
+    }
+
+    #[test]
+    fn dev_add_reports_the_approval_it_waits_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("monocode.db");
+        let folder = dir.path().join("hello");
+        let created = run(
+            &args(&["create", folder.to_str().unwrap(), "--template", "script"]),
+            &db,
+        );
+        assert_eq!(created["ok"], true, "{created}");
+        let added = run(&args(&["dev", "add", folder.to_str().unwrap()]), &db);
+        assert_eq!(added["ok"], true, "{added}");
+        assert_eq!(added["state"], "pending", "{added}");
+        let fingerprint = added["approval"]["fingerprint"].as_str().unwrap();
+        assert!(added["approval"]["command"]
+            .as_str()
+            .unwrap()
+            .ends_with(fingerprint));
+        assert!(!added["approval"]["access"].as_array().unwrap().is_empty());
     }
 
     #[test]

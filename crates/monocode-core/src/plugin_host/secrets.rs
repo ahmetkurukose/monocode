@@ -19,7 +19,7 @@ fn index_path(data_dir: &Path) -> PathBuf {
     data_dir.join("secrets.json")
 }
 
-fn names(data_dir: &Path) -> Vec<String> {
+pub(crate) fn names(data_dir: &Path) -> Vec<String> {
     std::fs::read(index_path(data_dir))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())

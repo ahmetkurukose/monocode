@@ -1,6 +1,7 @@
 //! Port of TerminalView.tsx: a login shell on a PTY, emulated by
 //! alacritty_terminal and painted as a grid of cell-snapped text runs.
 pub(crate) mod hosted;
+pub(crate) mod plugin;
 #[cfg(target_os = "macos")]
 mod pty;
 pub(crate) mod run;

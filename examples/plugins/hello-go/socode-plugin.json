@@ -1,0 +1,28 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-go",
+  "name": "Hello Go",
+  "version": "0.1.0",
+  "description": "A native plugin in Go with the Go SDK: a command, a counter in its storage, a status item and a notification.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "native",
+  "pluginApi": 1,
+  "main": {
+    "darwin-arm64": "bin/hello-go-darwin-arm64",
+    "darwin-x64": "bin/hello-go-darwin-x64",
+    "linux-x64": "bin/hello-go-linux-x64",
+    "linux-arm64": "bin/hello-go-linux-arm64"
+  },
+  "contributes": {
+    "commands": [{ "id": "say-hi", "title": "Hello Go: Say hi" }],
+    "statusItems": [
+      { "id": "count", "text": "Hello", "tooltip": "Times Hello Go said hi", "command": "say-hi" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" }
+  ]
+}

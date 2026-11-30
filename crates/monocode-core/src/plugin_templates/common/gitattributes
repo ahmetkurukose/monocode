@@ -1,0 +1,3 @@
+# The same bytes on every OS, so the content hash (and the fingerprint the
+# user approves) does not change with a checkout.
+* -text

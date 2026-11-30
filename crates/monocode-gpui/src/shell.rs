@@ -57,6 +57,8 @@ mod orchestration;
 mod overlay_window;
 mod picker_preferences;
 mod pinned_tabs;
+mod plugin_agents;
+mod plugin_terminals;
 mod project_rail;
 mod project_rail_subagents;
 mod project_rail_tree;
@@ -1645,6 +1647,7 @@ impl Shell {
     }
     fn refresh_session_mark(&mut self, id: i64, cx: &mut Context<Self>) {
         let id = self.workspace.session_for_pane(id);
+        self.plugin_agent_status(id, cx);
         let Some(view) = self.sessions.get(&id) else {
             return;
         };

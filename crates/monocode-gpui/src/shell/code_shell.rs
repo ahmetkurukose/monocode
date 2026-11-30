@@ -189,6 +189,85 @@ impl Shell {
         self.open_file_at(cwd, path, at, window, cx);
     }
 
+    // Plugins (`plugin_api::workspace`).
+
+    /// A plugin's `workspace.openFile`: `code_open_file`, as a preview tab
+    /// when `preview` (the group's next preview replaces it).
+    pub(crate) fn plugin_open_file(
+        &mut self,
+        folder: Option<String>,
+        path: String,
+        at: Option<(usize, usize)>,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !preview {
+            self.code_open_file(folder, path, at, window, cx);
+            return;
+        }
+        let cwd = folder.unwrap_or_else(|| self.working_copy().to_owned());
+        let tab = crate::review::ReviewTab::File { cwd, path };
+        self.open_review_tab(tab, OpenIn::PREVIEW, window, cx);
+        if let Some((line, column)) = at
+            && let Some(pane) = self.active_review(cx)
+        {
+            pane.update(cx, |pane, cx| pane.navigate_file(line, column, cx));
+        }
+    }
+
+    /// A plugin's `workspace.reveal`: the Explorer opens on the file's row.
+    pub(crate) fn plugin_reveal(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_in_explorer(path, window, cx);
+        cx.notify();
+    }
+
+    /// A plugin's `workspace.openUrl`: a page of the project in front as a
+    /// tab of the focused group, brought to the front unless `background`.
+    /// `done` gets the page's pane id; a project without a session gets a
+    /// blank one first, and `done` is dropped if that fails.
+    pub(crate) fn plugin_open_url(
+        &mut self,
+        url: String,
+        background: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        done: Box<dyn FnOnce(i64)>,
+    ) {
+        let Some(owner) = self
+            .terminal_owner()
+            .or_else(|| self.project_session_for_terminal())
+        else {
+            self.with_pane_owner(cx, move |this, window, cx| {
+                this.plugin_open_url(url, background, window, cx, done)
+            });
+            return;
+        };
+        let pane = self.create_browser_pane(owner, url);
+        let active = self.workspace.active;
+        let placed =
+            active.is_some_and(|anchor| self.workspace.add_to_group(pane, anchor, None, false));
+        if !placed {
+            self.place_or_open(pane, OpenIn::default(), cx);
+        }
+        if background {
+            if active.is_some() {
+                self.workspace.active = active;
+            }
+            self.browser_page(pane, cx);
+            self.persist(cx);
+            cx.notify();
+        } else {
+            self.open_browser_pane(pane, window, cx);
+        }
+        done(pane);
+    }
+
     /// The running work dialog, where the features' processes are listed.
     pub(crate) fn open_running_work(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.resources

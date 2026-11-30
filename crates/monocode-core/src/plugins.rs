@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub use socode_plugins;
 use socode_plugins::consent::{self, State};
+use socode_plugins::contributions::{SettingEntry, SettingScope, SettingType};
 use socode_plugins::discovery::{self, Discovered, Location, Verify};
 use socode_plugins::install;
 use socode_plugins::theme::ThemeFile;
@@ -278,12 +279,292 @@ pub fn install_folder(
     Ok(installed.key)
 }
 
+// ---- Values of declared settings (`contributes.settings`) -----------------
+
+const SETTINGS_PREFIX: &str = "plugins.settings.";
+/// Longest `string` or `text` value.
+pub const MAX_TEXT_SETTING_BYTES: usize = 64 * 1024;
+
+/// What the user set for one plugin's declared settings, stored as the
+/// setting `plugins.settings.<key>`:
+/// `{ "values": { "<setting>": … }, "projects": { "<project path>": { "<setting>": … } } }`.
+/// `values` holds global settings, and the value a project-scoped setting has
+/// in a project without its own; `projects` holds project-scoped values per
+/// project. Settings left out are at their default. `secret` settings are
+/// never here: they are keychain items (`settings.<setting>`).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SettingValues {
+    #[serde(default)]
+    pub values: serde_json::Map<String, serde_json::Value>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub projects: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+}
+
+impl SettingValues {
+    fn is_empty(&self) -> bool {
+        self.values.is_empty() && self.projects.is_empty()
+    }
+}
+
+/// The keychain name a `secret` setting is kept under, as the plugin reads
+/// it with `secrets.get`.
+pub fn secret_setting_name(setting: &str) -> String {
+    format!("settings.{setting}")
+}
+
+/// Whether `value` fits `entry`'s declared type (and its `enum` values).
+pub fn check_setting_value(entry: &SettingEntry, value: &serde_json::Value) -> Result<(), String> {
+    use serde_json::Value;
+    let ok = match (entry.kind, value) {
+        (SettingType::Boolean, Value::Bool(_)) => true,
+        (SettingType::Number, Value::Number(n)) => n.as_f64().is_some_and(f64::is_finite),
+        (SettingType::String | SettingType::Text, Value::String(text)) => {
+            if text.len() > MAX_TEXT_SETTING_BYTES {
+                return Err(format!("\"{}\" is at most 64 KiB of text", entry.title));
+            }
+            true
+        }
+        (SettingType::Enum, Value::String(text)) => {
+            if !entry.options.iter().any(|o| o == text) {
+                return Err(format!(
+                    "\"{}\" must be one of {}",
+                    entry.title,
+                    entry.options.join(", ")
+                ));
+            }
+            true
+        }
+        (SettingType::Secret, _) => {
+            return Err(format!(
+                "\"{}\" is kept in the keychain, not with the settings",
+                entry.title
+            ))
+        }
+        _ => false,
+    };
+    if ok {
+        Ok(())
+    } else {
+        let expected = match entry.kind {
+            SettingType::Boolean => "on or off",
+            SettingType::Number => "a number",
+            SettingType::Enum => "one of its choices",
+            _ => "text",
+        };
+        Err(format!("\"{}\" must be {expected}", entry.title))
+    }
+}
+
+/// What the user set for `key`'s settings; nothing when never set or
+/// unreadable.
+pub fn setting_values(store: &Store, key: &str) -> SettingValues {
+    store
+        .setting(&format!("{SETTINGS_PREFIX}{key}"))
+        .ok()
+        .flatten()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Every plugin's stored setting values, by plugin key.
+pub fn all_setting_values(store: &Store) -> std::collections::BTreeMap<String, SettingValues> {
+    store
+        .settings_by_prefix(SETTINGS_PREFIX)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(name, text)| {
+            let values = serde_json::from_str(&text).ok()?;
+            Some((name[SETTINGS_PREFIX.len()..].to_owned(), values))
+        })
+        .collect()
+}
+
+fn write_setting_values(store: &Store, key: &str, values: &SettingValues) -> Result<(), String> {
+    let name = format!("{SETTINGS_PREFIX}{key}");
+    if values.is_empty() {
+        return store.delete_setting(&name);
+    }
+    let text = serde_json::to_string(values).map_err(|e| e.to_string())?;
+    store.save_setting(&name, &text)
+}
+
+/// Sets (`Some`) or resets to its default (`None`) one of `key`'s declared
+/// settings, checked against `entries`. A project-scoped setting is set for
+/// `project` when one is given; a global one ignores `project`. Returns
+/// everything now stored for the plugin.
+pub fn set_setting_value(
+    store: &Store,
+    key: &str,
+    entries: &[SettingEntry],
+    setting: &str,
+    project: Option<&str>,
+    value: Option<serde_json::Value>,
+) -> Result<SettingValues, String> {
+    let entry = entries
+        .iter()
+        .find(|e| e.key == setting)
+        .ok_or_else(|| format!("the plugin declares no setting \"{setting}\""))?;
+    if entry.kind == SettingType::Secret {
+        return Err(format!(
+            "\"{}\" is kept in the keychain, not with the settings",
+            entry.title
+        ));
+    }
+    if let Some(value) = &value {
+        check_setting_value(entry, value)?;
+    }
+    let mut stored = setting_values(store, key);
+    let project = project.filter(|p| !p.is_empty() && entry.scope == SettingScope::Project);
+    match (project, value) {
+        (Some(project), Some(value)) => {
+            stored
+                .projects
+                .entry(project.to_owned())
+                .or_default()
+                .insert(setting.to_owned(), value);
+        }
+        (Some(project), None) => {
+            if let Some(values) = stored.projects.get_mut(project) {
+                values.remove(setting);
+                if values.is_empty() {
+                    stored.projects.remove(project);
+                }
+            }
+        }
+        (None, Some(value)) => {
+            stored.values.insert(setting.to_owned(), value);
+        }
+        (None, None) => {
+            stored.values.remove(setting);
+        }
+    }
+    write_setting_values(store, key, &stored)?;
+    Ok(stored)
+}
+
+/// Forgets every value set for `key`'s settings (secrets aside).
+pub fn clear_setting_values(store: &Store, key: &str) -> Result<(), String> {
+    store.delete_setting(&format!("{SETTINGS_PREFIX}{key}"))
+}
+
+/// The values of `entries` as a worker sees them in `project` (or with no
+/// project): the project's own value, else the stored global one, else the
+/// default. A stored value the manifest no longer allows (an `enum` value
+/// that went away) falls back the same way. `secret` settings are left out.
+pub fn resolve_settings(
+    entries: &[SettingEntry],
+    stored: &SettingValues,
+    project: Option<&str>,
+) -> serde_json::Map<String, serde_json::Value> {
+    let project_values = project.and_then(|p| stored.projects.get(p));
+    entries
+        .iter()
+        .filter(|e| e.kind != SettingType::Secret)
+        .filter_map(|entry| {
+            let own = project_values
+                .filter(|_| entry.scope == SettingScope::Project)
+                .and_then(|values| values.get(&entry.key));
+            let value = own
+                .into_iter()
+                .chain(stored.values.get(&entry.key))
+                .find(|v| check_setting_value(entry, v).is_ok())
+                .cloned()
+                .or_else(|| entry.default.clone())?;
+            Some((entry.key.clone(), value))
+        })
+        .collect()
+}
+
+/// What the host answers `settings.get` from (`Granted::settings`):
+/// `{ "values": {…}, "projects": { "<path>": {…} } }`, each map complete
+/// (defaults filled in, secrets left out); a project not listed uses
+/// `values`.
+pub fn granted_settings(entries: &[SettingEntry], stored: &SettingValues) -> serde_json::Value {
+    let projects: serde_json::Map<String, serde_json::Value> = stored
+        .projects
+        .keys()
+        .map(|project| {
+            (
+                project.clone(),
+                serde_json::Value::Object(resolve_settings(entries, stored, Some(project))),
+            )
+        })
+        .collect();
+    serde_json::json!({
+        "values": resolve_settings(entries, stored, None),
+        "projects": projects,
+    })
+}
+
+/// The settings whose value differs between two [`granted_settings`]
+/// documents, in any project; sorted.
+pub fn changed_settings(old: &serde_json::Value, new: &serde_json::Value) -> Vec<String> {
+    use serde_json::Value;
+    let empty = serde_json::Map::new();
+    let map = |doc: &Value, project: Option<&str>| -> serde_json::Map<String, Value> {
+        let values = doc
+            .get("values")
+            .and_then(Value::as_object)
+            .unwrap_or(&empty);
+        project
+            .and_then(|p| doc.get("projects")?.get(p)?.as_object())
+            .unwrap_or(values)
+            .clone()
+    };
+    let projects: BTreeSet<String> = [old, new]
+        .iter()
+        .filter_map(|doc| doc.get("projects").and_then(Value::as_object))
+        .flat_map(|projects| projects.keys().cloned())
+        .collect();
+    let mut changed = BTreeSet::new();
+    for project in std::iter::once(None).chain(projects.iter().map(|p| Some(p.as_str()))) {
+        let (a, b) = (map(old, project), map(new, project));
+        for name in a.keys().chain(b.keys()) {
+            if a.get(name) != b.get(name) {
+                changed.insert(name.clone());
+            }
+        }
+    }
+    changed.into_iter().collect()
+}
+
+/// Keeps (`Some`, not empty) or removes `key`'s secret setting in the
+/// keychain, through the same items `secrets.*` serves the plugin.
+pub fn set_secret_setting(
+    data_dir: &Path,
+    key: &str,
+    setting: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
+    let name = secret_setting_name(setting);
+    let (method, params) = match value.filter(|v| !v.is_empty()) {
+        Some(value) => (
+            "secrets.set",
+            serde_json::json!({ "name": name, "value": value }),
+        ),
+        None => ("secrets.delete", serde_json::json!({ "name": name })),
+    };
+    crate::plugin_host::secrets::call(key, &plugin_data_dir(data_dir, key), method, &params)
+        .map(|_| ())
+        .map_err(|e| e.message)
+}
+
+/// The `secret` settings of `key` that hold a value now (from the plugin's
+/// list of kept secrets; the keychain itself is not read).
+pub fn kept_secret_settings(data_dir: &Path, key: &str) -> BTreeSet<String> {
+    crate::plugin_host::secrets::names(&plugin_data_dir(data_dir, key))
+        .into_iter()
+        .filter_map(|name| name.strip_prefix("settings.").map(str::to_owned))
+        .collect()
+}
+
 /// Removes an installed plugin, clearing its state first so a crash halfway
 /// never leaves an approved, half-removed plugin.
 pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
     let data_dir = store.data_dir().ok_or("the app has no data folder")?;
     clear_consent(store, key)?;
     set_disabled(store, key, false)?;
+    clear_setting_values(store, key)?;
     install::uninstall(&plugins_root(data_dir), key).map_err(|e| e.message)?;
     let data = plugin_data_dir(data_dir, key);
     // Its keychain items go with it.
@@ -332,7 +613,12 @@ pub fn agent_contributions() -> AgentContributions {
 /// plugin folder under `<data>/Plugin Data/.agents/claude`, and publishes
 /// the result for provider launches. Runs off the main thread.
 pub fn publish_agent_contributions(data_dir: &Path, plugins: &[Plugin]) -> Result<(), String> {
-    let contributions = build_agent_contributions(data_dir, plugins)?;
+    let mut contributions = build_agent_contributions(data_dir, plugins)?;
+    // SOCode's own plugin authoring tools, for every session: there is no
+    // "plugin authoring" setting to gate them on yet.
+    contributions
+        .mcp_servers
+        .extend(crate::plugin_mcp::agent_server(data_dir));
     if let Ok(mut current) = AGENT_CONTRIBUTIONS.write() {
         *current = Some(contributions);
     }
@@ -520,9 +806,153 @@ mod tests {
         assert_eq!(plugins[0].state, State::Disabled);
         assert!(themes_of(&plugins).is_empty());
 
+        set_setting_value(
+            &store,
+            &key,
+            &entries(),
+            "autoPilot",
+            None,
+            Some(serde_json::json!(true)),
+        )
+        .unwrap();
         uninstall(&store, &key).unwrap();
         assert!(load(&store, Verify::Lockfile).is_empty());
         assert!(consent(&store, &key).is_none());
+        assert_eq!(setting_values(&store, &key), SettingValues::default());
+        assert!(store
+            .setting("plugins.settings.local.dracula-theme")
+            .unwrap()
+            .is_none());
+    }
+
+    /// The settings of manifest.md §9's example.
+    fn entries() -> Vec<SettingEntry> {
+        serde_json::from_value(serde_json::json!([
+            { "key": "namespace", "title": "Namespace", "type": "string", "default": "default",
+              "scope": "project" },
+            { "key": "autoPilot", "title": "Auto pilot", "type": "boolean", "default": false },
+            { "key": "diffTheme", "title": "Diff theme", "type": "enum",
+              "enum": ["dracula", "github-dark"], "default": "dracula" },
+            { "key": "refreshSeconds", "title": "Refresh", "type": "number", "default": 60 },
+            { "key": "notes", "title": "Notes", "type": "text" },
+            { "key": "slackWebhook", "title": "Slack webhook", "type": "secret" }
+        ]))
+        .unwrap()
+    }
+
+    fn entry(key: &str) -> SettingEntry {
+        entries().into_iter().find(|e| e.key == key).unwrap()
+    }
+
+    #[test]
+    fn setting_values_are_checked_against_their_declaration() {
+        use serde_json::json;
+        assert!(check_setting_value(&entry("autoPilot"), &json!(true)).is_ok());
+        assert!(check_setting_value(&entry("autoPilot"), &json!("yes")).is_err());
+        assert!(check_setting_value(&entry("refreshSeconds"), &json!(2.5)).is_ok());
+        assert!(check_setting_value(&entry("refreshSeconds"), &json!("60")).is_err());
+        assert!(check_setting_value(&entry("diffTheme"), &json!("github-dark")).is_ok());
+        assert!(check_setting_value(&entry("diffTheme"), &json!("monokai")).is_err());
+        assert!(check_setting_value(&entry("namespace"), &json!("ops")).is_ok());
+        assert!(check_setting_value(&entry("namespace"), &json!(3)).is_err());
+        let long = "x".repeat(MAX_TEXT_SETTING_BYTES);
+        assert!(check_setting_value(&entry("notes"), &json!(long)).is_ok());
+        let longer = "x".repeat(MAX_TEXT_SETTING_BYTES + 1);
+        assert!(check_setting_value(&entry("notes"), &json!(longer)).is_err());
+        assert!(check_setting_value(&entry("slackWebhook"), &json!("https://x")).is_err());
+    }
+
+    #[test]
+    fn setting_values_are_stored_per_plugin_and_project() {
+        use serde_json::json;
+        let (_dir, store) = store();
+        let entries = entries();
+        let set = |setting: &str, project: Option<&str>, value: Option<serde_json::Value>| {
+            set_setting_value(&store, "local.ops", &entries, setting, project, value)
+        };
+        // Nothing stored: defaults, no secrets, no value for `notes`.
+        let none = resolve_settings(&entries, &SettingValues::default(), None);
+        assert_eq!(
+            serde_json::Value::Object(none),
+            json!({ "namespace": "default", "autoPilot": false, "diffTheme": "dracula",
+                    "refreshSeconds": 60 })
+        );
+
+        set("autoPilot", Some("/p"), Some(json!(true))).unwrap();
+        set("namespace", Some("/p"), Some(json!("ops"))).unwrap();
+        set("namespace", None, Some(json!("shared"))).unwrap();
+        assert!(set("diffTheme", None, Some(json!("monokai"))).is_err());
+        assert!(set("slackWebhook", None, Some(json!("x"))).is_err());
+        assert!(set("missing", None, Some(json!(1))).is_err());
+
+        let stored = setting_values(&store, "local.ops");
+        // A global setting ignores the project it was set from.
+        let text = store
+            .setting("plugins.settings.local.ops")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
+            json!({ "values": { "autoPilot": true, "namespace": "shared" },
+                    "projects": { "/p": { "namespace": "ops" } } })
+        );
+        assert_eq!(all_setting_values(&store)["local.ops"], stored);
+        let in_p = resolve_settings(&entries, &stored, Some("/p"));
+        assert_eq!(in_p["namespace"], "ops");
+        assert_eq!(in_p["autoPilot"], true);
+        let elsewhere = resolve_settings(&entries, &stored, Some("/q"));
+        assert_eq!(elsewhere["namespace"], "shared");
+
+        // Granted to the host: complete maps, per known project.
+        let before = granted_settings(&entries, &stored);
+        assert_eq!(before["values"]["namespace"], "shared");
+        assert_eq!(before["projects"]["/p"]["namespace"], "ops");
+        assert_eq!(before["projects"]["/p"]["diffTheme"], "dracula");
+        assert!(before["values"].get("slackWebhook").is_none());
+
+        // Resetting goes back to the fallback, then to the default.
+        let after = set("namespace", Some("/p"), None).unwrap();
+        assert!(after.projects.is_empty());
+        let after = granted_settings(&entries, &after);
+        assert_eq!(
+            changed_settings(&before, &after),
+            vec!["namespace".to_owned()]
+        );
+        assert!(changed_settings(&after, &after).is_empty());
+        set("namespace", None, None).unwrap();
+        let last = set("autoPilot", None, None).unwrap();
+        assert_eq!(last, SettingValues::default());
+        // Nothing left: the stored setting goes away.
+        assert!(store
+            .setting("plugins.settings.local.ops")
+            .unwrap()
+            .is_none());
+
+        // A stored value the manifest no longer allows falls back.
+        let mut stale = SettingValues::default();
+        stale.values.insert("diffTheme".into(), json!("monokai"));
+        assert_eq!(
+            resolve_settings(&entries, &stale, None)["diffTheme"],
+            "dracula"
+        );
+
+        clear_setting_values(&store, "local.ops").unwrap();
+        assert_eq!(
+            setting_values(&store, "local.ops"),
+            SettingValues::default()
+        );
+    }
+
+    #[test]
+    fn changed_settings_compares_every_project() {
+        use serde_json::json;
+        let old = json!({ "values": { "a": 1, "b": 2 }, "projects": {} });
+        let new = json!({ "values": { "a": 1, "b": 2 }, "projects": { "/p": { "a": 5, "b": 2 } } });
+        assert_eq!(changed_settings(&old, &new), vec!["a".to_owned()]);
+        assert_eq!(
+            changed_settings(&serde_json::Value::Null, &old),
+            vec!["a".to_owned(), "b".to_owned()]
+        );
     }
 
     fn themes_of(plugins: &[Plugin]) -> Vec<LoadedTheme> {

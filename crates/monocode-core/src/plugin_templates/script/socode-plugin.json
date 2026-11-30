@@ -1,0 +1,18 @@
+{
+  "manifestVersion": 1,
+  "id": "{{id}}",
+  "name": "{{name}}",
+  "version": "0.1.0",
+  "description": "A script plugin: a command and a status item.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "commands": [{ "id": "hello", "title": "{{name}}: Say hello" }],
+    "statusItems": [
+      { "id": "status", "text": "{{name}}", "tooltip": "Run {{name}}: Say hello", "command": "hello" }
+    ]
+  }
+}
