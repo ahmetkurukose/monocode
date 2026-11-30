@@ -141,11 +141,11 @@ fn handle(ask: Ask, cx: &mut App) {
         Ask::Notify { key, title, body } => {
             let name = plugin_name(&key, cx);
             let text = if body.is_empty() {
-                format!("{name}: {title}")
+                title
             } else {
-                format!("{name}: {title} — {body}")
+                format!("{title} — {body}")
             };
-            show_notice(text, cx);
+            show_info(name, text, cx);
         }
         Ask::Clipboard(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
         Ask::Status { key, id, update } => {
@@ -220,7 +220,16 @@ fn declared_status(key: &str, id: &str, cx: &App) -> Status {
     }
 }
 
-/// A notice in the first window's shell.
+/// A quiet notice from a plugin, headed by its name.
+fn show_info(heading: String, message: String, cx: &mut App) {
+    if let Some(window) = cx.windows().first().copied() {
+        let _ = window.update(cx, |_, window, cx| {
+            crate::code_shell::context::plugin_notice(heading, message, window, cx)
+        });
+    }
+}
+
+/// Why something a plugin was asked for did not happen, as an error.
 fn show_notice(text: String, cx: &mut App) {
     if let Some(window) = cx.windows().first().copied() {
         let _ = window.update(cx, |_, window, cx| {
@@ -241,6 +250,11 @@ fn chip_id(key: &str, id: &str) -> &'static str {
 
 fn register_chip(key: &str, id: &str, cx: &mut App) {
     let chip_id = chip_id(key, id);
+    // An item with a command is a button: a click runs it.
+    let direct = cx
+        .try_global::<Workers>()
+        .and_then(|w| w.statuses.get(&(key.to_owned(), id.to_owned())))
+        .is_some_and(|s| s.command.is_some());
     let (key_s, id_s) = (key.to_owned(), id.to_owned());
     let state = Rc::new(move |cx: &App| {
         let status = cx
@@ -271,6 +285,7 @@ fn register_chip(key: &str, id: &str, cx: &mut App) {
                     invoke(key_p.clone(), command, cx);
                 }
             }),
+            direct,
         },
         cx,
     );
@@ -454,6 +469,7 @@ fn exited(key: String, cx: &mut App) {
 /// Runs a plugin command, starting its worker if needed; its answer's
 /// `message` shows as a notice.
 pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
+    let key_for_message = key.clone();
     let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
     ensure(key.clone(), cx, move |worker, cx| {
         let worker = match worker {
@@ -472,7 +488,8 @@ pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
             cx.update(|cx| match result {
                 Ok(answer) => {
                     if let Some(message) = answer["message"].as_str().filter(|m| !m.is_empty()) {
-                        show_notice(message.to_owned(), cx);
+                        let name = plugin_name(&key_for_message, cx);
+                        show_info(name, message.to_owned(), cx);
                     }
                 }
                 Err(error) => show_notice(error.message, cx),

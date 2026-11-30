@@ -27,6 +27,7 @@ pub(super) fn register(cx: &mut App) {
                 items(&statuses(cx), memory)
             }),
             pick: Rc::new(pick),
+            direct: false,
         },
         cx,
     );

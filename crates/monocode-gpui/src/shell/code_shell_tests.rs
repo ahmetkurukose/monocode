@@ -450,6 +450,7 @@ fn a_footer_chip_shows_while_it_has_something_to_report_and_lists_its_rows(
                         .collect()
                 }),
                 pick: Rc::new(move |id, _, _| picked.borrow_mut().push(id.to_owned())),
+                direct: false,
             },
             cx,
         );

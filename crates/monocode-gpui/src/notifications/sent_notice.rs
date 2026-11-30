@@ -30,6 +30,15 @@ impl NoticeKind {
         color: 0xfbbf24,
         title: "Element not sent",
     };
+    /// What a plugin tells the user (`notifications.show`); headed by the
+    /// plugin's name.
+    pub(crate) const PLUGIN: Self = Self {
+        id: "plugin-notice",
+        close: "plugin-notice-close",
+        icon: "package",
+        color: 0x93c5fd,
+        title: "Plugin",
+    };
     pub(crate) const PROJECT_SLEEP: Self = Self {
         id: "project-slept",
         close: "project-slept-close",
@@ -42,6 +51,8 @@ impl NoticeKind {
 pub(crate) struct SentNotice {
     kind: NoticeKind,
     message: Option<String>,
+    /// A heading in place of the kind's (a plugin's name).
+    heading: Option<String>,
     clear: Option<Task<()>>,
 }
 impl Default for SentNotice {
@@ -55,6 +66,7 @@ impl SentNotice {
         Self {
             kind,
             message: None,
+            heading: None,
             clear: None,
         }
     }
@@ -71,6 +83,11 @@ impl SentNotice {
     #[cfg(test)]
     pub(crate) fn message(&self) -> Option<&str> {
         self.message.as_deref()
+    }
+    /// Show under a heading made at run time (a plugin's name).
+    pub(crate) fn show_headed(&mut self, heading: String, message: String, cx: &mut Context<Self>) {
+        self.heading = Some(heading);
+        self.show(message, cx);
     }
     pub(crate) fn show(&mut self, message: String, cx: &mut Context<Self>) {
         self.message = Some(message);
@@ -116,7 +133,11 @@ impl Render for SentNotice {
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(kind.title),
+                                    .child(
+                                        self.heading
+                                            .clone()
+                                            .unwrap_or_else(|| kind.title.to_owned()),
+                                    ),
                             )
                             .child(
                                 div()

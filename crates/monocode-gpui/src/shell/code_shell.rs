@@ -543,6 +543,11 @@ impl Shell {
                 .child(icon(state.icon, 14.).text_color(tone_color(state.tone)))
                 .child(div().max_w(px(200.)).truncate().child(state.text))
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    // A chip that is a button runs at once.
+                    if let Some(chip) = chips::find(id, cx).filter(|chip| chip.direct) {
+                        window.defer(cx, move |window, cx| (chip.pick)("", window, cx));
+                        return;
+                    }
                     if matches!(&this.menu, Some(menu) if menu.target == MenuTarget::FooterChip(id))
                     {
                         this.close_menu(cx);
@@ -726,6 +731,18 @@ impl Shell {
             self.persist(cx);
         }
         self.code_refresh(cx);
+    }
+
+    /// A quiet notice from a plugin, headed by its name.
+    pub(crate) fn plugin_notice(
+        &mut self,
+        heading: String,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.notification_state
+            .plugin_notice
+            .update(cx, |notice, cx| notice.show_headed(heading, message, cx));
     }
 
     /// A sentence from a feature, shown where the shell shows its own.

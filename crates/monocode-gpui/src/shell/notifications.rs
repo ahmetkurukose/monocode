@@ -24,6 +24,8 @@ pub(super) struct State {
     pub browser_grab: Entity<SentNotice>,
     /// What the last Sleep freed.
     pub project_slept: Entity<SentNotice>,
+    /// What a plugin told the user.
+    pub plugin_notice: Entity<SentNotice>,
     pub reminder_error: Option<String>,
     pub github: Entity<GithubActivity>,
     linked: HashMap<i64, Entity<LinkedActivity>>,
@@ -63,6 +65,7 @@ impl State {
             database_sent: cx.new(|_| SentNotice::default()),
             browser_grab: cx.new(|_| SentNotice::new(NoticeKind::BROWSER_GRAB)),
             project_slept: cx.new(|_| SentNotice::new(NoticeKind::PROJECT_SLEEP)),
+            plugin_notice: cx.new(|_| SentNotice::new(NoticeKind::PLUGIN)),
             reminder_error: None,
             github: cx.new(|_| GithubActivity::new(HashMap::new())),
             linked: HashMap::new(),
@@ -955,6 +958,9 @@ impl Shell {
             })
             .when(state.project_slept.read(cx).is_visible(), |stack| {
                 stack.child(state.project_slept.clone())
+            })
+            .when(state.plugin_notice.read(cx).is_visible(), |stack| {
+                stack.child(state.plugin_notice.clone())
             })
             .when(state.database_sent.read(cx).is_visible(), |stack| {
                 stack.child(state.database_sent.clone())

@@ -262,6 +262,19 @@ pub(crate) fn notice(text: impl Into<String>, window: &mut Window, cx: &mut App)
     super::with_shell(window, cx, |shell, _, cx| shell.code_notice(text, cx)).is_some()
 }
 
+/// A quiet notice from a plugin, headed by its name; clears by itself.
+pub(crate) fn plugin_notice(
+    heading: String,
+    message: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    super::with_shell(window, cx, |shell, _, cx| {
+        shell.plugin_notice(heading, message, cx)
+    })
+    .is_some()
+}
+
 /// An agent session's title, for saying who started something. Reads the
 /// shell, so not from inside a closure the shell calls while it draws.
 pub(crate) fn session_title(session: i64, cx: &App) -> Option<String> {
