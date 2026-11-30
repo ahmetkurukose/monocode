@@ -120,6 +120,7 @@ mod theme;
 mod traffic_lights;
 mod transcript;
 mod update_dialog;
+mod merge_dialog;
 mod usage_footer;
 mod visuals;
 #[cfg(test)]

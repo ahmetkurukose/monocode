@@ -43,8 +43,8 @@ pub use stash::{
     stash_push, StashEntry, StashOutcome,
 };
 pub use update::{
-    abort_update, merge_branch, outgoing, range_file_diff, rebase_branch, update_project,
-    IncomingCommit, UpdateMethod, UpdateReport,
+    abort_update, merge_branch, merge_in_progress, outgoing, range_file_diff, rebase_branch,
+    update_project, IncomingCommit, MergeOptions, UpdateMethod, UpdateReport,
 };
 
 /// The PATH a login terminal would have, for shells the app starts: a
@@ -252,7 +252,8 @@ pub fn commit(cwd: &Path, message: &str, amend: bool) -> Result<(), String> {
 }
 
 /// Commit exactly `paths` (working-tree content, new and deleted files
-/// included) and leave every other staged entry staged.
+/// included) and leave every other staged entry staged. While a merge waits
+/// to be concluded the commit takes everything the merge staged as well.
 pub fn commit_paths(
     cwd: &Path,
     message: &str,
@@ -280,8 +281,36 @@ pub fn commit_paths(
         .collect();
     if !existing.is_empty() {
         let mut add = vec!["--literal-pathspecs", "add", "-A", "--"];
-        add.extend(existing);
+        add.extend(existing.iter().copied());
         git_checked(&root, &add)?;
+    }
+    if merge_in_progress(&root) {
+        // Git refuses a partial commit while a merge waits to be concluded:
+        // the chosen files join what the merge staged, and the commit takes
+        // the whole index.
+        let gone: Vec<&str> = selected
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !existing.contains(path))
+            .collect();
+        if !gone.is_empty() {
+            let mut remove = vec![
+                "--literal-pathspecs",
+                "rm",
+                "--cached",
+                "--quiet",
+                "--ignore-unmatch",
+                "--",
+            ];
+            remove.extend(gone);
+            git_checked(&root, &remove)?;
+        }
+        let mut args = vec!["commit"];
+        if amend {
+            args.push("--amend");
+        }
+        args.extend(["--cleanup=strip", "-m", message]);
+        return git_checked(&root, &args).map_err(with_signing_hint);
     }
     let mut args = vec!["--literal-pathspecs", "commit", "--only"];
     if amend {

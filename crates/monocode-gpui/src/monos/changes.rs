@@ -357,7 +357,8 @@ impl Monos {
                     crate::changes::ChangesEvent::Overlays
                     | crate::changes::ChangesEvent::ShowPullRequest(_)
                     | crate::changes::ChangesEvent::OpenProject(_)
-                    | crate::changes::ChangesEvent::AllProjects(_) => {}
+                    | crate::changes::ChangesEvent::AllProjects(_)
+                    | crate::changes::ChangesEvent::Reveal => {}
                     crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
                         this.open_change_review(&event_key, cwd, path.as_deref(), *staged, cx)
                     }

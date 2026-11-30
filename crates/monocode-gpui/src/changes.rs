@@ -9,6 +9,7 @@ use crate::{
     commit_form::{CommitForm, CommitFormEvent, Surface},
     cross_changes::{CrossChanges, CrossChangesEvent},
     git_status::{GitChanged, ProjectGit},
+    merge_dialog::{MergeDialog, MergeDialogEvent},
     popover::{
         Align, Anchor, AnchorSlot, Menu, MenuAction, MenuEvent, MenuItem, MenuStyle, Side,
         menu_popover, popover,
@@ -54,6 +55,8 @@ pub(crate) enum ChangesEvent {
     OpenProject(String),
     /// The "All open projects" checkbox in a project's panel inside that view.
     AllProjects(bool),
+    /// Bring this panel in front: a merge left changes here to review.
+    Reveal,
 }
 
 /// Where the branch switcher opens.
@@ -125,6 +128,7 @@ pub(crate) struct Changes {
     commit_anchor: AnchorSlot,
     commit_dialog: Option<(Entity<CommitDialog>, Subscription)>,
     update_dialog: Option<(Entity<UpdateDialog>, Subscription)>,
+    merge_dialog: Option<(Entity<MergeDialog>, Subscription)>,
     stash_dialog: Option<(Entity<StashDialog>, Subscription)>,
     pr_dialog: Option<(Entity<PrDialog>, Subscription)>,
     /// What the New Pull Request dialog held when it was cancelled, for the
@@ -207,6 +211,7 @@ impl Changes {
             commit_anchor: AnchorSlot::default(),
             commit_dialog: None,
             update_dialog: None,
+            merge_dialog: None,
             stash_dialog: None,
             pr_dialog: None,
             pr_draft: None,
@@ -627,7 +632,7 @@ impl Changes {
         // Pushing leaves the working tree alone, so only the others wait on agents.
         let what = match &source {
             Source::Update(_) => Some("update the project"),
-            Source::Merge(_) => Some("merge"),
+            Source::Merge(..) => Some("merge"),
             Source::RebaseOnto(_) => Some("rebase"),
             Source::Push { .. } => None,
         };
@@ -641,8 +646,18 @@ impl Changes {
         let dialog = cx.new(|cx| UpdateDialog::new(git, cwd, source, window, cx));
         let subscription = cx.subscribe(&dialog, |this, _, event: &UpdateDialogEvent, cx| {
             this.update_dialog = None;
-            if matches!(event, UpdateDialogEvent::Pushed) {
-                this.set_status("Pushed", cx);
+            match event {
+                UpdateDialogEvent::Close => {}
+                UpdateDialogEvent::Pushed => this.set_status("Pushed", cx),
+                UpdateDialogEvent::Uncommitted { branch, message } => {
+                    // The merge is the user's to review and commit: offer
+                    // git's message unless one is being written already.
+                    let message = message.clone();
+                    this.form
+                        .update(cx, |form, cx| form.offer_message(message, cx));
+                    this.set_status(&format!("Merged {branch}: review and commit"), cx);
+                    cx.emit(ChangesEvent::Reveal);
+                }
             }
             this.mutated(cx);
             cx.emit(ChangesEvent::Overlays);
@@ -651,6 +666,73 @@ impl Changes {
         self.update_dialog = Some((dialog, subscription));
         cx.emit(ChangesEvent::Overlays);
         cx.notify();
+    }
+
+    /// Merge…: pick a branch and `git merge`'s options, then merge it into
+    /// the current branch. `branch` starts picked.
+    pub(crate) fn open_merge_dialog(
+        &mut self,
+        branch: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.merge_dialog.is_some()
+            || self.update_dialog.is_some()
+            || self.busy.is_some()
+            || self.cwd.is_empty()
+        {
+            return;
+        }
+        if self.refuse_while_agent_works("merge", window, cx) {
+            return;
+        }
+        self.menu = None;
+        let cwd = PathBuf::from(&self.cwd);
+        let dialog = cx.new(|cx| MergeDialog::new(cwd, branch, window, cx));
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &MergeDialogEvent, window, cx| {
+                this.merge_dialog = None;
+                if let MergeDialogEvent::Merge { branch, options } = event {
+                    let source = Source::Merge(branch.clone(), options.clone());
+                    this.open_update_dialog(source, window, cx);
+                }
+                cx.emit(ChangesEvent::Overlays);
+                cx.notify();
+            },
+        );
+        self.merge_dialog = Some((dialog, subscription));
+        cx.emit(ChangesEvent::Overlays);
+        cx.notify();
+    }
+
+    /// Gives up a merge that was left uncommitted, after a confirmation.
+    fn abort_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refuse_while_agent_works("abort the merge", window, cx) {
+            return;
+        }
+        let ask = Self::confirm(
+            "Abort the merge? The changes it brought in, and edits made to them, are discarded."
+                .into(),
+            "Abort Merge",
+            window,
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if ask.await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.run_git(
+                        "abort".into(),
+                        |path| scm::abort_update(&path),
+                        |this, _, cx| this.set_status("Merge aborted", cx),
+                        window,
+                        cx,
+                    )
+                });
+            }
+        })
+        .detach();
     }
 
     /// Stash Changes… and Unstash Changes…: one window to shelve the working
@@ -753,7 +835,9 @@ impl Changes {
                         this.mutated(cx);
                         this.set_status(what, cx);
                     }
-                    PopupEvent::Merge(branch) => this.merge_branch(branch.clone(), window, cx),
+                    PopupEvent::Merge(branch) => {
+                        this.open_merge_dialog(Some(branch.clone()), window, cx)
+                    }
                     PopupEvent::Rebase(branch) => this.rebase_branch(branch.clone(), window, cx),
                     PopupEvent::Update => {
                         this.open_update_dialog(Source::Update(UpdateMethod::Merge), window, cx)
@@ -788,27 +872,6 @@ impl Changes {
             if ask.await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.open_update_dialog(Source::RebaseOnto(branch), window, cx)
-                });
-            }
-        })
-        .detach();
-    }
-
-    /// Merge `branch` into the current branch, after a confirmation.
-    fn merge_branch(&mut self, branch: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.refuse_while_agent_works("merge", window, cx) {
-            return;
-        }
-        let current = self.index(cx).and_then(|i| i.branch);
-        let message = match current {
-            Some(current) => format!("Merge \"{branch}\" into \"{current}\"?"),
-            None => format!("Merge \"{branch}\" into the current checkout?"),
-        };
-        let ask = Self::confirm(message, "Merge", window, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            if ask.await {
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.open_update_dialog(Source::Merge(branch), window, cx)
                 });
             }
         })
@@ -967,7 +1030,8 @@ impl Changes {
                     .as_ref()
                     .is_some_and(|i| i.remote.is_some() && i.upstream.is_some());
                 let pulling = self.busy.as_deref() == Some("pull");
-                vec![
+                let merging = scm::merge_in_progress(std::path::Path::new(&self.cwd));
+                let mut items: Vec<MenuItem> = vec![
                     MenuAction::new("update", "Update Project")
                         .icon("refresh-cw")
                         .disabled(self.busy.is_some() || !can_pull)
@@ -980,6 +1044,10 @@ impl Changes {
                         .icon(if pulling { "loader" } else { "refresh-cw" })
                         .disabled(self.busy.is_some() || !can_pull)
                         .into(),
+                    MenuAction::new("merge", "Merge…")
+                        .icon("git-merge")
+                        .disabled(self.busy.is_some() || merging)
+                        .into(),
                     MenuItem::Separator,
                     MenuAction::new("stash", "Stash Changes…")
                         .disabled(self.busy.is_some())
@@ -987,7 +1055,18 @@ impl Changes {
                     MenuAction::new("unstash", "Unstash Changes…")
                         .disabled(self.busy.is_some())
                         .into(),
-                ]
+                ];
+                if merging {
+                    // Right under Merge…, which is off until this one ends.
+                    let at = items.len() - 3;
+                    items.insert(
+                        at,
+                        MenuAction::new("abort-merge", "Abort Merge")
+                            .disabled(self.busy.is_some())
+                            .into(),
+                    );
+                }
+                items
             }
             MenuKind::Commit => {
                 let (can_push, can_pr) = self.push_options(cx);
@@ -1032,6 +1111,8 @@ impl Changes {
                             cx,
                         ),
                         "dialog" => this.open_commit_dialog(window, cx),
+                        "merge" => this.open_merge_dialog(None, window, cx),
+                        "abort-merge" => this.abort_merge(window, cx),
                         "stash" => this.open_stash_dialog(StashIntent::Stash, window, cx),
                         "unstash" => this.open_stash_dialog(StashIntent::Manage, window, cx),
                         "push" => this.commit(true, false, window, cx),
@@ -1753,6 +1834,9 @@ impl Changes {
             out.push(crate::modal::window_overlay(window, dialog.clone()).into_any_element());
         }
         if let Some((dialog, _)) = &self.update_dialog {
+            out.push(crate::modal::window_overlay(window, dialog.clone()).into_any_element());
+        }
+        if let Some((dialog, _)) = &self.merge_dialog {
             out.push(crate::modal::window_overlay(window, dialog.clone()).into_any_element());
         }
         if let Some((dialog, _)) = &self.stash_dialog {

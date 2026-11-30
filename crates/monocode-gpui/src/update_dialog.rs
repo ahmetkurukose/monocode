@@ -17,7 +17,7 @@ use gpui::{
 };
 use monocode_core::{
     diff,
-    scm::{self, FileDiff, UpdateMethod, UpdateReport},
+    scm::{self, FileDiff, MergeOptions, UpdateMethod, UpdateReport},
 };
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
@@ -29,6 +29,12 @@ pub(crate) enum UpdateDialogEvent {
     Close,
     /// The push went through.
     Pushed,
+    /// The merge is in the working tree, not committed: the Changes panel
+    /// shows it from here. `message` is what git would call the commit.
+    Uncommitted {
+        branch: String,
+        message: String,
+    },
 }
 
 /// What the dialog runs.
@@ -37,7 +43,7 @@ pub(crate) enum Source {
     /// Fetch, then bring the upstream in.
     Update(UpdateMethod),
     /// Merge another branch into the current one.
-    Merge(String),
+    Merge(String, MergeOptions),
     /// Rebase the current branch onto another one.
     RebaseOnto(String),
     /// Show what a push would send, then push on request. `warn` is shown
@@ -150,7 +156,7 @@ impl UpdateDialog {
         let work = cx.background_executor().spawn(async move {
             match source {
                 Source::Update(method) => scm::update_project(&cwd, method),
-                Source::Merge(branch) => scm::merge_branch(&cwd, &branch),
+                Source::Merge(branch, options) => scm::merge_branch(&cwd, &branch, &options),
                 Source::RebaseOnto(branch) => scm::rebase_branch(&cwd, &branch),
                 Source::Push { .. } => scm::outgoing(&cwd),
             }
@@ -160,6 +166,13 @@ impl UpdateDialog {
             let _ = this.update(cx, |this, cx| {
                 this.git.update(cx, |git, cx| git.changed(cx));
                 match result {
+                    Ok(report) if report.uncommitted => {
+                        cx.emit(UpdateDialogEvent::Uncommitted {
+                            branch: report.upstream.clone(),
+                            message: report.merge_message.clone(),
+                        });
+                        this.phase = Phase::Done(Box::new(report));
+                    }
                     Ok(report) => {
                         this.selected = report.files.first().map(|f| f.relative.clone());
                         this.phase = Phase::Done(Box::new(report));
@@ -541,7 +554,7 @@ impl Render for UpdateDialog {
         let title = match &self.source {
             Source::Update(UpdateMethod::Rebase) => "Update Project (Rebase)".to_string(),
             Source::Update(UpdateMethod::Merge) => "Update Project".to_string(),
-            Source::Merge(branch) => format!("Merge {branch}"),
+            Source::Merge(branch, _) => format!("Merge {branch}"),
             Source::RebaseOnto(branch) => format!("Rebase onto {branch}"),
             Source::Push { .. } => "Push".to_string(),
         };
@@ -587,10 +600,13 @@ impl Render for UpdateDialog {
                         .mb_2()
                         .text_size(px(13.))
                         .text_color(content(0.8))
-                        .child(
+                        .child(if report.rebase {
                             "These files conflict. Resolve them in your editor and finish the \
-                             update from a terminal, or abort to restore the branch.",
-                        ),
+                             rebase from a terminal, or abort to restore the branch."
+                        } else {
+                            "These files conflict. Resolve them in your editor and commit the \
+                             merge from the Changes panel, or abort to restore the branch."
+                        }),
                 )
                 .children(report.conflicts.iter().map(|path| {
                     div()
@@ -844,7 +860,10 @@ mod tests {
         cx.update(|cx| {
             cx.open_window(Default::default(), |window, cx| {
                 let git = cx.new(|cx| ProjectGit::new(cwd.clone(), cx));
-                cx.new(|cx| UpdateDialog::new(git, cwd, Source::Merge("topic".into()), window, cx))
+                cx.new(|cx| {
+                    let source = Source::Merge("topic".into(), Default::default());
+                    UpdateDialog::new(git, cwd, source, window, cx)
+                })
             })
             .unwrap()
         })

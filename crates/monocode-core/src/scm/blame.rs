@@ -538,7 +538,7 @@ pub fn remote_web(url: &str) -> Option<RemoteWeb> {
 /// The Git folders of the checkout holding `path`: its own (a worktree's,
 /// for a worktree) and the shared one with the config. Read from disk only,
 /// so menus can ask while they are built.
-fn git_dirs_of(path: &Path) -> Option<(PathBuf, PathBuf)> {
+pub(super) fn git_dirs_of(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let mut dir = Some(path);
     while let Some(at) = dir {
         let dot = at.join(".git");

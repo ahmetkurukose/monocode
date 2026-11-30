@@ -197,6 +197,7 @@ actions!(
         GitPull,
         GitPush,
         GitBranches,
+        GitMerge,
         GitStash,
         GitUnstash,
         MinimizeWindow,
@@ -2306,6 +2307,14 @@ impl Shell {
                     this.select_project(path.clone(), window, cx)
                 }
                 crate::changes::ChangesEvent::AllProjects(_) => {}
+                crate::changes::ChangesEvent::Reveal => {
+                    this.set_right_panel_open(true, window, cx);
+                    if let Some(panel) = this.right_panel.clone() {
+                        panel.update(cx, |panel, cx| {
+                            panel.select(crate::right_panel::RightTab::Changes, cx)
+                        });
+                    }
+                }
                 crate::changes::ChangesEvent::OpenDiff { cwd, path, staged } => {
                     this.open_review_tab(
                         crate::review::ReviewTab::Changes {
@@ -8243,6 +8252,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &GitUnstash, window, cx| {
                 this.git_tool(window, cx, |changes, window, cx| {
                     changes.open_stash_dialog(crate::stash_dialog::Intent::Manage, window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &GitMerge, window, cx| {
+                this.git_tool(window, cx, |changes, window, cx| {
+                    changes.open_merge_dialog(None, window, cx)
                 })
             }))
             .on_action(cx.listener(|this, _: &GitBranches, window, cx| {
