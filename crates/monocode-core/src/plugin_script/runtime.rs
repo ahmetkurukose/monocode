@@ -11,6 +11,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::{Context, Ctx, Exception, Function, Module, Promise, Runtime, Value as JsValue};
 use serde_json::{json, Value};
 use socode_plugins::protocol::{
@@ -108,6 +109,73 @@ impl Shared {
     }
 }
 
+/// QuickJS's heap, bounded here: QuickJS checks its memory limit only in
+/// its own allocator, and when the heap is full it may not manage to throw
+/// a proper error (the plugin sees `null`), so the refusal itself is what
+/// marks the runtime out of memory.
+struct Heap {
+    limit: usize,
+    used: usize,
+    exhausted: Rc<Cell<bool>>,
+}
+
+impl Heap {
+    fn refuse(&self) -> *mut u8 {
+        self.exhausted.set(true);
+        std::ptr::null_mut()
+    }
+}
+
+// SAFETY: every allocation goes to `RustAllocator`, which upholds the
+// trait's contract; this only refuses some and counts sizes.
+unsafe impl Allocator for Heap {
+    fn alloc(&mut self, size: usize) -> *mut u8 {
+        if self.used.saturating_add(size) > self.limit {
+            return self.refuse();
+        }
+        let ptr = RustAllocator.alloc(size);
+        if !ptr.is_null() {
+            self.used += unsafe { RustAllocator::usable_size(ptr) };
+        }
+        ptr
+    }
+
+    fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
+        if self.used.saturating_add(count.saturating_mul(size)) > self.limit {
+            return self.refuse();
+        }
+        let ptr = RustAllocator.calloc(count, size);
+        if !ptr.is_null() {
+            self.used += unsafe { RustAllocator::usable_size(ptr) };
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&mut self, ptr: *mut u8) {
+        self.used = self
+            .used
+            .saturating_sub(unsafe { RustAllocator::usable_size(ptr) });
+        unsafe { RustAllocator.dealloc(ptr) }
+    }
+
+    unsafe fn realloc(&mut self, ptr: *mut u8, new_size: usize) -> *mut u8 {
+        let old = unsafe { RustAllocator::usable_size(ptr) };
+        if self.used.saturating_sub(old).saturating_add(new_size) > self.limit {
+            return self.refuse();
+        }
+        let moved = unsafe { RustAllocator.realloc(ptr, new_size) };
+        if !moved.is_null() {
+            self.used =
+                self.used.saturating_sub(old) + unsafe { RustAllocator::usable_size(moved) };
+        }
+        moved
+    }
+
+    unsafe fn usable_size(ptr: *mut u8) -> usize {
+        unsafe { RustAllocator::usable_size(ptr) }
+    }
+}
+
 /// Why a runtime stopped on its own (not after `shutdown`).
 pub type Ended = Option<String>;
 
@@ -129,12 +197,19 @@ struct Engine {
     interrupted: Rc<Cell<bool>>,
     interrupts: VecDeque<Instant>,
     memory_mib: u32,
+    /// The heap refused an allocation.
+    exhausted: Rc<Cell<bool>>,
 }
 
 impl Engine {
     fn new(load: &Load, out: Arc<Output>) -> Result<Self, String> {
-        let runtime = Runtime::new().map_err(|e| e.to_string())?;
-        runtime.set_memory_limit(load.memory_mib as usize * 1024 * 1024);
+        let exhausted = Rc::new(Cell::new(false));
+        let runtime = Runtime::new_with_alloc(Heap {
+            limit: load.memory_mib as usize * 1024 * 1024,
+            used: 0,
+            exhausted: exhausted.clone(),
+        })
+        .map_err(|e| e.to_string())?;
         runtime.set_max_stack_size(STACK_BYTES);
         let deadline: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let interrupted = Rc::new(Cell::new(false));
@@ -161,6 +236,7 @@ impl Engine {
             interrupted,
             interrupts: VecDeque::new(),
             memory_mib: load.memory_mib,
+            exhausted,
         })
     }
 
@@ -194,7 +270,7 @@ impl Engine {
         if self.interrupted.get() {
             return Fault::Interrupted;
         }
-        if message.contains("out of memory") {
+        if self.exhausted.get() || message.contains("out of memory") {
             Fault::OutOfMemory
         } else {
             Fault::Thrown(message)
@@ -357,9 +433,7 @@ impl Engine {
 
     /// Ends the runtime once its heap ran out, caught or not.
     fn out_of_memory(&self) -> Ended {
-        self.shared
-            .out_of_memory
-            .get()
+        (self.shared.out_of_memory.get() || self.exhausted.get())
             .then(|| self.explain(Fault::OutOfMemory))
     }
 

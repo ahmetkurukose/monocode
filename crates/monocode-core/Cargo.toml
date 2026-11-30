@@ -45,7 +45,8 @@ uuid = { version = "1", features = ["v4"] }
 if-addrs = "0.15"
 hostname = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico"] }
-rquickjs = "0.14.0"
+# `allocator`: script plugins count their heap themselves (plugin_script).
+rquickjs = { version = "0.14.0", features = ["allocator"] }
 tempfile = "3"
 flate2 = "1"
 tokio-postgres = "0.7"
