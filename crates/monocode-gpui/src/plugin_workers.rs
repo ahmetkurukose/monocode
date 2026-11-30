@@ -151,6 +151,10 @@ pub(crate) struct Workers {
     deliveries: HashMap<String, Arc<AtomicUsize>>,
     /// When each worker last failed to start.
     failed_at: HashMap<String, Instant>,
+    /// Each plugin's latest worker, kept after it stops so its log can
+    /// still be read, with the start it came from.
+    last: HashMap<String, (u64, Worker)>,
+    starts: u64,
 }
 impl Global for Workers {}
 
@@ -170,6 +174,8 @@ pub(crate) fn init(data_dir: std::path::PathBuf, cx: &mut App) {
         last_used: HashMap::new(),
         deliveries: HashMap::new(),
         failed_at: HashMap::new(),
+        last: HashMap::new(),
+        starts: 0,
     });
     cx.spawn(async move |cx| {
         while let Ok(ask) = receive.recv().await {
@@ -420,10 +426,9 @@ pub(crate) fn reconcile(specs: Vec<Spec>, cx: &mut App) {
             },
         );
         // A changed plugin (new version, edited dev folder) restarts.
-        let changed = workers
-            .specs
-            .get(&spec.key)
-            .is_some_and(|old| old.root != spec.root || old.manifest != spec.manifest);
+        let changed = workers.specs.get(&spec.key).is_some_and(|old| {
+            old.root != spec.root || old.manifest != spec.manifest || old.revision != spec.revision
+        });
         if changed && let Some(worker) = workers.running.remove(&spec.key) {
             workers.stopping.insert(spec.key.clone());
             std::thread::spawn(move || worker.stop());
@@ -504,6 +509,9 @@ pub(crate) fn ensure(
                     workers.failed_at.remove(&key);
                     workers.running.insert(key.clone(), worker.clone());
                     workers.last_used.insert(key.clone(), Instant::now());
+                    workers.starts += 1;
+                    let start = workers.starts;
+                    workers.last.insert(key.clone(), (start, worker.clone()));
                 }
                 Err(error) => {
                     log::warn!("plugins: {key} did not start: {error}");
@@ -631,7 +639,7 @@ pub(crate) fn emit(event: &'static str, payload: Value, cx: &mut App) {
 
 /// One delivery to one plugin, if it subscribes and holds the event's
 /// capability; at most [`MAX_DELIVERIES`] waiting at once.
-fn send_event(key: &str, event: &'static str, payload: Value, cx: &mut App) {
+pub(crate) fn send_event(key: &str, event: &'static str, payload: Value, cx: &mut App) {
     let Some(workers) = cx.try_global::<Workers>() else {
         return;
     };
@@ -734,11 +742,82 @@ fn stop_idle(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// A plugin's latest worker (running or not) and which start it was.
+pub(crate) fn latest(key: &str, cx: &App) -> Option<(u64, Worker)> {
+    cx.try_global::<Workers>()?.last.get(key).cloned()
+}
+
+/// What a plugin's worker is doing, for `plugin dev watch`: `running`,
+/// `starting`, `errored` (with why), or `stopped`.
+pub(crate) fn state(key: &str, cx: &App) -> (&'static str, Option<String>) {
+    let Some(workers) = cx.try_global::<Workers>() else {
+        return ("stopped", None);
+    };
+    if workers.running.get(key).is_some_and(Worker::alive) {
+        ("running", None)
+    } else if workers.starting.contains_key(key) {
+        ("starting", None)
+    } else if let Some(failure) = workers.failures.get(key) {
+        ("errored", Some(failure.clone()))
+    } else {
+        ("stopped", None)
+    }
+}
+
+/// Why `key` cannot receive `event`, if it cannot.
+pub(crate) fn refuses_event(key: &str, event: &str, cx: &App) -> Option<String> {
+    let Some(spec) = cx.try_global::<Workers>().and_then(|w| w.specs.get(key)) else {
+        return Some(format!("{key} is not on, or runs no worker"));
+    };
+    if !spec
+        .manifest
+        .contributes
+        .events
+        .iter()
+        .any(|e| e.on == event)
+    {
+        return Some(format!("{key} does not subscribe to {event}"));
+    }
+    if !may_receive(event, &spec.manifest.capabilities) {
+        return Some(format!("{key} lacks the capability {event} needs"));
+    }
+    None
+}
+
+/// Stops `key`'s worker (reason `restart`) and starts it again; `then`
+/// hears how the start went.
+pub(crate) fn restart(
+    key: String,
+    cx: &mut App,
+    then: impl FnOnce(Result<Worker, String>, &mut App) + 'static,
+) {
+    if !cx.has_global::<Workers>() {
+        return then(Err("Plugins are not running.".into()), cx);
+    }
+    let workers = cx.global_mut::<Workers>();
+    workers.failures.remove(&key);
+    workers.failed_at.remove(&key);
+    workers.crashes.remove(&key);
+    let old = workers.running.remove(&key);
+    if old.is_some() {
+        workers.stopping.insert(key.clone());
+    }
+    let stop = cx.background_executor().spawn(async move {
+        if let Some(worker) = old {
+            worker.stop_because("restart");
+        }
+    });
+    cx.spawn(async move |cx| {
+        stop.await;
+        cx.update(|cx| ensure(key, cx, then));
+    })
+    .detach();
+}
+
 /// A plugin's worker log, for its card.
 pub(crate) fn log(key: &str, cx: &App) -> Vec<String> {
-    cx.try_global::<Workers>()
-        .and_then(|w| w.running.get(key))
-        .map(Worker::log)
+    latest(key, cx)
+        .map(|(_, worker)| worker.log())
         .unwrap_or_default()
 }
 

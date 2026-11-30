@@ -71,6 +71,9 @@ pub struct Spec {
     /// The plugin's declared settings' current values.
     pub settings: Value,
     pub dark: bool,
+    /// Its files' content hash: a change (a save in a development folder)
+    /// restarts the worker.
+    pub revision: String,
 }
 
 /// The program and arguments that run a native plugin on this machine.
@@ -219,6 +222,8 @@ struct Inner {
     next_id: AtomicU64,
     alive: AtomicBool,
     log: Mutex<VecDeque<String>>,
+    /// Lines ever logged, so a reader can ask for the ones after it.
+    logged: AtomicU64,
 }
 
 impl Inner {
@@ -230,6 +235,7 @@ impl Inner {
             next_id: AtomicU64::new(1),
             alive: AtomicBool::new(true),
             log: Mutex::new(VecDeque::new()),
+            logged: AtomicU64::new(0),
         }
     }
 
@@ -266,6 +272,7 @@ impl Inner {
                 log.pop_front();
             }
             log.push_back(line);
+            self.logged.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -383,6 +390,17 @@ impl Worker {
             .lock()
             .map(|l| l.iter().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// The lines logged after the first `seen` ones (those still kept), and
+    /// how many it has logged in all.
+    pub fn log_since(&self, seen: u64) -> (Vec<String>, u64) {
+        let Ok(log) = self.inner.log.lock() else {
+            return (Vec::new(), seen);
+        };
+        let total = self.inner.logged.load(Ordering::SeqCst);
+        let new = total.saturating_sub(seen).min(log.len() as u64) as usize;
+        (log.iter().skip(log.len() - new).cloned().collect(), total)
     }
 
     /// Adds a line of the app's own to its log.
@@ -935,6 +953,7 @@ while True:
             development: true,
             settings: json!({}),
             dark: true,
+            revision: String::new(),
         }
     }
 

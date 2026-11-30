@@ -66,6 +66,7 @@ fn plugin_with(dir: &Path, key: &str, contributes: Value, main: &str, extra: &st
         development: true,
         settings: json!({ "greeting": "hi" }),
         dark: true,
+        revision: String::new(),
     }
 }
 
@@ -397,6 +398,7 @@ fn the_hello_script_example_runs_through_the_host() {
         development: true,
         settings: json!({}),
         dark: true,
+        revision: String::new(),
     };
     plugin_worker::set_launcher(super::launch_in_process);
     let worker = Worker::start(&spec, &HashMap::new(), host).unwrap();

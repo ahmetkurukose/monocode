@@ -426,6 +426,7 @@ mod tests {
             development: true,
             settings: json!({}),
             dark: true,
+            revision: String::new(),
         };
         let env: HashMap<String, String> = std::env::vars().collect();
         let worker = crate::plugin_worker::Worker::start(&spec, &env, host.clone()).unwrap();

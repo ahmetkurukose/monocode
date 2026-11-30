@@ -192,6 +192,16 @@ monocode-gpui plugin dev reload [<dir>]
 monocode-gpui plugin dev unload <dir>
 ```
 
+Today `dev watch <dir>` runs without `--check`, `--shot` and `--approve`
+(they come with views, P3), and `dev load`, `dev reload` and `dev unload`
+are `dev add`, a save, and `dev remove`. These commands, `logs`, `restart`
+and `dev emit` talk to the running app through a loopback port it
+announces in `plugin-dev.json` in its data folder (readable by the user
+alone, with a token); without a running app they fail with
+`app_not_running`. Commands that change plugins (`install`, `enable`,
+`disable`, `uninstall`, `dev add`/`remove`) make a running app reload at
+once.
+
 - `dev load` adds the folder to Settings → Plugins → Development folders.
   The first load asks the user to trust the folder (§7 of
   [security.md](security.md)); later code edits run without asking.
@@ -227,10 +237,10 @@ monocode-gpui plugin dev unload <dir>
 Other development commands:
 
 ```
-monocode-gpui plugin logs <key|dir> [--lines N] [--follow]
-monocode-gpui plugin restart <key|dir>
+monocode-gpui plugin logs <key|dir> [--lines N] [--follow]                # works today
+monocode-gpui plugin restart <key|dir>                                    # works today
 monocode-gpui plugin open <key|dir> [--mode <id> | --panel <id> | --editor <file>]
-monocode-gpui plugin dev emit <key|dir> <event> --data '<json>'        # fake an event, checked against its schema
+monocode-gpui plugin dev emit <key|dir> <event> --data '<json>'        # fake an event (works today; the plugin must subscribe and hold its capability)
 monocode-gpui plugin dev request <key|dir> <name> --data '<json>'      # call a handler as a view would
 monocode-gpui plugin dev hook <key|dir> <hook> --data '<json>'         # run the hook chain, print the decision
 monocode-gpui plugin dev tool <key|dir> <tool> --data '<json>'         # call an agent tool as an agent would

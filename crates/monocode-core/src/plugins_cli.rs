@@ -1,7 +1,10 @@
 //! `monocode-gpui plugin …`: the plugin commands for people and agents
-//! (docs/native/plugins/authoring.md). Every command prints one JSON object;
-//! failures carry a stable `code`. Changes reach a running app when it
-//! reloads its plugins (Settings → Plugins → Reload, or a restart).
+//! (docs/native/plugins/authoring.md). Every command prints one JSON object
+//! (`logs --follow` and `dev watch` print one per line until stopped);
+//! failures carry a stable `code`.
+//! `logs`, `restart`, `dev watch` and `dev emit` talk to the running app
+//! ([`crate::plugin_dev`]); the commands that change plugins ask it to
+//! reload when it runs.
 //!
 //! Agents never approve on the user's behalf: a plugin that needs review
 //! answers `approval_required` with the fingerprint, and only a command the
@@ -28,13 +31,30 @@ pub const USAGE: &str = "usage: monocode-gpui plugin <command>
   disable <key>                     turn a plugin off
   uninstall <key>                   remove a plugin and its data
   dev add <folder> | dev remove <folder>
+  dev watch <folder>                load a development folder and print its events (NDJSON) until stopped
+  dev emit <key|folder> <event> --data '<json>'   deliver an event to one plugin
+  logs <key|folder> [--lines N] [--follow]        a plugin's log in the running app
+  restart <key|folder>              restart a plugin's worker in the running app
   import-theme <theme.json> [--terminal <terminal.json>] [--out <file>]
 options: --data-dir <folder> uses another SOCode data folder";
 
 /// Runs a command. `database` is the app database the command works on.
+/// `Null` means the command printed its own lines already.
 pub fn run(args: &[String], database: &Path) -> Value {
+    let changes = matches!(
+        args.first().map(String::as_str),
+        Some("install" | "enable" | "disable" | "uninstall" | "dev")
+    ) && !matches!(args.get(1).map(String::as_str), Some("watch" | "emit"));
     match dispatch(args, database) {
-        Ok(value) => value,
+        Ok(value) => {
+            // A running app picks the change up now rather than at its next
+            // reload; no app running is fine.
+            if changes && value["ok"] == json!(true) {
+                let _ =
+                    crate::plugin_dev::request(data_dir(database), "reload", json!({}), |_| false);
+            }
+            value
+        }
         Err((code, message)) => {
             json!({ "ok": false, "error": { "code": code, "message": message } })
         }
@@ -165,6 +185,39 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             plugins::uninstall(&open()?, key).map_err(|e| fail("uninstall_failed", e))?;
             Ok(json!({ "ok": true, "key": key }))
         }
+        "logs" | "restart" => {
+            let target = positional.first().ok_or_else(|| fail("usage", USAGE))?;
+            let follow = rest.iter().any(|a| a == "--follow");
+            let lines = flag("--lines").and_then(|n| n.parse::<u64>().ok());
+            let input = json!({ "target": target, "lines": lines, "follow": follow });
+            if command == "logs" && follow {
+                return stream(database, "logs", input);
+            }
+            once(database, command, input)
+        }
+        "dev" if positional.first() == Some(&"watch") => {
+            let folder = positional.get(1).ok_or_else(|| fail("usage", USAGE))?;
+            let folder = Path::new(folder)
+                .canonicalize()
+                .map_err(|e| fail("not_found", format!("{folder}: {e}")))?;
+            stream(database, "watch", json!({ "folder": folder }))
+        }
+        "dev" if positional.first() == Some(&"emit") => {
+            let (target, event) = match positional.as_slice() {
+                [_, target, event] => (*target, *event),
+                _ => return Err(fail("usage", USAGE)),
+            };
+            let data: Value = match flag("--data") {
+                Some(text) => serde_json::from_str(text)
+                    .map_err(|e| fail("usage", format!("--data is not JSON: {e}")))?,
+                None => json!({}),
+            };
+            once(
+                database,
+                "emit",
+                json!({ "target": target, "event": event, "data": data }),
+            )
+        }
         "dev" => {
             let (action, folder) = match positional.as_slice() {
                 [action, folder] => (*action, PathBuf::from(folder)),
@@ -192,6 +245,53 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
         }
         _ => Err(fail("usage", USAGE)),
     }
+}
+
+/// The data folder the app keeps `database` in.
+fn data_dir(database: &Path) -> &Path {
+    database.parent().unwrap_or(Path::new("."))
+}
+
+/// One request to the running app; its one answer.
+fn once(database: &Path, action: &str, input: Value) -> Result<Value, Failure> {
+    let mut answer = Value::Null;
+    crate::plugin_dev::request(data_dir(database), action, input, |line| {
+        answer = line;
+        false
+    })
+    .map_err(app_failure)?;
+    Ok(answer)
+}
+
+/// A streaming request: each line printed as it arrives (flushed, so a
+/// reader of a background terminal sees it at once).
+fn stream(database: &Path, action: &str, input: Value) -> Result<Value, Failure> {
+    use std::io::Write as _;
+    let mut failed = None;
+    crate::plugin_dev::request(data_dir(database), action, input, |line| {
+        if line["ok"] == json!(false) {
+            failed = Some(line);
+            return false;
+        }
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{line}").is_ok() && out.flush().is_ok()
+    })
+    .map_err(app_failure)?;
+    Ok(failed.unwrap_or(Value::Null))
+}
+
+fn app_failure(value: Value) -> Failure {
+    let code = match value["error"]["code"].as_str() {
+        Some("app_not_running") => "app_not_running",
+        _ => "app_failed",
+    };
+    fail(
+        code,
+        value["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    )
 }
 
 /// `approval_required: …` messages from `install_folder` keep their code.

@@ -80,6 +80,12 @@ fn worker_specs(data_dir: &std::path::Path, cx: &App) -> Vec<monocode_core::plug
                     .collect(),
             ),
             dark: !crate::theme::is_light(),
+            revision: plugin
+                .discovered
+                .loaded
+                .as_ref()
+                .map(|l| l.content_hash.clone())
+                .unwrap_or_default(),
         })
         .collect()
 }
@@ -384,6 +390,7 @@ fn apply(
     // stopped when their plugin goes.
     if !cx.has_global::<crate::plugin_workers::Workers>() {
         crate::plugin_workers::init(data_dir.clone(), cx);
+        crate::plugin_dev::init(&data_dir, cx);
     }
     let specs = worker_specs(&data_dir, cx);
     crate::plugin_workers::reconcile(specs, cx);

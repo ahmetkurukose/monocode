@@ -594,8 +594,16 @@ P2, to do:
       its secrets.
 - [ ] The rest of host API 1 (`terminal`, `run`, `agents`, `editor`,
       `code`, `workspace` beyond `readContext`, `project.list`).
-- [ ] Authoring: `plugin dev watch`, `plugin logs`, MCP tools for agents,
-      the TypeScript and Go SDKs.
+- [x] Authoring against the running app (`monocode_core::plugin_dev`, a
+      loopback door announced in `plugin-dev.json`): `plugin dev watch`
+      (NDJSON `loaded`, `reloaded`, `invalid`, `approval`, `status`, `log`,
+      `unloaded`), `plugin logs [--follow]`, `plugin restart`,
+      `plugin dev emit`. CLI changes make the running app reload, and the
+      app re-reads plugin settings from disk on each reload (its shared
+      store kept them in memory, so CLI approvals never reached it).
+      A save in a development folder restarts the worker (content hash).
+- [ ] Authoring, still: MCP tools for agents, the TypeScript and Go SDKs,
+      `plugin open`, `dev request`/`hook`/`tool` (P3–P4).
 - [ ] Settings values (`plugins.settings.<key>`) edited on the plugin page.
 
 P1, to do (smaller follow-ups):

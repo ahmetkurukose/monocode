@@ -81,6 +81,7 @@ mod particle_text;
 mod phase_tile;
 mod pickers;
 mod plugin_editors;
+mod plugin_dev;
 mod plugin_workers;
 mod plugins;
 mod popover;
@@ -341,6 +342,10 @@ fn main() {
             None => data_dir().join("monocode.db"),
         };
         let value = monocode_core::plugins_cli::run(rest, &database);
+        // A streaming command printed its lines already.
+        if value.is_null() {
+            return;
+        }
         println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
         if value.get("ok") != Some(&serde_json::Value::Bool(true)) {
             std::process::exit(1);

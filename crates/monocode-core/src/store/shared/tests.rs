@@ -1249,3 +1249,28 @@ fn a_steer_with_an_earlier_turns_start_still_joins_the_running_turn() {
     assert_eq!(turns[&5].joined_turn, Some(3));
     assert_eq!(turns[&5].started_at, None);
 }
+
+#[test]
+fn settings_changed_by_another_process_are_seen_after_a_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("monocode.db");
+    let app = Store::open_monocode(&path).unwrap();
+    let cli = Store::open_monocode(&path).unwrap();
+    app.save_setting("plugins.consent.local.a", "spf1-old").unwrap();
+    app.save_setting("other", "kept").unwrap();
+    cli.save_setting("plugins.consent.local.a", "spf1-new").unwrap();
+    cli.save_setting("plugins.consent.local.b", "spf1-b").unwrap();
+    assert_eq!(
+        app.setting("plugins.consent.local.a").unwrap().as_deref(),
+        Some("spf1-old")
+    );
+    app.refresh_settings("plugins.").unwrap();
+    assert_eq!(
+        app.settings_by_prefix("plugins.consent.").unwrap(),
+        vec![
+            ("plugins.consent.local.a".to_owned(), "spf1-new".to_owned()),
+            ("plugins.consent.local.b".to_owned(), "spf1-b".to_owned()),
+        ]
+    );
+    assert_eq!(app.setting("other").unwrap().as_deref(), Some("kept"));
+}

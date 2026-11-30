@@ -222,6 +222,15 @@ impl Store {
     }
     /// Every `(key, value)` setting whose key starts with `prefix`, sorted by key.
     /// The prefix is matched literally (no `LIKE` wildcards).
+    /// Makes the settings under `prefix` match the database again, for a
+    /// store that keeps them in memory (others read the database anyway).
+    pub fn refresh_settings(&self, prefix: &str) -> Result<(), String> {
+        if self.shared.is_some() {
+            return self.shared_refresh_settings(prefix);
+        }
+        Ok(())
+    }
+
     pub fn settings_by_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>, String> {
         if self.shared.is_some() {
             return Ok(self.shared_settings_by_prefix(prefix));

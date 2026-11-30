@@ -1317,6 +1317,24 @@ impl Store {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect()
     }
+    /// Re-reads the settings under `prefix` from disk: another process (the
+    /// `plugin` CLI) may have changed them since this store opened.
+    pub(super) fn shared_refresh_settings(&self, prefix: &str) -> Result<(), String> {
+        let shared = self.shared.as_ref().unwrap();
+        let Some(conn) = &shared.extras_db else {
+            return Ok(());
+        };
+        let mut stmt =
+            sql(conn
+                .prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1"))?;
+        let rows: Vec<(String, String)> = sql(stmt
+            .query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))
+            .and_then(|rows| rows.collect()))?;
+        let mut extras = shared.extras.borrow_mut();
+        extras.retain(|key, _| !key.starts_with(prefix));
+        extras.extend(rows);
+        Ok(())
+    }
     pub(super) fn shared_delete_setting(&self, key: &str) -> Result<(), String> {
         self.shared_writable()?;
         let shared = self.shared.as_ref().unwrap();

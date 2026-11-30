@@ -164,6 +164,10 @@ pub struct Stored {
 
 pub fn stored(store: &Store) -> Option<Stored> {
     let data_dir = store.data_dir()?.to_owned();
+    // The `plugin` CLI changes these from another process.
+    if let Err(error) = store.refresh_settings("plugins.") {
+        eprintln!("plugins: could not re-read plugin settings: {error}");
+    }
     let consents = store
         .settings_by_prefix(CONSENT_PREFIX)
         .unwrap_or_default()
