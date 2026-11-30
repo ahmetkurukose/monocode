@@ -43,6 +43,19 @@ pub const METHODS: &[Method] = &[
     method("storage.keys", Some(Kind::Storage), false),
     method("settings.get", Some(Kind::Settings), false),
     method("statusItem.update", None, true),
+    method("fs.stat", Some(Kind::FsRead), false),
+    method("fs.readDir", Some(Kind::FsRead), false),
+    method("fs.readText", Some(Kind::FsRead), false),
+    method("fs.readBytes", Some(Kind::FsRead), false),
+    method("fs.writeText", Some(Kind::FsWrite), true),
+    method("fs.writeBytes", Some(Kind::FsWrite), true),
+    method("fs.rename", Some(Kind::FsWrite), true),
+    method("fs.delete", Some(Kind::FsWrite), true),
+    method("net.fetch", Some(Kind::Net), true),
+    method("process.run", Some(Kind::ProcessRun), true),
+    method("secrets.get", Some(Kind::Secrets), false),
+    method("secrets.set", Some(Kind::Secrets), true),
+    method("secrets.delete", Some(Kind::Secrets), true),
 ];
 
 pub fn find(name: &str) -> Option<&'static Method> {
@@ -131,7 +144,9 @@ mod tests {
             ErrorCode::NotPermitted
         );
         assert_eq!(
-            gate("fs.delete", Tier::Native, &storage).unwrap_err().code,
+            gate("terminal.open", Tier::Native, &storage)
+                .unwrap_err()
+                .code,
             ErrorCode::UnknownMethod
         );
         assert!(gate("statusItem.update", Tier::Script, &[]).is_ok());

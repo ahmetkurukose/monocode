@@ -1,7 +1,14 @@
 //! The host side of worker calls (docs/native/plugins/host-api.md): every
 //! call passes the gate (method, tier, capability) of the plugin's approved
-//! manifest, then runs here (storage, settings) or in the app (what shows
-//! on screen). Implements [`crate::plugin_worker::Host`].
+//! manifest, then runs here (storage, settings, files, the network,
+//! programs, secrets) or in the app (what shows on screen). Implements
+//! [`crate::plugin_worker::Host`].
+
+mod fs;
+mod net;
+mod process;
+pub mod scope;
+pub mod secrets;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -72,6 +79,19 @@ impl HostApi {
     pub fn revoke(&self, key: &str) {
         if let Ok(mut plugins) = self.plugins.write() {
             plugins.remove(key);
+        }
+    }
+
+    /// What scope roots stand for in a call from `key`: the project open
+    /// now, the home folder and the plugin's data folder.
+    fn roots(&self, key: &str) -> scope::Roots {
+        scope::Roots {
+            project: self.app.context()["project"]
+                .as_str()
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from),
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            plugin_data: crate::plugins::plugin_data_dir(&self.data_root, key),
         }
     }
 
@@ -208,6 +228,21 @@ impl Host for HostApi {
                 Ok(json!({}))
             }
             "workspace.readContext" => Ok(self.app.context()),
+            m if m.starts_with("fs.") => {
+                fs::call(m, &params, &granted.capabilities, &self.roots(key))
+            }
+            "net.fetch" => net::fetch(&params, &granted.capabilities),
+            "process.run" => process::run(
+                &params,
+                &granted.capabilities,
+                &crate::plugins::plugin_data_dir(&self.data_root, key),
+            ),
+            m if m.starts_with("secrets.") => secrets::call(
+                key,
+                &crate::plugins::plugin_data_dir(&self.data_root, key),
+                m,
+                &params,
+            ),
             "statusItem.update" => {
                 let id = param_str(&params, "id")?;
                 if !granted.status_items.iter().any(|item| item == id) {
@@ -234,6 +269,9 @@ impl Host for HostApi {
         self.app.exited(key);
     }
 }
+
+#[cfg(test)]
+mod io_tests;
 
 #[cfg(test)]
 mod tests {

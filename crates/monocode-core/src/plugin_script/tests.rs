@@ -104,7 +104,7 @@ export default function activate(socode) {
   socode.commands.handle("throws", () => { throw new Error("broken on purpose"); });
   socode.commands.handle("spin", () => { for (;;) {} });
   socode.commands.handle("grow", () => { const all = []; for (;;) all.push(new Array(100000).fill(1)); });
-  socode.commands.handle("has", () => `${socode.host.has("storage.get")} ${socode.host.has("fs.delete")}`);
+  socode.commands.handle("has", () => `${socode.host.has("storage.get")} ${socode.host.has("terminal.open")}`);
 }
 "#;
 

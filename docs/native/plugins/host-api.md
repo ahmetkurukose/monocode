@@ -119,8 +119,18 @@ outside the plugin. **G** — needs a user gesture.
 | `fs.writeText` | `fs:write` | ✓ | `{ path, text, create? }` → `{}` |
 | `fs.writeBytes` | `fs:write` | ✓ | `{ path, data, create? }` → `{}` |
 | `fs.rename` | `fs:write` | ✓ | `{ from, to }` → `{}` (both in scope) |
-| `fs.delete` | `fs:write` | ✓ | `{ path, recursive? }` → `{}` (moves to the Trash) |
+| `fs.delete` | `fs:write` | ✓ | `{ path, recursive? }` → `{}` (moves to the Trash; a folder with files needs `recursive`) |
 | `fs.watch` | `fs:read` | | `{ path, recursive? }` → `{ stream }`; changes arrive as `stream.data` |
+
+Paths are absolute, or start with `${project}`, `${home}` or
+`${pluginData}` like scopes do; `.` and `..` are refused, and the path is
+checked against the scope after resolving symlinks (through its folder, for
+a file about to be created). `fs.writeText` and `fs.writeBytes` create
+missing folders and write atomically; `create: false` fails with
+`not_found` on a missing file. `fs.rename` refuses an existing target
+(`conflict`). `fs.stat` answers `kind` (`file`, `directory`, `other`), size
+and `mtime` in ms; `fs.readDir` lists at most 10 000 entries. `fs.watch`
+comes with streams (P3).
 
 ### net, process (script only)
 
@@ -128,7 +138,18 @@ outside the plugin. **G** — needs a user gesture.
 |---|---|---|---|
 | `net.fetch` | `net` (host) | ✓ | `{ url, method?, headers?, body?, timeoutMs? }` → `{ status, headers, body }` (body up to 8 MiB; `https` only, redirects re-checked against the scope) |
 | `process.run` | `process:run` (program) | ✓ | `{ program, args, cwd?, env?, stdin?, timeoutMs? }` → `{ code, stdout, stderr }` (output capped at 8 MiB; started with `monocode_core::process`, `posix_spawn`, own process group) |
-| `process.spawn` | `process:run` (program) | ✓ | same params → `{ process, stream }`; output arrives as a `bytes` stream, `process.kill { process }` stops it |
+| `process.spawn` | `process:run` (program) | ✓ | same params → `{ process, stream }`; output arrives as a `bytes` stream, `process.kill { process }` stops it (P3, with streams) |
+
+`net.fetch` answers `encoding: "utf8"` with the body as text, or `"base64"`
+for bytes that are not UTF-8. It sets `Host`, `Content-Length`,
+`Transfer-Encoding` and `Connection` itself, follows at most 5 redirects
+(a 303, or a 301/302 after a POST, becomes a GET), and times out after
+`timeoutMs` (default 30 s, at most 120 s). `process.run` starts the program
+in its own process group with a small environment (`PATH`, `HOME`, `USER`,
+`LANG`, `TZ`, `TMPDIR`, `LC_*`) plus `env` (no `DYLD_*`/`LD_*`), in `cwd`
+or the plugin's data folder; `timeoutMs` defaults to 30 s (at most
+10 minutes), after which the group is killed and the call fails with
+`timeout`.
 
 ### terminal, run
 

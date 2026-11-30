@@ -587,8 +587,13 @@ P2, to do:
 
 - [ ] Events still unwired: `project.added`/`removed`, `run.started`/
       `finished`, `agent.statusChanged`.
-- [ ] The rest of host API 1 (`fs`, `net`, `process`, `terminal`, `run`,
-      `agents`, `editor`, `secrets`).
+- [x] Host API: `fs.*` (except `fs.watch`), `net.fetch`, `process.run`
+      and `secrets.*`, with scopes checked in
+      `monocode_core::plugin_host::scope` (paths after resolving symlinks,
+      hosts with ports, listed programs only). Uninstalling a plugin deletes
+      its secrets.
+- [ ] The rest of host API 1 (`terminal`, `run`, `agents`, `editor`,
+      `code`, `workspace` beyond `readContext`, `project.list`).
 - [ ] Authoring: `plugin dev watch`, `plugin logs`, MCP tools for agents,
       the TypeScript and Go SDKs.
 - [ ] Settings values (`plugins.settings.<key>`) edited on the plugin page.

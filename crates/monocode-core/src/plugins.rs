@@ -282,6 +282,8 @@ pub fn uninstall(store: &Store, key: &str) -> Result<(), String> {
     set_disabled(store, key, false)?;
     install::uninstall(&plugins_root(data_dir), key).map_err(|e| e.message)?;
     let data = plugin_data_dir(data_dir, key);
+    // Its keychain items go with it.
+    crate::plugin_host::secrets::forget_all(key, &data);
     if data.exists() {
         std::fs::remove_dir_all(&data).map_err(|e| e.to_string())?;
     }
