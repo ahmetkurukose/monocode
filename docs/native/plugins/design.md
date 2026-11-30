@@ -559,11 +559,22 @@ P2, done:
       program runs, why it did not start, and its last log line.
 - [x] `examples/plugins/hello-native` (Python, no SDK), run end to end in a
       core test.
+- [x] `script` tier: `monocode-gpui plugin-host` (`monocode_core::
+      plugin_script`), started with the first script plugin and closed after
+      the last; one thread and QuickJS runtime per plugin with its heap
+      limit, a 1 MiB stack and a 250 ms CPU slice (three overruns in a minute,
+      or running out of heap, end that runtime alone with `plugin.exited`);
+      `isolate: true` gets its own process. The app's `Worker` carries both
+      transports, so supervision, the gate and the UI are shared with
+      `native`.
+- [x] The runtime (`plugin_script/prelude.js`): `activate(socode)`,
+      `socode.<namespace>.<method>` for each served method, command and
+      event handlers, `console`, `setTimeout`/`setInterval`, `deactivate`.
+- [x] `examples/plugins/hello-script` (one hand-written ES module, no build),
+      run end to end in a core test and against the real binary.
 
 P2, to do:
 
-- [ ] `script` tier: the `plugin-host` subcommand with one QuickJS runtime
-      per plugin.
 - [ ] Events (`event.deliver`), idle stops for non-resident workers, the
       rest of host API 1 (`fs`, `net`, `process`, `terminal`, `run`,
       `agents`, `editor`, `secrets`).

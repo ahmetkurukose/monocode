@@ -138,8 +138,17 @@ await build({
   `socode.net.fetch`, `socode.process.run`), which check your capabilities.
   npm packages that need Node built-ins will not load; pure JS packages
   bundle fine.
-- Bundle size limit is 1 MiB per file; split views into lazy chunks if you
-  need more.
+- Bundle size limit is 1 MiB, in one file: the host does not resolve
+  imports, so bundle everything into `main`. A plain ES module written by
+  hand works too ([hello-script](../../../examples/plugins/hello-script)).
+- `activate` (the default export, or an export named `activate`) registers
+  handlers; registering after it returns is an error. `deactivate`, if
+  exported, runs on shutdown. Each host method is
+  `socode.<namespace>.<method>(params)` returning a promise
+  (`socode.storage.get({ key })`); a refused call rejects with a
+  `SocodeError` carrying `code`. `socode.settings.values`, `socode.plugin`,
+  `socode.theme` and `socode.locale` come from `init`. `console.*` writes to
+  the plugin's log.
 - Entry point:
 
 ```ts

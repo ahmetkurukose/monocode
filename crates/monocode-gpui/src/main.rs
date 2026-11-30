@@ -269,6 +269,14 @@ fn main() {
         }
         return;
     }
+    // The process that runs `script` plugins (QuickJS), started by the app.
+    if cli_args.first().is_some_and(|a| a == "plugin-host") {
+        if let Err(error) = monocode_core::plugin_script::serve_stdio() {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if cli_args.first().is_some_and(|a| a == "code-mcp") {
         if let Err(error) = monocode_core::code::bridge::mcp_stdio() {
             eprintln!("{error}");

@@ -30,6 +30,19 @@ Each frame then carries `"plugin": "<key>"` at the top level. The host refuses
 a frame whose plugin key the host did not start in that process. Plugin code
 never sees or sets this field: the SDK inside `plugin-host` adds it.
 
+On that pipe, `init` for a key starts the plugin's runtime and `shutdown`
+ends it; `plugin-host` answers other requests for a key it does not run with
+`unavailable` (and `shutdown` with `{}`). When it ends a runtime on its own,
+it tells the app with an event, after which the app treats the plugin as
+crashed:
+
+```json
+{"v":1,"kind":"evt","event":"plugin.exited","payload":{"reason":"it used more than 64 MiB of memory"},"plugin":"local.todo"}
+```
+
+`plugin-host` itself exits when its stdin closes; the app closes it after its
+last plugin stops.
+
 ## 2. Envelope
 
 ```json
@@ -109,6 +122,8 @@ sent before `ready` is answered.
 | `plugin.development` | `true` for a development folder. SDKs may log more. |
 | `capabilities` | What is granted. Informational: the host checks every call again. |
 | `settings` | Current values of the plugin's declared settings. |
+| `methods` | The host methods served (so `host.has` needs no round trip). |
+| `script` | `script` plugins only, read by `plugin-host`: `{ "main": "<absolute path of the bundle>", "memoryMiB": 64 }`. The bundle must lie inside `plugin.root` (symlinks resolved) and be at most 1 MiB. |
 
 The worker answers:
 

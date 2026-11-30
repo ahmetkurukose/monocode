@@ -1,19 +1,20 @@
-//! A plugin worker process (docs/native/plugins/architecture.md,
-//! protocol.md): starts a `native` plugin's program, holds the handshake,
-//! carries requests both ways over Content-Length framed JSON on its stdio,
+//! A plugin worker (docs/native/plugins/architecture.md, protocol.md):
+//! starts a `native` plugin's program, or a `script` plugin's runtime in the
+//! shared `plugin-host` process ([`crate::plugin_script`]), holds the
+//! handshake, carries requests both ways over Content-Length framed JSON,
 //! and keeps its log. Supervision (restarts, idle stops) is the caller's:
 //! a worker that exits stays exited.
 //!
-//! Threads: one reads the worker's stdout, one its stderr; host calls the
+//! Threads: one reads each process's stdout, one its stderr; host calls the
 //! worker makes run on short-lived threads so a slow one never blocks the
 //! reader. Nothing here touches the UI.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::BufReader;
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -21,6 +22,7 @@ use socode_plugins::manifest::{Main, Manifest};
 use socode_plugins::protocol::{
     ErrorCode, Message, WireError, MAX_REQUEST_BYTES, MAX_RESULT_BYTES, PROTOCOL,
 };
+use socode_plugins::Tier;
 
 use crate::code::wire;
 
@@ -199,10 +201,20 @@ impl Handlers {
 
 type Reply = std::sync::mpsc::Sender<Result<Value, WireError>>;
 
+/// How a worker's frames travel.
+enum Link {
+    /// A `native` plugin's own process.
+    Process {
+        stdin: Mutex<Option<ChildStdin>>,
+        child: Mutex<Option<Child>>,
+    },
+    /// A `script` plugin inside a `plugin-host` process.
+    Shared(Arc<ScriptProcess>),
+}
+
 struct Inner {
     key: String,
-    stdin: Mutex<Option<ChildStdin>>,
-    child: Mutex<Option<Child>>,
+    link: Link,
     pending: Mutex<HashMap<u64, Reply>>,
     next_id: AtomicU64,
     alive: AtomicBool,
@@ -210,13 +222,34 @@ struct Inner {
 }
 
 impl Inner {
-    fn send(&self, message: &Message) -> Result<(), WireError> {
-        let body = message.to_bytes();
-        let mut stdin = self.stdin.lock().map_err(|_| unavailable())?;
-        let Some(stdin) = stdin.as_mut() else {
-            return Err(unavailable());
-        };
-        wire::write_message(stdin, &body).map_err(|_| unavailable())
+    fn new(key: &str, link: Link) -> Self {
+        Inner {
+            key: key.to_owned(),
+            link,
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+            alive: AtomicBool::new(true),
+            log: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    fn send(&self, message: Message) -> Result<(), WireError> {
+        match &self.link {
+            Link::Process { stdin, .. } => {
+                let body = message.to_bytes();
+                let mut stdin = stdin.lock().map_err(|_| unavailable())?;
+                let Some(stdin) = stdin.as_mut() else {
+                    return Err(unavailable());
+                };
+                wire::write_message(stdin, &body).map_err(|_| unavailable())
+            }
+            Link::Shared(process) => {
+                if !self.alive.load(Ordering::SeqCst) {
+                    return Err(unavailable());
+                }
+                process.send(&message.with_plugin(&self.key).to_bytes())
+            }
+        }
     }
 
     fn log(&self, line: impl Into<String>) {
@@ -236,13 +269,15 @@ impl Inner {
         }
     }
 
-    /// The process is gone: every waiting request fails.
+    /// The worker is gone: every waiting request fails.
     fn ended(&self) {
         if !self.alive.swap(false, Ordering::SeqCst) {
             return;
         }
-        if let Ok(mut stdin) = self.stdin.lock() {
-            stdin.take();
+        if let Link::Process { stdin, .. } = &self.link {
+            if let Ok(mut stdin) = stdin.lock() {
+                stdin.take();
+            }
         }
         let pending: Vec<Reply> = self
             .pending
@@ -268,69 +303,27 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// Starts the program, sends `init`, and waits for `ready` (at most
+    /// Starts the worker (its program, or its runtime in `plugin-host` for a
+    /// `script` plugin), sends `init`, and waits for `ready` (at most
     /// [`INIT_TIMEOUT`]). Blocks: call it off the main thread.
     pub fn start(
         spec: &Spec,
         app_env: &HashMap<String, String>,
         host: Arc<dyn Host>,
     ) -> Result<Worker, String> {
-        let (program, args) = program(spec)?;
         std::fs::create_dir_all(&spec.data_dir).map_err(|e| e.to_string())?;
-        let mut command = Command::new(&program);
-        command
-            .args(&args)
-            .current_dir(&spec.root)
-            .env_clear()
-            .envs(environment(spec, app_env))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        crate::process::isolate(&mut command);
-        let mut child = crate::process::spawn(&mut command)
-            .map_err(|e| format!("{} did not start: {e}", program.display()))?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
-        let stderr = child.stderr.take().ok_or("no stderr")?;
-        let inner = Arc::new(Inner {
-            key: spec.key.clone(),
-            stdin: Mutex::new(child.stdin.take()),
-            child: Mutex::new(Some(child)),
-            pending: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
-            alive: AtomicBool::new(true),
-            log: Mutex::new(VecDeque::new()),
-        });
-
-        // stderr: each line is a log line.
-        let errors = inner.clone();
-        std::thread::Builder::new()
-            .name(format!("plugin-stderr-{}", spec.key))
-            .spawn(move || {
-                let mut reader = BufReader::new(stderr);
-                let mut line = Vec::new();
-                while matches!(
-                    wire::read_line_capped(&mut reader, &mut line, LOG_LINE_BYTES),
-                    Ok(n) if n > 0
-                ) {
-                    errors.log(String::from_utf8_lossy(&line).trim_end().to_owned());
-                }
-            })
-            .map_err(|e| e.to_string())?;
-
-        // stdout: the protocol.
-        let reader_inner = inner.clone();
-        let reader_host = host.clone();
-        std::thread::Builder::new()
-            .name(format!("plugin-stdout-{}", spec.key))
-            .spawn(move || read_loop(reader_inner, reader_host, stdout))
-            .map_err(|e| e.to_string())?;
-
+        let script = spec.manifest.execution == Tier::Script;
+        let inner = if script {
+            ScriptProcess::attach(spec, host)?
+        } else {
+            start_process(spec, app_env, host)?
+        };
         let mut worker = Worker {
             inner,
             handlers: Handlers::default(),
         };
         let capabilities = serde_json::to_value(&spec.manifest.capabilities).unwrap_or(json!([]));
-        let init = json!({
+        let mut init = json!({
             "protocol": PROTOCOL,
             "encodings": ["json"],
             "app": { "name": "SOCode", "version": socode_plugins::HOST_VERSION },
@@ -348,6 +341,12 @@ impl Worker {
             "theme": { "scheme": if spec.dark { "dark" } else { "light" } },
             "locale": std::env::var("LANG").unwrap_or_default(),
         });
+        if let (true, Some(Main::Path(main))) = (script, &spec.manifest.main) {
+            init["script"] = json!({
+                "main": spec.root.join(main),
+                "memoryMiB": spec.manifest.memory_mib(),
+            });
+        }
         let ready = match worker.request("init", init, INIT_TIMEOUT) {
             Ok(ready) => ready,
             Err(error) => {
@@ -401,7 +400,7 @@ impl Worker {
         if let Ok(mut pending) = self.inner.pending.lock() {
             pending.insert(id, reply);
         }
-        if let Err(error) = self.inner.send(&Message::request(id, method, params)) {
+        if let Err(error) = self.inner.send(Message::request(id, method, params)) {
             self.forget(id);
             return Err(error);
         }
@@ -409,7 +408,7 @@ impl Worker {
             Ok(result) => result,
             Err(_) => {
                 self.forget(id);
-                let _ = self.inner.send(&Message::cancel(id));
+                let _ = self.inner.send(Message::cancel(id));
                 Err(WireError::new(
                     ErrorCode::Timeout,
                     format!("The plugin did not answer {method} in time."),
@@ -426,10 +425,12 @@ impl Worker {
 
     /// Sends an event; no answer.
     pub fn notify(&self, event: &str, payload: Value) {
-        let _ = self.inner.send(&Message::event(event, payload));
+        let _ = self.inner.send(Message::event(event, payload));
     }
 
-    /// Asks the worker to stop, then kills it after a short grace.
+    /// Asks the worker to stop, then ends it after a short grace: kills its
+    /// process, or lets its `plugin-host` drop it (and exit, when it was the
+    /// last).
     pub fn stop(&self) {
         if self.alive() {
             let _ = self.request(
@@ -439,10 +440,137 @@ impl Worker {
             );
         }
         self.inner.ended();
-        if let Some(mut child) = self.inner.child.lock().ok().and_then(|mut c| c.take()) {
-            crate::process::terminate(&mut child);
+        match &self.inner.link {
+            Link::Process { child, .. } => {
+                if let Some(mut child) = child.lock().ok().and_then(|mut c| c.take()) {
+                    crate::process::terminate(&mut child);
+                }
+            }
+            Link::Shared(process) => process.detach(&self.inner),
         }
     }
+}
+
+/// Starts a `native` plugin's program and its reader threads.
+fn start_process(
+    spec: &Spec,
+    app_env: &HashMap<String, String>,
+    host: Arc<dyn Host>,
+) -> Result<Arc<Inner>, String> {
+    let (program, args) = program(spec)?;
+    let mut command = Command::new(&program);
+    command
+        .args(&args)
+        .current_dir(&spec.root)
+        .env_clear()
+        .envs(environment(spec, app_env))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    crate::process::isolate(&mut command);
+    let mut child = crate::process::spawn(&mut command)
+        .map_err(|e| format!("{} did not start: {e}", program.display()))?;
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stderr = child.stderr.take().ok_or("no stderr")?;
+    let inner = Arc::new(Inner::new(
+        &spec.key,
+        Link::Process {
+            stdin: Mutex::new(child.stdin.take()),
+            child: Mutex::new(Some(child)),
+        },
+    ));
+
+    // stderr: each line is a log line.
+    let errors = inner.clone();
+    std::thread::Builder::new()
+        .name(format!("plugin-stderr-{}", spec.key))
+        .spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = Vec::new();
+            while matches!(
+                wire::read_line_capped(&mut reader, &mut line, LOG_LINE_BYTES),
+                Ok(n) if n > 0
+            ) {
+                errors.log(String::from_utf8_lossy(&line).trim_end().to_owned());
+            }
+        })
+        .map_err(|e| e.to_string())?;
+
+    // stdout: the protocol.
+    let reader_inner = inner.clone();
+    std::thread::Builder::new()
+        .name(format!("plugin-stdout-{}", spec.key))
+        .spawn(move || read_loop(reader_inner, host, stdout))
+        .map_err(|e| e.to_string())?;
+    Ok(inner)
+}
+
+/// Handles one frame from a worker. `false`: the worker broke the protocol
+/// (or, inside `plugin-host`, ended) and is to be stopped.
+fn dispatch(inner: &Arc<Inner>, host: &Arc<dyn Host>, body_len: usize, message: Message) -> bool {
+    if body_len > MAX_RESULT_BYTES {
+        inner.log("socode: the plugin sent a frame over 1 MiB; stopped");
+        return false;
+    }
+    match message {
+        Message::Res {
+            id, result, error, ..
+        } => {
+            let reply = inner.pending.lock().ok().and_then(|mut p| p.remove(&id));
+            if let Some(reply) = reply {
+                let _ = reply.send(match error {
+                    Some(error) => Err(error),
+                    None => Ok(result.unwrap_or(Value::Null)),
+                });
+            }
+        }
+        Message::Req {
+            id, method, params, ..
+        } => {
+            if body_len > MAX_REQUEST_BYTES {
+                let _ = inner.send(Message::err(
+                    id,
+                    WireError::new(ErrorCode::TooLarge, "Requests are at most 64 KiB."),
+                ));
+                return true;
+            }
+            let (inner, host) = (inner.clone(), host.clone());
+            let spawned = std::thread::Builder::new()
+                .name("plugin-host-call".into())
+                .spawn(move || {
+                    let params = params.unwrap_or_else(|| json!({}));
+                    let answer = match host.call(&inner.key, &method, params) {
+                        Ok(result) => Message::ok(id, result),
+                        Err(error) => Message::err(id, error),
+                    };
+                    let _ = inner.send(answer);
+                });
+            if spawned.is_err() {
+                return false;
+            }
+        }
+        Message::Evt { event, payload, .. } => {
+            let payload = payload.unwrap_or(Value::Null);
+            match event.as_str() {
+                "log" => {
+                    let level = payload["level"].as_str().unwrap_or("info");
+                    let message = payload["message"].as_str().unwrap_or_default();
+                    inner.log(format!("{level}: {message}"));
+                }
+                // `plugin-host` ended this plugin's runtime on its own.
+                "plugin.exited" if matches!(inner.link, Link::Shared(_)) => {
+                    let reason = payload["reason"].as_str().unwrap_or("it stopped");
+                    inner.log(format!("socode: the plugin was stopped: {reason}"));
+                    return false;
+                }
+                _ => host.event(&inner.key, &event, payload),
+            }
+        }
+        // Host calls are short; a cancel arriving after one finished
+        // has nothing to stop.
+        Message::Cancel { .. } => {}
+    }
+    true
 }
 
 fn read_loop(inner: Arc<Inner>, host: Arc<dyn Host>, stdout: std::process::ChildStdout) {
@@ -456,10 +584,6 @@ fn read_loop(inner: Arc<Inner>, host: Arc<dyn Host>, stdout: std::process::Child
                 break;
             }
         };
-        if body.len() > MAX_RESULT_BYTES {
-            inner.log("socode: the plugin sent a frame over 1 MiB; stopped");
-            break;
-        }
         let message = match Message::parse(&body) {
             Ok(message) => message,
             Err(error) => {
@@ -467,63 +591,255 @@ fn read_loop(inner: Arc<Inner>, host: Arc<dyn Host>, stdout: std::process::Child
                 break;
             }
         };
-        match message {
-            Message::Res {
-                id, result, error, ..
-            } => {
-                let reply = inner.pending.lock().ok().and_then(|mut p| p.remove(&id));
-                if let Some(reply) = reply {
-                    let _ = reply.send(match error {
-                        Some(error) => Err(error),
-                        None => Ok(result.unwrap_or(Value::Null)),
-                    });
-                }
-            }
-            Message::Req {
-                id, method, params, ..
-            } => {
-                if body.len() > MAX_REQUEST_BYTES {
-                    let _ = inner.send(&Message::err(
-                        id,
-                        WireError::new(ErrorCode::TooLarge, "Requests are at most 64 KiB."),
-                    ));
-                    continue;
-                }
-                let (inner, host) = (inner.clone(), host.clone());
-                let spawned = std::thread::Builder::new()
-                    .name("plugin-host-call".into())
-                    .spawn(move || {
-                        let params = params.unwrap_or_else(|| json!({}));
-                        let answer = match host.call(&inner.key, &method, params) {
-                            Ok(result) => Message::ok(id, result),
-                            Err(error) => Message::err(id, error),
-                        };
-                        let _ = inner.send(&answer);
-                    });
-                if spawned.is_err() {
-                    break;
-                }
-            }
-            Message::Evt { event, payload, .. } => {
-                let payload = payload.unwrap_or(Value::Null);
-                if event == "log" {
-                    let level = payload["level"].as_str().unwrap_or("info");
-                    let message = payload["message"].as_str().unwrap_or_default();
-                    inner.log(format!("{level}: {message}"));
-                } else {
-                    host.event(&inner.key, &event, payload);
-                }
-            }
-            // Host calls are short; a cancel arriving after one finished
-            // has nothing to stop.
-            Message::Cancel { .. } => {}
+        if !dispatch(&inner, &host, body.len(), message) {
+            break;
         }
     }
     inner.ended();
-    if let Some(mut child) = inner.child.lock().ok().and_then(|mut c| c.take()) {
-        crate::process::terminate(&mut child);
+    if let Link::Process { child, .. } = &inner.link {
+        if let Some(mut child) = child.lock().ok().and_then(|mut c| c.take()) {
+            crate::process::terminate(&mut child);
+        }
     }
     host.exited(&inner.key);
+}
+
+/// A connection to a `plugin-host`: what [`set_launcher`] makes.
+pub struct Connection {
+    pub reader: Box<dyn Read + Send>,
+    pub writer: Box<dyn Write + Send>,
+    /// The process, when there is one, reaped once the connection closes.
+    pub child: Option<Child>,
+}
+
+/// Makes a connection to a new `plugin-host`.
+pub type Launcher = fn() -> std::io::Result<Connection>;
+
+static LAUNCHER: RwLock<Launcher> = RwLock::new(launch_plugin_host);
+
+/// Replaces how `plugin-host` starts (tests run it on a thread).
+pub fn set_launcher(launcher: Launcher) {
+    if let Ok(mut current) = LAUNCHER.write() {
+        *current = launcher;
+    }
+}
+
+/// Starts this binary as `plugin-host`. Its environment holds nothing of the
+/// user's: plugin code reaches the world only through host methods.
+fn launch_plugin_host() -> std::io::Result<Connection> {
+    let exe = std::env::current_exe()?;
+    let mut command = Command::new(exe);
+    command
+        .arg("plugin-host")
+        .current_dir(std::env::temp_dir())
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in ["HOME", "TMPDIR", "LANG"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    crate::process::isolate(&mut command);
+    let mut child = crate::process::spawn(&mut command)?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdout"))?;
+    let stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| std::io::Error::other("no stdin"))?;
+    if let Some(stderr) = child.stderr.take() {
+        let _ = std::thread::Builder::new()
+            .name("plugin-host-stderr".into())
+            .spawn(move || {
+                let mut reader = BufReader::new(stderr);
+                let mut line = Vec::new();
+                while matches!(
+                    wire::read_line_capped(&mut reader, &mut line, LOG_LINE_BYTES),
+                    Ok(n) if n > 0
+                ) {
+                    eprintln!("{}", String::from_utf8_lossy(&line).trim_end());
+                }
+            });
+    }
+    Ok(Connection {
+        reader: Box::new(stdout),
+        writer: Box::new(stdin),
+        child: Some(child),
+    })
+}
+
+/// `plugin-host` processes by group: `shared`, or `isolated:<key>` for a
+/// plugin with `isolate: true`.
+static PROCESSES: LazyLock<Mutex<HashMap<String, Arc<ScriptProcess>>>> =
+    LazyLock::new(Default::default);
+
+/// One `plugin-host` and the script plugins it runs. It starts with the
+/// first of them and is closed when the last one stops.
+pub struct ScriptProcess {
+    group: String,
+    open: AtomicBool,
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    child: Mutex<Option<Child>>,
+    plugins: Mutex<HashMap<String, (Arc<Inner>, Arc<dyn Host>)>>,
+}
+
+impl ScriptProcess {
+    /// A worker for `spec` in its group's `plugin-host`, started if needed.
+    fn attach(spec: &Spec, host: Arc<dyn Host>) -> Result<Arc<Inner>, String> {
+        let group = if spec.manifest.isolate {
+            format!("isolated:{}", spec.key)
+        } else {
+            "shared".to_owned()
+        };
+        let mut processes = PROCESSES.lock().map_err(|_| "plugins are stuck")?;
+        let process = match processes
+            .get(&group)
+            .filter(|p| p.open.load(Ordering::SeqCst))
+        {
+            Some(process) => process.clone(),
+            None => {
+                let process = Self::launch(group.clone())?;
+                processes.insert(group, process.clone());
+                process
+            }
+        };
+        let inner = Arc::new(Inner::new(&spec.key, Link::Shared(process.clone())));
+        if let Ok(mut plugins) = process.plugins.lock() {
+            plugins.insert(spec.key.clone(), (inner.clone(), host));
+        }
+        Ok(inner)
+    }
+
+    fn launch(group: String) -> Result<Arc<Self>, String> {
+        let launcher = *LAUNCHER.read().map_err(|_| "plugins are stuck")?;
+        let connection = launcher().map_err(|e| format!("The plugin host did not start: {e}"))?;
+        let process = Arc::new(ScriptProcess {
+            group,
+            open: AtomicBool::new(true),
+            writer: Mutex::new(Some(connection.writer)),
+            child: Mutex::new(connection.child),
+            plugins: Mutex::new(HashMap::new()),
+        });
+        let reader_process = process.clone();
+        let reader = connection.reader;
+        std::thread::Builder::new()
+            .name("plugin-host-reader".into())
+            .spawn(move || reader_process.read_loop(reader))
+            .map_err(|e| e.to_string())?;
+        Ok(process)
+    }
+
+    fn send(&self, body: &[u8]) -> Result<(), WireError> {
+        let mut writer = self.writer.lock().map_err(|_| unavailable())?;
+        let Some(writer) = writer.as_mut() else {
+            return Err(unavailable());
+        };
+        wire::write_message(writer, body).map_err(|_| unavailable())
+    }
+
+    /// Forgets a stopped worker; closes the process after its last one.
+    fn detach(&self, inner: &Arc<Inner>) {
+        let Ok(mut processes) = PROCESSES.lock() else {
+            return;
+        };
+        let empty = match self.plugins.lock() {
+            Ok(mut plugins) => {
+                if plugins
+                    .get(&inner.key)
+                    .is_some_and(|(attached, _)| Arc::ptr_eq(attached, inner))
+                {
+                    plugins.remove(&inner.key);
+                }
+                plugins.is_empty()
+            }
+            Err(_) => false,
+        };
+        if empty {
+            self.close(&mut processes);
+        }
+    }
+
+    /// Ends the connection: `plugin-host` exits when its stdin closes.
+    fn close(&self, processes: &mut HashMap<String, Arc<ScriptProcess>>) {
+        self.open.store(false, Ordering::SeqCst);
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
+        }
+        if processes
+            .get(&self.group)
+            .is_some_and(|p| std::ptr::eq(Arc::as_ptr(p), self))
+        {
+            processes.remove(&self.group);
+        }
+        if let Some(mut child) = self.child.lock().ok().and_then(|mut c| c.take()) {
+            // Reaped off the caller's thread; killed if it lingers.
+            let _ = std::thread::Builder::new()
+                .name("plugin-host-reap".into())
+                .spawn(move || {
+                    for _ in 0..20 {
+                        if matches!(child.try_wait(), Ok(Some(_))) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    crate::process::terminate(&mut child);
+                });
+        }
+    }
+
+    fn read_loop(self: Arc<Self>, reader: Box<dyn Read + Send>) {
+        let mut reader = BufReader::new(reader);
+        loop {
+            let body = match wire::read_message(&mut reader) {
+                Ok(Some(body)) => body,
+                Ok(None) => break,
+                Err(error) => {
+                    eprintln!("plugins: the plugin host broke the protocol: {error}");
+                    break;
+                }
+            };
+            let message = match Message::parse(&body) {
+                Ok(message) => message,
+                Err(error) => {
+                    eprintln!("plugins: the plugin host broke the protocol: {error}");
+                    break;
+                }
+            };
+            let Some(key) = message.plugin().map(str::to_owned) else {
+                continue;
+            };
+            // A late frame of a plugin that stopped is dropped.
+            let Some((inner, host)) = self.plugins.lock().ok().and_then(|p| p.get(&key).cloned())
+            else {
+                continue;
+            };
+            if !dispatch(&inner, &host, body.len(), message) {
+                inner.ended();
+                self.detach(&inner);
+                host.exited(&key);
+            }
+        }
+        // The process is gone: each of its plugins crashed.
+        let attached: Vec<(Arc<Inner>, Arc<dyn Host>)> = self
+            .plugins
+            .lock()
+            .map(|mut p| p.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        if let Ok(mut processes) = PROCESSES.lock() {
+            self.close(&mut processes);
+        }
+        for (inner, host) in attached {
+            if inner.alive.load(Ordering::SeqCst) {
+                inner.log("socode: the plugin host stopped");
+            }
+            inner.ended();
+            host.exited(&inner.key);
+        }
+    }
 }
 
 /// A worker's own data folder.

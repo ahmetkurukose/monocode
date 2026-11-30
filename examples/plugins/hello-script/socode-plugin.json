@@ -1,0 +1,23 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-script",
+  "name": "Hello Script",
+  "version": "0.1.0",
+  "description": "A script plugin with no build step: a command, a counter in its storage, a status item, a timer and a notification.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "commands": [{ "id": "say-hi", "title": "Hello Script: Say hi" }],
+    "statusItems": [
+      { "id": "count", "text": "Hello JS", "tooltip": "Times Hello Script said hi", "command": "say-hi" }
+    ]
+  },
+  "capabilities": [
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" },
+    { "kind": "workspace:read" }
+  ]
+}

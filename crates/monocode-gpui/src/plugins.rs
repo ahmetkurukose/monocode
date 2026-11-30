@@ -51,8 +51,8 @@ pub(crate) struct EditorChoice {
 }
 
 /// What starting each active plugin's worker needs: plugins whose
-/// contributions are served by a worker and whose tier runs one. `script`
-/// workers (QuickJS) come later; until then only `native` ones start.
+/// contributions are served by a worker and whose tier runs one (`script`
+/// in the shared plugin host, `native` as its own program).
 fn worker_specs(data_dir: &std::path::Path, cx: &App) -> Vec<monocode_core::plugin_worker::Spec> {
     let Some(plugins) = cx.try_global::<Plugins>() else {
         return Vec::new();
@@ -62,10 +62,7 @@ fn worker_specs(data_dir: &std::path::Path, cx: &App) -> Vec<monocode_core::plug
         .iter()
         .filter(|p| p.active())
         .filter_map(|p| Some((p, p.manifest()?)))
-        .filter(|(_, m)| {
-            m.execution == monocode_core::plugins::socode_plugins::Tier::Native
-                && m.contributes.needs_worker()
-        })
+        .filter(|(_, m)| m.execution.has_worker() && m.contributes.needs_worker())
         .map(|(plugin, manifest)| monocode_core::plugin_worker::Spec {
             key: plugin.key().to_owned(),
             root: plugin.discovered.root.clone(),
@@ -204,10 +201,10 @@ impl Plugins {
             .collect()
     }
 
-    /// Commands active native plugins run in their workers.
+    /// Commands active script and native plugins run in their workers.
     pub(crate) fn handler_commands(&self) -> Vec<HandlerCommand> {
         self.active()
-            .filter(|(_, m)| m.execution == monocode_core::plugins::socode_plugins::Tier::Native)
+            .filter(|(_, m)| m.execution.has_worker())
             .flat_map(|(key, manifest)| {
                 manifest
                     .contributes
@@ -383,8 +380,8 @@ fn apply(
         watch_dev_folders(folders, cx);
     }
     crate::settings::reapply_keybindings(cx);
-    // Workers of active native plugins: started when needed, stopped when
-    // their plugin goes.
+    // Workers of active script and native plugins: started when needed,
+    // stopped when their plugin goes.
     if !cx.has_global::<crate::plugin_workers::Workers>() {
         crate::plugin_workers::init(data_dir.clone(), cx);
     }

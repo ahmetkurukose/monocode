@@ -180,12 +180,6 @@ impl SettingsView {
                     0.6,
                 ));
             }
-            if m.execution == monocode_core::plugins::socode_plugins::Tier::Script {
-                details = details.child(small(
-                    "This SOCode does not run script plugins yet; its code will not start.".into(),
-                    0.5,
-                ));
-            }
         }
         // A worker's state, once the plugin is on.
         if plugin.active()

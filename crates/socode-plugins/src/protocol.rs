@@ -100,6 +100,28 @@ impl Message {
         }
     }
 
+    /// The plugin a multiplexed frame belongs to.
+    pub fn plugin(&self) -> Option<&str> {
+        match self {
+            Message::Req { plugin, .. }
+            | Message::Res { plugin, .. }
+            | Message::Evt { plugin, .. }
+            | Message::Cancel { plugin, .. } => plugin.as_deref(),
+        }
+    }
+
+    /// The same message addressed to `key` (one `plugin-host` pipe carries
+    /// several plugins).
+    pub fn with_plugin(mut self, key: &str) -> Self {
+        match &mut self {
+            Message::Req { plugin, .. }
+            | Message::Res { plugin, .. }
+            | Message::Evt { plugin, .. }
+            | Message::Cancel { plugin, .. } => *plugin = Some(key.to_owned()),
+        }
+        self
+    }
+
     /// Parses one frame's body. A wrong envelope version, an unknown kind or
     /// unknown fields are protocol errors (the connection closes).
     pub fn parse(body: &[u8]) -> Result<Self, String> {

@@ -1,8 +1,9 @@
 //! Running plugin workers in the app (docs/native/plugins/architecture.md):
-//! starts active `native` plugins' workers when something needs them (a
-//! command, or at once for plugins with status items), restarts a crashed
-//! resident one a few times, stops removed ones, and does what workers ask
-//! on screen (notices, the clipboard, status items in the footer).
+//! starts active `script` and `native` plugins' workers when something
+//! needs them (a command, or at once for plugins with status items),
+//! restarts a crashed resident one a few times, stops removed ones, and does
+//! what workers ask on screen (notices, the clipboard, status items in the
+//! footer).
 //!
 //! The workers themselves are `monocode_core::plugin_worker`; their calls
 //! are gated in `monocode_core::plugin_host`.

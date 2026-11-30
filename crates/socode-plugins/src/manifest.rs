@@ -158,7 +158,7 @@ pub struct Artifact {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Limits {
     /// QuickJS heap for a script plugin, 16–256 MiB (default 64).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "memoryMiB", skip_serializing_if = "Option::is_none")]
     pub memory_mib: Option<u32>,
 }
 
@@ -676,6 +676,23 @@ mod tests {
     fn declared_tier_must_cover_contributions() {
         let json = LAUNCHPAD.replace("\"execution\": \"native\"", "\"execution\": \"web\"");
         assert!(Manifest::parse(&json).unwrap().validate().is_err());
+    }
+
+    #[test]
+    fn script_plugins_set_their_heap_as_memory_mib() {
+        let script = |limits: &str| {
+            format!(
+                r#"{{"manifestVersion":1,"id":"s","name":"S","version":"1.0.0",
+                    "engines":{{"socode":">=0.16.0"}},"execution":"script","pluginApi":1,
+                    "main":"main.js","contributes":{{"commands":[{{"id":"a","title":"A"}}]}}{limits}}}"#
+            )
+        };
+        let manifest = Manifest::parse(&script(r#","limits":{"memoryMiB":128}"#)).unwrap();
+        manifest.validate().unwrap();
+        assert_eq!(manifest.memory_mib(), 128);
+        assert_eq!(Manifest::parse(&script("")).unwrap().memory_mib(), 64);
+        let small = Manifest::parse(&script(r#","limits":{"memoryMiB":8}"#)).unwrap();
+        assert!(small.validate().is_err());
     }
 
     #[test]
