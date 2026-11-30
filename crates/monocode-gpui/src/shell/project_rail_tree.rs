@@ -16,11 +16,12 @@ pub(super) const NESTED_INDENT: f32 = 38.;
 /// The space between two projects' cards.
 pub(super) const CARD_GAP: f32 = 6.;
 /// The apps a project's row offers, in order: preference name, view, icon.
-const PROJECT_APPS: [(&str, AppView, &str); 4] = [
+const PROJECT_APPS: [(&str, AppView, &str); 5] = [
     ("inbox", AppView::Inbox, "inbox"),
     ("notes", AppView::Notes, "note"),
     ("database", AppView::Database, "database"),
     ("api", AppView::Api, "api"),
+    ("redis", AppView::Redis, "redis"),
 ];
 
 /// A plain tooltip for the rail's app icons.

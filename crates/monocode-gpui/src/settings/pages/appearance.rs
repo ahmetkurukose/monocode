@@ -311,6 +311,7 @@ impl SettingsView {
             ("project-app-notes", "notes", "Notes"),
             ("project-app-database", "database", "Database"),
             ("project-app-api", "api", "API"),
+            ("project-app-redis", "redis", "Redis"),
         ];
         let controls = apps
             .into_iter()

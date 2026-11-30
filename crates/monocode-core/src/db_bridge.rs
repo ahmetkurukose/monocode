@@ -431,7 +431,8 @@ fn visible(cwd: &str) -> Result<Vec<DataSource>, String> {
     Ok(DataSourceStore::new(&dir()?)
         .load()
         .into_iter()
-        .filter(|s| s.mcp != McpAccess::Off && s.in_project(cwd))
+        // Redis is not offered to agents yet (docs/native/redis.md).
+        .filter(|s| s.mcp != McpAccess::Off && !s.is_redis() && s.in_project(cwd))
         .collect())
 }
 
@@ -728,6 +729,7 @@ fn single_statement(kind: DbKind, statement: Option<&str>) -> Result<String, Str
             }
             Ok(statement.to_owned())
         }
+        DbKind::Redis => Err("Redis data sources are not available to agents yet.".into()),
     }
 }
 
@@ -919,7 +921,7 @@ impl Request {
     fn schema(&self) -> String {
         self.schema.clone().unwrap_or_else(|| match self.kind {
             DbKind::Postgres => "public".to_owned(),
-            DbKind::MongoDb => self.default_db.clone(),
+            DbKind::MongoDb | DbKind::Redis => self.default_db.clone(),
         })
     }
 
@@ -938,7 +940,7 @@ impl Request {
                         .into_iter()
                         .filter_map(|row| row.into_iter().next().flatten())
                         .collect(),
-                    Connection::Mongo(_) => conn.schemas(false).await?,
+                    Connection::Mongo(_) | Connection::Redis(_) => conn.schemas(false).await?,
                 };
                 let count = names.len();
                 Ok(Answer::json(json!({"databases": names}), Some(count)))
@@ -949,7 +951,7 @@ impl Request {
                 let key = match self.kind {
                     DbKind::Postgres => "schemas",
                     // MongoDB has no schemas: a database plays their part.
-                    DbKind::MongoDb => "databases",
+                    DbKind::MongoDb | DbKind::Redis => "databases",
                 };
                 let mut out = json!({});
                 out[key] = names.into();

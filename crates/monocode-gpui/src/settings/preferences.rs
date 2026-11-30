@@ -205,6 +205,7 @@ impl Default for Preferences {
                 "notes".into(),
                 "database".into(),
                 "api".into(),
+                "redis".into(),
             ],
             project_apps_rev: PROJECT_APPS_REV,
             ui_scale: 100,
@@ -263,7 +264,8 @@ impl Default for Preferences {
 }
 
 /// 1: the API app.
-const PROJECT_APPS_REV: u32 = 1;
+/// 2: the Redis app.
+const PROJECT_APPS_REV: u32 = 2;
 /// 1: the explorer shows ignored files by default.
 const SHOW_EXCLUDED_FILES_REV: u32 = 1;
 /// 1: external CDP connections became on by default.
@@ -297,6 +299,9 @@ impl Preferences {
         if self.project_apps_rev < 1 {
             self.set_project_app_shown("api", true);
         }
+        if self.project_apps_rev < 2 {
+            self.set_project_app_shown("redis", true);
+        }
         self.project_apps_rev = PROJECT_APPS_REV;
         if self.show_excluded_files_rev < 1 {
             self.show_excluded_files = true;
@@ -320,7 +325,7 @@ impl Preferences {
         }
         // Keep one order on disk whatever order they were switched in.
         let rank = |a: &String| {
-            ["inbox", "notes", "database", "api"]
+            ["inbox", "notes", "database", "api", "redis"]
                 .iter()
                 .position(|x| x == a)
         };
@@ -456,7 +461,10 @@ mod decoration_tests {
             serde_json::from_str(r#"{"project_apps":["inbox","notes","database"]}"#).unwrap();
         assert!(!saved.project_app_shown("api"));
         saved.migrate();
-        assert_eq!(saved.project_apps, ["inbox", "notes", "database", "api"]);
+        assert_eq!(
+            saved.project_apps,
+            ["inbox", "notes", "database", "api", "redis"]
+        );
         // Switching it off afterwards sticks across the next load.
         saved.set_project_app_shown("api", false);
         let mut again: Preferences =

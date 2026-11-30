@@ -51,6 +51,8 @@ flate2 = "1"
 tokio-postgres = "0.7"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mongodb = "3"
+# Redis data sources (db::redis): one standalone server per source.
+redis = { version = "1.8", default-features = false, features = ["tokio-comp", "acl"] }
 # The external CDP endpoint's WebSocket framing (browser::proxy); the
 # handshake is ours, so no `handshake` feature.
 tungstenite = { version = "0.30", default-features = false }

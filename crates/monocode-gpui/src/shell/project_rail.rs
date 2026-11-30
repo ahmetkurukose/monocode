@@ -896,6 +896,7 @@ impl Shell {
                     ("Automations", "zap"),
                     ("Database", "database"),
                     ("API", "api"),
+                    ("Redis", "redis"),
                 ]
                 .into_iter()
                 // With the tree each project carries these apps on its row.
@@ -911,6 +912,7 @@ impl Shell {
                     "Automations" => self.workspace.sidebar_automations_visible,
                     "Database" => self.workspace.sidebar_database_visible,
                     "API" => self.workspace.sidebar_api_visible,
+                    "Redis" => self.workspace.sidebar_redis_visible,
                     _ => true,
                 })
                 .map(|(label, glyph)| {
@@ -953,6 +955,7 @@ impl Shell {
                             "Automations" => this.open_automations(w, cx),
                             "Database" => this.open_database(w, cx),
                             "API" => this.open_api(w, cx),
+                            "Redis" => this.open_redis(w, cx),
                             _ => (),
                         }))
                 }),
@@ -1164,6 +1167,10 @@ impl Shell {
                         self.workspace.sidebar_database_visible,
                     ),
                     (workspace::AppView::Api, self.workspace.sidebar_api_visible),
+                    (
+                        workspace::AppView::Redis,
+                        self.workspace.sidebar_redis_visible,
+                    ),
                 ]
                 .into_iter()
                 .filter(|(_, v)| *v)
@@ -1181,6 +1188,7 @@ impl Shell {
                             workspace::AppView::Automations => "rail-automations",
                             workspace::AppView::Database => "rail-database",
                             workspace::AppView::Api => "rail-api",
+                            workspace::AppView::Redis => "rail-redis",
                         },
                         view.label(),
                         glyph,

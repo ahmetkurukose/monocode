@@ -72,6 +72,7 @@ impl AssetSource for Assets {
    "inbox"=>include_bytes!("../assets/inbox.svg"),
    "database"=>include_bytes!("../assets/database.svg"),
    "api"=>include_bytes!("../assets/api.svg"),
+   "redis"=>include_bytes!("../assets/redis.svg"),
    "db-table"=>include_bytes!("../assets/db-table.svg"),
    "db-key"=>include_bytes!("../assets/db-key.svg"),
    "db-column"=>include_bytes!("../assets/db-column.svg"),
