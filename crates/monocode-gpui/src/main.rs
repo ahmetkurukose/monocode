@@ -81,6 +81,7 @@ mod particle_text;
 mod phase_tile;
 mod pickers;
 mod plugin_editors;
+mod plugin_api;
 mod plugin_dev;
 mod plugin_workers;
 mod plugins;

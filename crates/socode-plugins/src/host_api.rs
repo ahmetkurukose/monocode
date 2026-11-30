@@ -56,7 +56,55 @@ pub const METHODS: &[Method] = &[
     method("secrets.get", Some(Kind::Secrets), false),
     method("secrets.set", Some(Kind::Secrets), true),
     method("secrets.delete", Some(Kind::Secrets), true),
+    // Served by the app's UI side (`monocode-gpui` `plugin_api`).
+    method("project.list", Some(Kind::WorkspaceRead), false),
+    method("workspace.openFile", Some(Kind::WorkspaceWrite), true),
+    method("workspace.reveal", Some(Kind::WorkspaceWrite), true),
+    method("workspace.openUrl", Some(Kind::BrowserOpen), true),
+    method("terminal.open", Some(Kind::TerminalOpen), true),
+    // `terminal:open` (own terminals) or `terminal:read` (all): the
+    // handler decides.
+    method("terminal.list", None, false),
+    // `terminal:open` for its own terminals, `terminal:send` for others.
+    method("terminal.send", None, true),
+    method("terminal.read", Some(Kind::TerminalRead), false),
+    method("terminal.focus", Some(Kind::TerminalOpen), true),
+    method("terminal.close", Some(Kind::TerminalOpen), true),
+    method("run.list", Some(Kind::RunRead), false),
+    method("run.output", Some(Kind::RunRead), false),
+    method("run.start", Some(Kind::RunControl), true),
+    method("run.stop", Some(Kind::RunControl), true),
+    method("code.diagnostics", Some(Kind::CodeRead), false),
+    method("code.symbols", Some(Kind::CodeRead), false),
+    method("code.definition", Some(Kind::CodeRead), false),
+    method("code.references", Some(Kind::CodeRead), false),
+    method("code.hover", Some(Kind::CodeRead), false),
+    method("editor.documents", Some(Kind::EditorRead), false),
+    method("editor.read", Some(Kind::EditorRead), false),
+    method("editor.edit", Some(Kind::EditorWrite), true),
+    method("editor.decorate", Some(Kind::EditorWrite), true),
+    method("agents.providers", Some(Kind::AgentRead), false),
+    method("agents.sessions", Some(Kind::AgentRead), false),
+    method("agents.launch", Some(Kind::AgentLaunch), true),
+    method("agents.send", Some(Kind::AgentLaunch), true),
 ];
+
+/// Namespaces whose methods the app's UI side serves (on its main thread).
+pub const UI_NAMESPACES: &[&str] = &[
+    "project.",
+    "workspace.",
+    "terminal.",
+    "run.",
+    "code.",
+    "editor.",
+    "agents.",
+];
+
+/// Whether the app's UI side serves `method` (everything else is served
+/// by `plugin_host` itself).
+pub fn served_by_ui(method: &str) -> bool {
+    method != "workspace.readContext" && UI_NAMESPACES.iter().any(|ns| method.starts_with(ns))
+}
 
 pub fn find(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.name == name)
@@ -144,9 +192,7 @@ mod tests {
             ErrorCode::NotPermitted
         );
         assert_eq!(
-            gate("terminal.open", Tier::Native, &storage)
-                .unwrap_err()
-                .code,
+            gate("made.up", Tier::Native, &storage).unwrap_err().code,
             ErrorCode::UnknownMethod
         );
         assert!(gate("statusItem.update", Tier::Script, &[]).is_ok());

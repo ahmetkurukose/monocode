@@ -38,6 +38,22 @@ pub trait App: Send + Sync {
     fn status_item(&self, key: &str, id: &str, update: Value);
     /// Any other event a worker sent.
     fn event(&self, key: &str, event: &str, payload: Value);
+    /// A host method the app's UI side serves (`host_api::served_by_ui`):
+    /// terminals, runs, editors, code intelligence, agents, the workspace.
+    /// The gate has passed; scopes and params are the app's to check.
+    fn call(
+        &self,
+        key: &str,
+        method: &str,
+        params: Value,
+        granted: &Granted,
+    ) -> Result<Value, WireError> {
+        let _ = (key, params, granted);
+        Err(WireError::new(
+            ErrorCode::UnknownMethod,
+            format!("SOCode does not serve \"{method}\" here"),
+        ))
+    }
     fn exited(&self, key: &str);
 }
 
@@ -228,6 +244,7 @@ impl Host for HostApi {
                 Ok(json!({}))
             }
             "workspace.readContext" => Ok(self.app.context()),
+            m if host_api::served_by_ui(m) => self.app.call(key, m, params.clone(), &granted),
             m if m.starts_with("fs.") => {
                 fs::call(m, &params, &granted.capabilities, &self.roots(key))
             }

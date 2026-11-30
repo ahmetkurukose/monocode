@@ -17,6 +17,7 @@ use gpui::{App, ClipboardItem, Global, SharedString};
 use monocode_core::plugin_host::{self, Granted, HostApi};
 use monocode_core::plugin_worker::{self, Spec, Worker};
 use monocode_core::plugins::socode_plugins::host_api::may_receive;
+use monocode_core::plugins::socode_plugins::protocol::{ErrorCode, WireError};
 use serde_json::{Value, json};
 
 use crate::code_editor::{DocumentEvent, DocumentInfo, HubEvent};
@@ -28,6 +29,8 @@ const BACKOFF: [Duration; 3] = [
     Duration::from_secs(2),
     Duration::from_secs(5),
 ];
+/// How long a UI-side host call may take (a run's output, an agent launch).
+const UI_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// A worker nothing needs (no status item) stops after this long without a
 /// command or an event. `Instant` does not count time the Mac slept.
 const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
@@ -55,6 +58,8 @@ enum Ask {
         update: Value,
     },
     Exited(String),
+    /// A host method the UI side serves (`plugin_api`).
+    Call(crate::plugin_api::Request),
 }
 
 /// The app side of worker calls: hands everything to the main thread.
@@ -115,6 +120,41 @@ impl plugin_host::App for AppSide {
         });
     }
     fn event(&self, _key: &str, _event: &str, _payload: Value) {}
+    /// Hands the call to the main thread and waits for its answer (this runs
+    /// on a worker's host-call thread, never the main one).
+    fn call(
+        &self,
+        key: &str,
+        method: &str,
+        params: Value,
+        granted: &Granted,
+    ) -> Result<Value, WireError> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        let request = crate::plugin_api::Request::new(
+            key.to_owned(),
+            method.to_owned(),
+            params,
+            granted.clone(),
+            reply,
+        );
+        if self.asks.try_send(Ask::Call(request)).is_err() {
+            return Err(WireError::new(
+                ErrorCode::Unavailable,
+                "SOCode is quitting.",
+            ));
+        }
+        match answer.recv_timeout(UI_CALL_TIMEOUT) {
+            Ok(result) => result,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(WireError::new(
+                ErrorCode::Timeout,
+                format!("SOCode did not finish {method} in time."),
+            )),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(WireError::new(
+                ErrorCode::Unavailable,
+                format!("SOCode dropped {method}."),
+            )),
+        }
+    }
     fn exited(&self, key: &str) {
         let _ = self.asks.try_send(Ask::Exited(key.into()));
     }
@@ -260,6 +300,7 @@ fn handle(ask: Ask, cx: &mut App) {
             register_chip(&key, &id, cx);
         }
         Ask::Exited(key) => exited(key, cx),
+        Ask::Call(request) => crate::plugin_api::call(request, cx),
     }
 }
 
