@@ -707,6 +707,38 @@ impl Shell {
         window.defer(cx, move |window, cx| (chip.pick)(&action, window, cx));
     }
 
+    // Plugin surfaces (`plugin_views::surfaces`).
+
+    /// Switches to `mode`, a plugin's mode pinned or not.
+    pub(crate) fn plugin_set_mode(
+        &mut self,
+        mode: crate::modes::AppMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_mode(mode, window, cx);
+    }
+
+    /// Opens a plugin title tab (`plugin:<key>/<panel id>`) in the current
+    /// scope, or shows the open one. Returns its pane.
+    pub(crate) fn plugin_open_tab(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> i64 {
+        let view = crate::workspace::TitleTab::Plugin(id);
+        self.open_view_tab(view, super::tab_router::OpenIn::default(), window, cx)
+    }
+
+    /// The mode bar's plugin pins changed from outside the bar.
+    pub(crate) fn plugin_modes_changed(&mut self, cx: &mut Context<Self>) {
+        self.mode_slide = None;
+        self.persist(cx);
+        self.invalidate_chrome(cx);
+        cx.notify();
+    }
+
     // Right panel tabs.
 
     pub(crate) fn reveal_panel_tab(

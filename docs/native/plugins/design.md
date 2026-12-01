@@ -656,6 +656,46 @@ P0, to do (smaller follow-ups):
 - [ ] `keybindings` to a plugin's own commands and `when: view:<id>` (need
       workers and views, P2–P3).
 
+P3, done:
+
+- [x] `socode_plugins::ui`: catalog v1 (45 components), the iterative tree
+      parser with every limit and degrade rule of ui.md §11, patches, the
+      view model (revisions, acks, resync, `$edit`), table and tree sources
+      and log rings.
+- [x] `monocode-gpui` `plugin_views`: views opened, shown, hidden and closed
+      with `view.*`, renders acked, views reopened when a worker restarts;
+      every catalog component drawn with SOCode's controls (layout,
+      content, forms, `List`/`Table`/`Tree` on `uniform_list`, `LogView`,
+      `CodeView`, `DiffView` (the app's own), `Terminal`); streams with
+      `seq` and credit; `ui.dialog` / `ui.confirm`.
+- [x] Surfaces: `AppMode::Plugin` (an interned id, so `AppMode` stays
+      `Copy`; saved as its `plugin:<key>/<id>` string), pins in the mode bar
+      (`plugins.modePins`), unpinned modes from the palette, Everywhere and
+      the bar's `+` menu; right-panel, dock and title-tab panels (title tabs
+      in `Workspace::plugin_tabs`); a mode keeps its worker running unless
+      "stop when hidden" (`plugins.keepWarm.<key>`); `view:<id>`
+      keybindings in the view's key context; saved view state
+      (`plugins.viewState.<key>/<contribution>`).
+- [x] SDKs: views, sources and streams in the script runtime (`prelude.js`,
+      with a JSX runtime in `@socode/plugin`) and in `socode-plugin-go`;
+      examples `hello-panel` (script) and the `hello` mode of `hello-go`.
+- [x] `plugin check` / `plugin_check`: headless, with scenarios
+      (`<view>.check.json`); `plugin open <key|dir> --view <id>` opens a
+      mode or panel in the running app.
+
+P3, smaller follow-ups:
+
+- [ ] `plugin shot` (an offscreen PNG of a view).
+- [ ] Tree dialogs (`ui.dialog` with a tree), `ui.closeView`; Markdown
+      `onLink`; a `Terminal` byte stream through the real emulator (today a
+      coloured line display); DiffView `onFileChange` and a full
+      `onLineComment` payload; context menus drawn for `onContextMenu`.
+- [ ] Settings → Keybindings lists view-scoped plugin bindings; disabled
+      commands greyed in the palette; the focused node's path in
+      `command.invoke`; panels reopened after a restart; one dock panel per
+      project.
+- [ ] Launchpad GUI (the P3 proof), in the `socradar` repository.
+
 ## 15. Phases
 
 | Phase | Delivers | Proven by |

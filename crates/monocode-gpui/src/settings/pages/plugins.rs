@@ -228,6 +228,12 @@ impl SettingsView {
         {
             details = details.child(self.plugin_settings(&key, &m.contributes.settings, cx));
         }
+        // Its modes: their place on the mode bar, and "stop when hidden".
+        if plugin.active()
+            && let Some(modes) = crate::plugin_views::surfaces::settings::card(&key, cx)
+        {
+            details = details.child(modes);
+        }
 
         let mut buttons = div().flex().flex_shrink_0().items_center().gap_2();
         // Installing a theme only offers it; one click here applies it.

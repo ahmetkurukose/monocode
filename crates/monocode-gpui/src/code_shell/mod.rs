@@ -60,6 +60,7 @@ pub(crate) fn frame(shell: &mut Shell, window: &mut Window, cx: &mut Context<She
     shell.publish_code_settings_once(cx);
     shell.place_dock_tabs(cx);
     context::track(shell, cx);
+    crate::plugin_views::surfaces::frame(shell, window, cx);
 }
 
 /// Runs `f` on the shell. `None` before the window has drawn. Must not be

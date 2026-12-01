@@ -172,6 +172,10 @@ impl Shell {
             window.focus(&view.focus_handle(cx), cx);
             return;
         }
+        if matches!(self.workspace.view_panes.get(&pane), Some(TitleTab::Plugin(_))) {
+            crate::plugin_views::surfaces::focus_tab(pane, window, cx);
+            return;
+        }
         self.focus_app_view(window, cx);
     }
 
@@ -206,6 +210,12 @@ impl Shell {
                 self.ensure_app_entity(view, window, cx);
                 self.app_view_element(view)
             }
+            Some(TitleTab::Plugin(id)) => Some(crate::plugin_views::surfaces::tab_body(
+                pane,
+                &id,
+                &self.workspace,
+                cx,
+            )),
             _ => None,
         };
         div()

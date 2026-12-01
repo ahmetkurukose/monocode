@@ -223,7 +223,8 @@ impl Shell {
     /// rail. The pill follows the rail as it slides.
     pub(super) fn mode_bar(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.workspace.mode_bar.shown.clone();
-        let hidden = !self.workspace.mode_bar.hidden().is_empty() && shown.len() < MAX_MODES;
+        let hidden = (!self.workspace.mode_bar.hidden().is_empty() && shown.len() < MAX_MODES)
+            || crate::plugin_views::surfaces::has_unpinned(&shown);
         let position = self.mode_position();
         let browser = self.browser_presence();
         let light = crate::theme::is_light();
@@ -277,11 +278,13 @@ impl Shell {
                 .hover(|s| s.text_color(content(0.85)))
                 .child(icon(mode.icon(), 13.).text_color(content(0.35 + 0.5 * on)))
                 .when(labels, |d| d.child(mode.label()))
+                // A pinned plugin mode whose plugin is missing: greyed.
+                .when(crate::plugin_views::surfaces::unavailable(mode), |d| d.opacity(0.45))
                 // GPUI's tooltips draw in the main window, over the page,
                 // which gives way to its picture and blinks: none in
                 // Browser mode (the button's label says it).
                 .when(!browser_on, |d| {
-                    d.tooltip(tip(format!("{} mode", mode.label()), Some(shortcut)))
+                    d.tooltip(tip(crate::plugin_views::surfaces::mode_tip(mode), Some(shortcut)))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
                 .on_mouse_down(

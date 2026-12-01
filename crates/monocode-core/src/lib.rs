@@ -51,6 +51,7 @@ pub mod contributions;
 pub mod orchestration;
 pub mod plugins;
 pub mod plugins_cli;
+pub mod plugin_check;
 pub mod plugin_dev;
 pub mod plugin_host;
 pub mod plugin_mcp;

@@ -53,8 +53,20 @@ pub(crate) fn node(
     let drawn = layout::render(view, node, path, window, cx)
         .or_else(|| content::render(view, node, path, window, cx))
         .or_else(|| forms::render(view, node, path, window, cx))
-        .or_else(|| data::render(view, node, path, window, cx))
-        .or_else(|| heavy::render(view, node, path, window, cx));
+        .or_else(|| {
+            // Data and heavy views fill what they are given: `width` and
+            // `height` size that box.
+            let el = data::render(view, node, path, window, cx)
+                .or_else(|| heavy::render(view, node, path, window, cx))?;
+            if node.props.contains_key("width") || node.props.contains_key("height") {
+                Some(
+                    style::apply_size(div().flex().flex_col().min_h_0().child(el), node)
+                        .into_any_element(),
+                )
+            } else {
+                Some(el)
+            }
+        });
     drawn.unwrap_or_else(|| style::unsupported(&node.kind))
 }
 

@@ -8,8 +8,13 @@
 // docs/native/plugins/host-api.md; events from host-api.md §4; error codes
 // from protocol.md §3.
 //
-// This package has no runtime code yet: import it with `import type`.
-// Views, JSX, streams and agent tools arrive with P3 and are not declared.
+// Views (ui.md): `socode.views.handle` with the component catalog v1 as
+// typed JSX (`jsxImportSource: "@socode/plugin"`) or `socode.ui.h`, the
+// host-owned data behind `Table`, `Tree` and `LogView`
+// (`socode.ui.table`, `socode.ui.tree`, `socode.streams.open`). The
+// package's runtime is tiny: component names as string constants and the
+// JSX functions, which forward to the plugin host's runtime
+// (`globalThis.__socode_jsx`). Agent tools are not declared yet.
 
 // ---------------------------------------------------------------------------
 // Values
@@ -756,14 +761,806 @@ export interface AgentsSendParams {
 }
 
 // ---------------------------------------------------------------------------
+// stream.open, ui.dialog, ui.confirm (host-api.md §3, protocol.md §8)
+// ---------------------------------------------------------------------------
+
+/** `log`: lines for `LogView`; `table`: rows by key; `bytes`: terminal output. */
+export type StreamKind = "log" | "table" | "bytes";
+
+export interface StreamOpenParams {
+  kind: StreamKind;
+  title?: string;
+  /** Ring size in lines or rows; default 100 000, at most 1 000 000. */
+  capacity?: number;
+}
+
+export interface StreamOpenResult {
+  stream: string;
+}
+
+/**
+ * A modal over the view that asks. The exact shape settles with the host's
+ * dialog support; `contribution` names the plugin view drawn inside.
+ */
+export interface UiDialogParams {
+  title: string;
+  contribution?: string;
+  props?: JsonObject;
+  [field: string]: Json | undefined;
+}
+
+export interface UiDialogResult {
+  view?: string;
+  [field: string]: Json | undefined;
+}
+
+export interface UiConfirmParams {
+  title: string;
+  body?: string;
+  /** The confirm button's label. */
+  confirm: string;
+  cancel?: string;
+  tone?: Tone;
+}
+
+export interface UiConfirmResult {
+  confirmed: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Nodes (ui.md §3)
+// ---------------------------------------------------------------------------
+
+/** What `socode.ui.h` and JSX make. Rendering turns it into a wire node. */
+export interface SocodeElement {
+  readonly $$typeof: symbol;
+  type: string | symbol | FunctionComponent<any>;
+  key: string | null;
+  props: Record<string, unknown>;
+}
+
+/** Anything a render may return or nest: `null`, `false` and `true` draw nothing. */
+export type UiChild = SocodeElement | string | number | boolean | null | undefined | UiChild[];
+
+/** A function component: called with its props on every render (no hooks). */
+export type FunctionComponent<P = {}> = (props: P & { children?: UiChild }) => UiChild;
+
+/** A callback prop. It runs against the revision the user saw (ui.md §4). */
+export type Callback<A extends unknown[] = []> = (...args: A) => unknown;
+
+// ---------------------------------------------------------------------------
+// Component catalog v1 (ui.md §7, §8)
+// ---------------------------------------------------------------------------
+
+export type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "muted";
+export type Size = "s" | "m" | "l";
+export type Space = "none" | "xs" | "s" | "m" | "l" | "xl";
+/** Pixels, a percentage (`"40%"`), `"fill"` or `"auto"`. */
+export type Length = number | `${number}%` | "fill" | "auto";
+/** A name from SOCode's icon set (`plug`, `rocket`, `terminal`, `globe`, ...). */
+export type IconName = string;
+/** A table source or stream: its id, or the object `socode.ui.table` / `socode.streams.open` returned. */
+export type SourceRef = string | { toJSON(): string | null };
+
+/** Props every component accepts. */
+export interface CommonProps {
+  testId?: string;
+  tooltip?: string;
+  hidden?: boolean;
+}
+
+export interface WithChildren {
+  children?: UiChild;
+}
+
+/** Text children only. */
+export interface WithText {
+  children?: string | number | (string | number | null | undefined | false)[];
+}
+
+export interface MenuItem {
+  id: string;
+  label: string;
+  icon?: IconName;
+  shortcut?: string;
+  tone?: Tone;
+  separator?: boolean;
+}
+
+export interface Option {
+  value: string;
+  label: string;
+  icon?: IconName;
+}
+
+// Layout
+
+export interface StackProps extends CommonProps, WithChildren {
+  gap?: Space;
+  padding?: Space;
+  align?: "start" | "center" | "end" | "stretch";
+  width?: Length;
+  height?: Length;
+}
+
+export interface RowProps extends StackProps {
+  justify?: "start" | "center" | "end" | "between";
+  wrap?: boolean;
+}
+
+export interface GridProps extends CommonProps, WithChildren {
+  columns?: number | Length[];
+  gap?: Space;
+  padding?: Space;
+}
+
+export interface SplitProps extends CommonProps, WithChildren {
+  direction?: "horizontal" | "vertical";
+  sizes?: Length[];
+  resizable?: boolean;
+  onResize?: Callback<[sizes: number[]]>;
+}
+
+export interface TabsProps extends CommonProps, WithChildren {
+  /** The selected `Tab`'s `id`; host-owned (ui.md §6). */
+  value?: string;
+  onChange?: Callback<[value: string]>;
+}
+
+export interface TabProps extends CommonProps, WithChildren {
+  id: string;
+  title: string;
+  icon?: IconName;
+  badge?: string | number;
+}
+
+export interface ToolbarProps extends CommonProps, WithChildren {
+  gap?: Space;
+}
+
+export interface CardProps extends CommonProps, WithChildren {
+  title?: string;
+  subtitle?: string;
+  tone?: Tone;
+  padding?: Space;
+  onPress?: Callback;
+}
+
+export interface SeparatorProps extends CommonProps {
+  direction?: "horizontal" | "vertical";
+}
+
+export interface ScrollProps extends CommonProps, WithChildren {
+  direction?: "vertical" | "horizontal" | "both";
+  height?: Length;
+  stickToBottom?: boolean;
+}
+
+export interface CollapsibleProps extends CommonProps, WithChildren {
+  title: string;
+  open?: boolean;
+  onToggle?: Callback<[open: boolean]>;
+}
+
+export interface FieldProps extends CommonProps, WithChildren {
+  label: string;
+  help?: string;
+  error?: string;
+}
+
+// Content
+
+export interface TextProps extends CommonProps, WithText {
+  tone?: Tone;
+  size?: Size;
+  weight?: "regular" | "medium" | "bold";
+  mono?: boolean;
+  truncate?: boolean;
+  selectable?: boolean;
+}
+
+export interface HeadingProps extends CommonProps, WithText {
+  level?: 1 | 2 | 3;
+}
+
+export interface BadgeProps extends CommonProps, WithText {
+  tone?: Tone;
+  icon?: IconName;
+}
+
+export interface IconProps extends CommonProps {
+  name: IconName;
+  tone?: Tone;
+  size?: Size;
+}
+
+export interface CodeProps extends CommonProps, WithText {}
+
+export interface LinkProps extends CommonProps, WithText {
+  /** `https`, `http` or `mailto`, opened with the host's consent. */
+  href?: string;
+  onPress?: Callback;
+}
+
+export interface MarkdownProps extends CommonProps {
+  /** GFM, at most 64 KiB. */
+  source: string;
+  onLink?: Callback<[href: string]>;
+}
+
+export interface KeyValueItem {
+  key: string;
+  value: string | number;
+  tone?: Tone;
+  mono?: boolean;
+}
+
+export interface KeyValueProps extends CommonProps {
+  items: KeyValueItem[];
+  columns?: number;
+}
+
+export interface CalloutProps extends CommonProps, WithChildren {
+  tone?: Tone;
+  title?: string;
+  icon?: IconName;
+}
+
+export interface EmptyStateProps extends CommonProps, WithChildren {
+  icon?: IconName;
+  title: string;
+  description?: string;
+}
+
+export interface RelativeTimeProps extends CommonProps {
+  /** ISO 8601 or epoch milliseconds; redrawn by the host. */
+  at: string | number;
+  style?: "short" | "long";
+}
+
+export interface ProgressProps extends CommonProps {
+  /** 0–1; leave out for indeterminate. */
+  value?: number;
+  tone?: Tone;
+  label?: string;
+}
+
+export type StepState = "pending" | "running" | "done" | "failed" | "skipped";
+
+export interface StepsProps extends CommonProps {
+  items: { id: string; title: string; state: StepState; detail?: string }[];
+}
+
+export interface SpinnerProps extends CommonProps {
+  size?: Size;
+}
+
+export interface ImageProps extends CommonProps {
+  /** A PNG, JPEG, WebP or SVG file inside the plugin. */
+  src: string;
+  alt?: string;
+  width?: Length;
+  height?: Length;
+}
+
+// Forms and actions
+
+export interface ButtonProps extends CommonProps {
+  label: string;
+  icon?: IconName;
+  tone?: Tone;
+  variant?: "solid" | "outline" | "ghost";
+  disabled?: boolean;
+  loading?: boolean;
+  onPress?: Callback;
+  /** Display only. */
+  shortcut?: string;
+}
+
+export interface IconButtonProps extends CommonProps {
+  icon: IconName;
+  /** The accessible name. */
+  label: string;
+  tone?: Tone;
+  disabled?: boolean;
+  onPress?: Callback;
+}
+
+export interface InputProps extends CommonProps {
+  /** Host-owned (ui.md §6): typing shows at once; the plugin hears `onChange`. */
+  value?: string;
+  placeholder?: string;
+  onChange?: Callback<[value: string]>;
+  onSubmit?: Callback<[value: string]>;
+  kind?: "text" | "search" | "number" | "password";
+  disabled?: boolean;
+  autoFocus?: boolean;
+  /** A `Table` or `Tree` source this input filters on the host, with no round trip. */
+  filterFor?: string;
+}
+
+export interface TextareaProps extends CommonProps {
+  value?: string;
+  placeholder?: string;
+  rows?: number;
+  onChange?: Callback<[value: string]>;
+  disabled?: boolean;
+}
+
+export interface SwitchProps extends CommonProps {
+  checked?: boolean;
+  label?: string;
+  onChange?: Callback<[checked: boolean]>;
+  disabled?: boolean;
+}
+
+export type CheckboxProps = SwitchProps;
+
+export interface SelectProps extends CommonProps {
+  value?: string;
+  options: Option[];
+  onChange?: Callback<[value: string]>;
+  placeholder?: string;
+  searchable?: boolean;
+}
+
+export interface RadioProps extends CommonProps {
+  value?: string;
+  options: Option[];
+  onChange?: Callback<[value: string]>;
+  direction?: "horizontal" | "vertical";
+}
+
+export interface SliderProps extends CommonProps {
+  value?: number;
+  min?: number;
+  max?: number;
+  step?: number;
+  onChange?: Callback<[value: number]>;
+}
+
+export interface MenuProps extends CommonProps, WithChildren {
+  items: MenuItem[];
+  onSelect?: Callback<[id: string]>;
+}
+
+// Data
+
+export interface KeysArg {
+  keys: string[];
+}
+
+export interface KeyArg {
+  key: string;
+}
+
+export interface ListProps extends CommonProps, WithChildren {
+  selectable?: "none" | "single" | "multi";
+  selection?: string[];
+  onSelectionChange?: Callback<[selection: KeysArg]>;
+  emptyText?: string;
+}
+
+export interface ListItemProps extends CommonProps {
+  title: string;
+  subtitle?: string;
+  icon?: IconName;
+  tone?: Tone;
+  badge?: string | number;
+  trailing?: string;
+  onPress?: Callback;
+  /** Returns the menu's items. */
+  onContextMenu?: (...args: unknown[]) => MenuItem[] | Promise<MenuItem[]>;
+}
+
+export interface TableColumn {
+  id: string;
+  title: string;
+  width?: Length;
+  sortable?: boolean;
+  align?: "start" | "center" | "end";
+  kind?: "text" | "badge" | "relativeTime" | "number" | "mono";
+}
+
+export interface TableSort {
+  column: string;
+  direction: "asc" | "desc";
+}
+
+/** A string, a number, or `{ text, tone?, icon?, mono? }`. At most 4 KiB. */
+export type Cell = string | number | { text: string; tone?: Tone; icon?: IconName; mono?: boolean };
+
+export interface TableRow {
+  key: string;
+  cells: Record<string, Cell>;
+}
+
+export interface TableProps extends CommonProps {
+  /** A `socode.ui.table` source, or a `table` stream. */
+  source: SourceRef;
+  columns: TableColumn[];
+  sort?: TableSort;
+  sortMode?: "host" | "plugin";
+  selection?: "none" | "single" | "multi";
+  filter?: string;
+  emptyText?: string;
+  hasMore?: boolean;
+  onSortChange?: Callback<[sort: TableSort]>;
+  onSelectionChange?: Callback<[selection: KeysArg]>;
+  onActivate?: Callback<[row: KeyArg]>;
+  onContextMenu?: (selection: KeysArg) => MenuItem[] | Promise<MenuItem[]>;
+  onLoadMore?: Callback;
+}
+
+export interface TreeItem {
+  key: string;
+  parent?: string | null;
+  label: string;
+  icon?: IconName;
+  badge?: { text: string; tone?: Tone };
+  trailing?: string;
+  hasChildren?: boolean;
+  expanded?: boolean;
+}
+
+export interface TreeProps extends CommonProps {
+  source: SourceRef;
+  selection?: "none" | "single" | "multi";
+  filter?: string;
+  filterFor?: string;
+  onSelectionChange?: Callback<[selection: KeysArg]>;
+  onActivate?: Callback<[item: KeyArg]>;
+  onExpand?: Callback<[item: { key: string; expanded?: boolean }]>;
+  onContextMenu?: (selection: KeysArg) => MenuItem[] | Promise<MenuItem[]>;
+}
+
+// Heavy host views
+
+export interface LogViewProps extends CommonProps {
+  /** A `log` stream. */
+  stream: SourceRef;
+  follow?: boolean;
+  wrap?: boolean;
+  highlight?: "auto" | "ansi" | "none";
+  search?: string;
+  /** Ring size; default 100 000, at most 1 000 000. */
+  maxLines?: number;
+  onFollowChange?: Callback<[follow: boolean]>;
+}
+
+export interface DiffFile {
+  path?: string;
+  old?: string;
+  new?: string;
+  /** A unified diff, instead of `old` and `new`. */
+  patch?: string;
+}
+
+export interface DiffViewProps extends CommonProps {
+  files?: DiffFile[];
+  /** Over 256 KiB: send the diff through a stream instead. */
+  stream?: SourceRef;
+  layout?: "split" | "unified";
+  file?: string;
+  onFileChange?: Callback<[path: string]>;
+  onLineComment?: Callback<[comment: { path: string; side: "old" | "new"; line: number; text: string }]>;
+}
+
+export interface TerminalProps extends CommonProps {
+  /** Run in a PTY; needs `terminal:open`. */
+  command?: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  title?: string;
+  /** A read-only display of a `bytes` stream, instead of `command`. */
+  stream?: SourceRef;
+  openInDock?: boolean;
+  onExit?: Callback<[exit: { code: number | null }]>;
+}
+
+export interface CodeViewProps extends CommonProps {
+  /** At most 1 MiB; or `stream`. */
+  text?: string;
+  stream?: SourceRef;
+  language?: string;
+  lineNumbers?: boolean;
+  highlightLines?: number[];
+  wrap?: boolean;
+  onLineClick?: Callback<[line: number]>;
+}
+
+/** Every component of catalog v1 with its props. */
+export interface Components {
+  Stack: StackProps;
+  Row: RowProps;
+  Grid: GridProps;
+  Split: SplitProps;
+  Tabs: TabsProps;
+  Tab: TabProps;
+  Toolbar: ToolbarProps;
+  Card: CardProps;
+  Separator: SeparatorProps;
+  Scroll: ScrollProps;
+  Collapsible: CollapsibleProps;
+  Field: FieldProps;
+  Text: TextProps;
+  Heading: HeadingProps;
+  Badge: BadgeProps;
+  Icon: IconProps;
+  Code: CodeProps;
+  Link: LinkProps;
+  Markdown: MarkdownProps;
+  KeyValue: KeyValueProps;
+  Callout: CalloutProps;
+  EmptyState: EmptyStateProps;
+  RelativeTime: RelativeTimeProps;
+  Progress: ProgressProps;
+  Steps: StepsProps;
+  Spinner: SpinnerProps;
+  Image: ImageProps;
+  Button: ButtonProps;
+  IconButton: IconButtonProps;
+  Input: InputProps;
+  Textarea: TextareaProps;
+  Switch: SwitchProps;
+  Checkbox: CheckboxProps;
+  Select: SelectProps;
+  Radio: RadioProps;
+  Slider: SliderProps;
+  Menu: MenuProps;
+  List: ListProps;
+  ListItem: ListItemProps;
+  Table: TableProps;
+  Tree: TreeProps;
+  LogView: LogViewProps;
+  DiffView: DiffViewProps;
+  Terminal: TerminalProps;
+  CodeView: CodeViewProps;
+}
+
+export type ComponentName = keyof Components;
+
+/** The props `key` adds to any element. */
+export interface KeyProps {
+  key?: string | number | null;
+}
+
+// Each component's name as a constant, so `<Button label="Go" />` works with
+// JSX: a capitalised tag is a value, and a string-literal value is checked
+// against `JSX.IntrinsicElements`.
+export declare const Stack: "Stack";
+export declare const Row: "Row";
+export declare const Grid: "Grid";
+export declare const Split: "Split";
+export declare const Tabs: "Tabs";
+export declare const Tab: "Tab";
+export declare const Toolbar: "Toolbar";
+export declare const Card: "Card";
+export declare const Separator: "Separator";
+export declare const Scroll: "Scroll";
+export declare const Collapsible: "Collapsible";
+export declare const Field: "Field";
+export declare const Text: "Text";
+export declare const Heading: "Heading";
+export declare const Badge: "Badge";
+export declare const Icon: "Icon";
+export declare const Code: "Code";
+export declare const Link: "Link";
+export declare const Markdown: "Markdown";
+export declare const KeyValue: "KeyValue";
+export declare const Callout: "Callout";
+export declare const EmptyState: "EmptyState";
+export declare const RelativeTime: "RelativeTime";
+export declare const Progress: "Progress";
+export declare const Steps: "Steps";
+export declare const Spinner: "Spinner";
+export declare const Image: "Image";
+export declare const Button: "Button";
+export declare const IconButton: "IconButton";
+export declare const Input: "Input";
+export declare const Textarea: "Textarea";
+export declare const Switch: "Switch";
+export declare const Checkbox: "Checkbox";
+export declare const Select: "Select";
+export declare const Radio: "Radio";
+export declare const Slider: "Slider";
+export declare const Menu: "Menu";
+export declare const List: "List";
+export declare const ListItem: "ListItem";
+export declare const Table: "Table";
+export declare const Tree: "Tree";
+export declare const LogView: "LogView";
+export declare const DiffView: "DiffView";
+export declare const Terminal: "Terminal";
+export declare const CodeView: "CodeView";
+
+/** Groups children without a node of its own. */
+export declare const Fragment: unique symbol;
+
+/** `h(type, props, ...children)`: an element without JSX. */
+export declare function createElement<C extends ComponentName>(
+  type: C,
+  props?: (Components[C] & KeyProps) | null,
+  ...children: UiChild[]
+): SocodeElement;
+export declare function createElement<P>(
+  type: FunctionComponent<P>,
+  props?: (P & KeyProps) | null,
+  ...children: UiChild[]
+): SocodeElement;
+export declare function createElement(type: typeof Fragment, props?: KeyProps | null, ...children: UiChild[]): SocodeElement;
+export declare const h: typeof createElement;
+
+/** The JSX types for `jsxImportSource: "@socode/plugin"`. */
+export declare namespace JSX {
+  type Element = SocodeElement;
+  type ElementType = ComponentName | FunctionComponent<any>;
+  interface ElementChildrenAttribute {
+    children: {};
+  }
+  interface IntrinsicAttributes extends KeyProps {}
+  interface IntrinsicElements extends IntrinsicMap {}
+}
+
+type IntrinsicMap = { [C in ComponentName]: Components[C] & KeyProps };
+
+// ---------------------------------------------------------------------------
+// Views (ui.md §2)
+// ---------------------------------------------------------------------------
+
+export type ViewArea = "mode" | "right" | "dock" | "tab" | "dialog";
+
+/** One open view, as `socode.views.handle`'s factory receives it. */
+export interface View {
+  /** The host's id for this open view (`v12`). */
+  readonly id: string;
+  /** The mode or panel id from the manifest. */
+  readonly contribution: string;
+  readonly area: ViewArea;
+  /** What the view last saved with `saveState` (`null` the first time). */
+  readonly state: Json;
+  /** `props` given by `ui.openView`, if any. */
+  readonly props: JsonObject | null;
+  /** Hidden views render once they are shown again. */
+  readonly visible: boolean;
+  /** Renders again at the next frame (16 ms); calls in between coalesce. Events re-render on their own. */
+  update(): void;
+  /** Up to 64 KiB of JSON, given back as `state` when the surface opens again. */
+  saveState(state: Json): void;
+  /** The plugin's commands that are off in this view right now (replaces the list). */
+  setFlags(disabled: string[]): void;
+  /** Asks the host to close the view. */
+  close(): Promise<unknown>;
+}
+
+export interface ViewHandle {
+  /** The view's tree, from the plugin's current state. A throw shows an error band over the last good tree. */
+  render(view: View): UiChild;
+  /** The view closed. */
+  dispose?(): void | Promise<void>;
+  /** The view was hidden or shown. */
+  visibility?(visible: boolean): void;
+}
+
+/**
+ * Called on each `view.open` of the contribution: a `ViewHandle`, a render
+ * function, or a module whose default export is the render function (so
+ * `() => import("./views/panel.tsx")` works).
+ */
+export type ViewFactory = (
+  view: View,
+) =>
+  | ViewHandle
+  | ((view: View) => UiChild)
+  | Promise<ViewHandle | ((view: View) => UiChild) | { default: (view: View) => UiChild }>;
+
+// ---------------------------------------------------------------------------
+// Host-owned data (ui.md §8, protocol.md §8)
+// ---------------------------------------------------------------------------
+
+/**
+ * A `Table` source: changes are collected per key (the last one wins) and
+ * sent as `table.patch` once per frame. The host keeps the rows. Pass it as
+ * `source` (or its `id`).
+ */
+export interface TableSource {
+  readonly id: string;
+  upsert(rows: TableRow | TableRow[]): void;
+  remove(keys: string | string[]): void;
+  clear(): void;
+  toJSON(): string;
+}
+
+/** A `Tree` source, sent as `tree.patch`. */
+export interface TreeSource {
+  readonly id: string;
+  upsert(items: TreeItem | TreeItem[]): void;
+  /** Removing an item removes its descendants. */
+  remove(keys: string | string[]): void;
+  clear(): void;
+  toJSON(): string;
+}
+
+export interface LogLine {
+  /** Cut at 16 KiB. */
+  text: string;
+  level?: "trace" | "debug" | "info" | "warn" | "error" | (string & {});
+  ts?: string | number;
+}
+
+/**
+ * A stream from `socode.streams.open`. It returns at once; `id` is `null`
+ * until the host answers (views re-render then, so `stream={logs}` picks it
+ * up). Data is batched per 16 ms frame with flow control: a log out of
+ * credit drops its oldest buffered lines and sends a "N lines dropped"
+ * marker line.
+ */
+export interface Stream {
+  readonly kind: StreamKind;
+  readonly id: string | null;
+  /** Resolves once the host opened the stream. */
+  readonly ready: Promise<Stream>;
+  /** `log` streams. */
+  write(lines: string | LogLine | (string | LogLine)[]): void;
+  /** `table` streams. */
+  upsert(rows: TableRow | TableRow[]): void;
+  /** `table` streams. */
+  remove(keys: string | string[]): void;
+  /** `bytes` streams: base64 data. */
+  bytes(base64: string): void;
+  /** Sends what is buffered, then `stream.end`; the lines stay on screen. */
+  end(reason?: "done" | "error", message?: string): void;
+  /** Discards the stream. */
+  cancel(): void;
+  /** The host cancelled the stream (nobody shows it any more): stop producing. */
+  oncancel: (() => void | Promise<void>) | null;
+  toJSON(): string | null;
+}
+
+export interface StreamOptions {
+  kind: StreamKind;
+  title?: string;
+  /** Ring size in lines or rows; default 100 000, at most 1 000 000. */
+  capacity?: number;
+}
+
+/** `socode.ui`. */
+export interface UiApi {
+  h: typeof createElement;
+  jsx(type: unknown, props: Record<string, unknown> | null, key?: string | number): SocodeElement;
+  jsxs(type: unknown, props: Record<string, unknown> | null, key?: string | number): SocodeElement;
+  Fragment: typeof Fragment;
+  /** The `Table` source with this id (the same object for the same id). */
+  table(source: string): TableSource;
+  /** The `Tree` source with this id. */
+  tree(source: string): TreeSource;
+  /** Whether this SOCode draws a component (answered locally). */
+  has(component: ComponentName | (string & {})): boolean;
+  /** The catalog version the host supports. */
+  readonly catalog: number;
+  dialog: HostCall<"ui.dialog">;
+  confirm: HostCall<"ui.confirm">;
+}
+
+/** `socode.streams`. */
+export interface StreamsApi {
+  open(params: StreamOptions): Stream;
+}
+
+/** `socode.stream`: the raw host method; prefer `socode.streams.open`. */
+export interface StreamApi {
+  open: HostCall<"stream.open">;
+}
+
+// ---------------------------------------------------------------------------
 // Every served method, by its full name
 // ---------------------------------------------------------------------------
 
 /**
  * One entry per method in `socode_plugins::host_api::METHODS` (a test keeps
  * them in step). Methods in host-api.md that are not served yet
- * (`fs.watch`, `process.spawn`, `ui.*`, `stream.*`, `browser.*`, `db.*`,
- * ...) are left out on purpose.
+ * (`fs.watch`, `process.spawn`, `ui.pick`, `stream.close`, `browser.*`,
+ * `db.*`, ...) are left out on purpose.
  */
 export interface HostMethods {
   "workspace.readContext": { params: WorkspaceReadContextParams; result: WorkspaceReadContextResult };
@@ -815,6 +1612,9 @@ export interface HostMethods {
   "agents.sessions": { params: AgentsSessionsParams; result: AgentsSessionsResult };
   "agents.launch": { params: AgentsLaunchParams; result: AgentsLaunchResult };
   "agents.send": { params: AgentsSendParams; result: Empty };
+  "stream.open": { params: StreamOpenParams; result: StreamOpenResult };
+  "ui.dialog": { params: UiDialogParams; result: UiDialogResult };
+  "ui.confirm": { params: UiConfirmParams; result: UiConfirmResult };
 }
 
 export type MethodName = keyof HostMethods;
@@ -1040,6 +1840,18 @@ export interface Socode {
     /** Listens to an event from `contributes.events`. Only while `activate` runs. */
     on<E extends EventName>(name: E, listener: EventHandler<E>): void;
   };
+
+  views: {
+    /**
+     * Draws a mode or panel from `contributes.modes` / `contributes.panels`
+     * (by its id). Only while `activate` runs.
+     */
+    handle(contribution: string, factory: ViewFactory): void;
+  };
+
+  ui: UiApi;
+  streams: StreamsApi;
+  stream: StreamApi;
 
   /** Writes to the plugin's log (8000 characters per entry). */
   log: Logger;

@@ -108,6 +108,9 @@ impl Shell {
                 self.open(focus, window, cx);
             }
             TitleTab::Mono { id, .. } => self.open_mono_tab(id, window, cx),
+            TitleTab::Plugin(id) => {
+                self.plugin_open_tab(id.clone(), window, cx);
+            }
         }
     }
 

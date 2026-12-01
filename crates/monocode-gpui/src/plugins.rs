@@ -99,6 +99,11 @@ fn worker_specs(data_dir: &std::path::Path, cx: &App) -> Vec<monocode_core::plug
         .collect()
 }
 
+/// The app's store, for what plugin surfaces keep (`plugin_views::surfaces`).
+pub(crate) fn store(cx: &App) -> Option<Database> {
+    cx.try_global::<Plugins>().map(|p| p.store.clone())
+}
+
 fn stored_values(plugins: &Plugins, key: &str) -> SettingValues {
     plugins.settings.get(key).cloned().unwrap_or_default()
 }
@@ -556,6 +561,7 @@ fn apply(
     }
     let specs = worker_specs(&data_dir, cx);
     crate::plugin_workers::reconcile(specs, cx);
+    crate::plugin_views::surfaces::reconcile(cx);
     cx.refresh_windows();
 }
 

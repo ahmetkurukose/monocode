@@ -270,6 +270,7 @@ impl Shell {
                 }
                 TitleTab::Search => ("Search".to_owned(), "search"),
                 TitleTab::Mono { .. } | TitleTab::Session(_) => ("Mono".to_owned(), "bot"),
+                TitleTab::Plugin(id) => crate::plugin_views::surfaces::tab_face(id),
             };
             return Some(face(title, PaneMark::View(icon)));
         }

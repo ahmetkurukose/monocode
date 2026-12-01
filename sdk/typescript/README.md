@@ -2,10 +2,12 @@
 
 TypeScript types for SOCode **script** plugins: the `socode` object your
 `activate` function receives, every host method SOCode serves (host API 1),
-the events and their payloads, and the error codes.
+the events and their payloads, the error codes, and plugin views: the
+component catalog v1 as typed JSX, tables, trees and log streams.
 
-The package holds types only. Import it with `import type`; nothing from it
-ends up in your bundle. The JSX factory and view helpers arrive later.
+The runtime part is tiny: each component's name as a constant (`Button` is
+`"Button"`) and JSX functions that forward to the plugin host's own runtime.
+A plugin without views can keep using `import type`.
 
 The contract behind these types is in `docs/native/plugins/`:
 [host-api.md](../../docs/native/plugins/host-api.md) (methods, events,
@@ -69,10 +71,30 @@ await build({
 });
 ```
 
-Point the manifest's `main` at the bundle (`"main": "dist/main.js"`). Once
-views land, the same config gains `jsx: "automatic"` and
-`jsxImportSource: "@socode/plugin"`. Pure JavaScript npm packages bundle
-fine; packages that need Node built-ins will not load.
+Point the manifest's `main` at the bundle (`"main": "dist/main.js"`). Pure
+JavaScript npm packages bundle fine; packages that need Node built-ins will
+not load.
+
+For views written in JSX (`.tsx`), add the automatic JSX runtime:
+
+```js
+// build.mjs
+import { build } from "esbuild";
+await build({
+  entryPoints: ["src/main.ts"],
+  bundle: true,
+  format: "esm",
+  platform: "neutral",
+  target: "es2023",
+  jsx: "automatic",
+  jsxImportSource: "@socode/plugin",
+  outfile: "dist/main.js",
+});
+```
+
+and the same to `tsconfig.json`: `"jsx": "react-jsx"`,
+`"jsxImportSource": "@socode/plugin"`. Without JSX, `socode.ui.h(type,
+props, ...children)` makes the same elements.
 
 ## Example
 
@@ -111,6 +133,83 @@ export default activate;
   runs.
 
 The [hello example](examples/hello) is a complete plugin.
+
+## Views
+
+A mode or panel declared in the manifest (`contributes.modes`,
+`contributes.panels`) is drawn by a view handler registered in `activate`.
+The handler's render function returns a tree of catalog components
+(docs/native/plugins/ui.md §7); SOCode draws them with its own controls.
+
+```tsx
+// src/main.tsx
+import type { Activate, View } from "@socode/plugin";
+import { Button, Input, LogView, Stack, Table, Toolbar } from "@socode/plugin";
+
+const activate: Activate = (socode) => {
+  const pods = socode.ui.table("pods");
+  pods.upsert([{ key: "api-1", cells: { name: "api-1", status: { text: "Running", tone: "success" } } }]);
+
+  socode.views.handle("pods", (view: View) => {
+    let query = "";
+    const logs = socode.streams.open({ kind: "log", title: "events" });
+    const timer = setInterval(() => logs.write({ text: "tick", level: "info" }), 1000);
+    return {
+      render: () => (
+        <Stack gap="s" padding="s">
+          <Toolbar>
+            <Input value={query} placeholder="Filter" filterFor="pods" onChange={(v) => (query = v)} />
+            <Button label="Refresh" icon="refresh" onPress={() => view.update()} />
+          </Toolbar>
+          <Table source={pods} columns={[{ id: "name", title: "Pod" }, { id: "status", title: "Status", kind: "badge" }]} />
+          <LogView key="logs" stream={logs} follow />
+        </Stack>
+      ),
+      dispose: () => {
+        clearInterval(timer);
+        logs.end();
+      },
+    };
+  });
+};
+
+export default activate;
+```
+
+- **Renders.** `view.update()` renders again at the next 16 ms frame;
+  several calls coalesce. Every callback run from the view (`onPress`,
+  `onChange`, ...) renders afterwards on its own. The first render goes out
+  right after `view.open`; the SDK diffs later renders against the tree
+  SOCode accepted and sends only the changes. Hidden views render once shown.
+- **Keys.** Children without `key` are keyed by position (`#0`, `#1`, ...);
+  give list items a stable `key`. Two siblings with one key are an error.
+- **Callbacks** keep their id while they stay at the same place and prop,
+  and run against the revision the user saw.
+- **Values** (`Input`, `Switch`, `Tabs`, `Select`, ...) belong to SOCode:
+  typing shows at once, your `onChange` hears about it, and a render that
+  is older than the user's last change does not overwrite it.
+- **Errors.** A render that throws keeps the last good tree on screen with
+  an error band; the message goes to the plugin log.
+- **State.** `view.saveState(json)` (64 KiB) comes back as `view.state` the
+  next time the surface opens. `view.setFlags([...commandIds])` greys out
+  commands in this view.
+- **Function components** are plain functions of their props; there are
+  no hooks: keep state in closures or modules and call `view.update()`.
+
+### Tables, trees and logs
+
+Big or fast data never goes through the tree:
+
+- `socode.ui.table(id)` and `socode.ui.tree(id)` give a source with
+  `upsert`, `remove` and `clear`. Changes are sent once per frame and SOCode
+  keeps, sorts, filters (an `Input` with `filterFor`) and virtualizes the
+  rows. Pass the source (or its id) as the component's `source`.
+- `socode.streams.open({ kind: "log" | "table" | "bytes" })` returns a
+  stream at once; pass it as `LogView`'s `stream` (views render again when
+  the host has opened it). `write` lines (strings or `{ text, level, ts }`),
+  `end()` when done, and stop producing in `oncancel`. Data is batched per
+  frame with flow control: a producer faster than SOCode can draw loses its
+  oldest buffered lines, replaced by a "N lines dropped" line.
 
 ## Capabilities
 

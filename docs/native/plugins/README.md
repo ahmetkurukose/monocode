@@ -53,7 +53,7 @@ every place a plugin can sit in a hot path has a hard deadline.
 | P0 | core crate, discovery, Settings → Plugins, `data` tier (themes, keybindings, command aliases, skills, MCP servers) | done; small follow-ups in [design.md](design.md) §14 |
 | P1 | `web` tier, custom editors, new-file templates, Orca compatibility | done; small follow-ups in §14 |
 | P2 | protocol, plugin host, native runner, host API, authoring CLI and MCP | done: `script` (QuickJS) and `native` workers, host API 1, events, settings, dev commands, `monocode_plugins` MCP, TypeScript and Go SDKs; small follow-ups in [design.md](design.md) §14 |
-| P3 | declarative UI, modes, panels, streams, Go SDK | planned |
+| P3 | declarative UI, modes, panels, streams, Go SDK | done except the Launchpad GUI proof and small follow-ups in [design.md](design.md) §14 |
 | P4 | agent tools, hooks, editor providers, language servers | planned |
 | P5 | marketplace, updates, kill list, signing | planned |
 

@@ -54,7 +54,10 @@ fn apply_overrides(overrides: &HashMap<String, Option<String>>, cx: &mut App) {
         .map(|p| p.bindings())
         .unwrap_or_default();
     let defaults = cx.global::<Defaults>();
-    if defaults.applied == *overrides && defaults.applied_plugins == plugin_bindings {
+    if defaults.applied == *overrides
+        && defaults.applied_plugins == plugin_bindings
+        && !crate::plugin_views::surfaces::keys::changed(cx)
+    {
         return;
     }
     let baseline = defaults.bindings.clone();
@@ -125,6 +128,8 @@ fn apply_overrides(overrides: &HashMap<String, Option<String>>, cx: &mut App) {
         }
         bindings.push(binding);
     }
+    // Plugin commands bound in their views' own key contexts.
+    bindings.extend(crate::plugin_views::surfaces::keys::bindings(cx));
     cx.clear_key_bindings();
     cx.bind_keys(bindings);
     let defaults = cx.global_mut::<Defaults>();

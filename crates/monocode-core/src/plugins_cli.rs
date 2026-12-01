@@ -28,6 +28,8 @@ pub const USAGE: &str = "usage: monocode-gpui plugin <command>
                                     write a new plugin folder from a template
   validate <folder>                 check a plugin folder; prints its access and fingerprint
   inspect <folder>                  validate, plus every contribution and capability
+  check [<folder>] [--view <id>] [--scenario <name>]
+                                    run a plugin headless and print what its views draw
   list                              installed plugins and development folders
   install <folder> [--approve <fp>] install a folder (content-only plugins need no --approve)
   enable <key> --approve <fp>       turn a plugin on with the access it was reviewed with
@@ -38,6 +40,7 @@ pub const USAGE: &str = "usage: monocode-gpui plugin <command>
   dev emit <key|folder> <event> --data '<json>'   deliver an event to one plugin
   logs <key|folder> [--lines N] [--follow]        a plugin's log in the running app
   restart <key|folder>              restart a plugin's worker in the running app
+  open <key|folder> --view <id>     open a plugin's mode or panel in the running app
   status <key|folder>               a plugin's state, last error and worker in the running app
   import-theme <theme.json> [--terminal <terminal.json>] [--out <file>]
 options: --data-dir <folder> uses another SOCode data folder";
@@ -112,6 +115,13 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             let folder = positional.first().ok_or_else(|| fail("usage", USAGE))?;
             inspect(Path::new(folder))
         }
+        "check" => crate::plugin_check::check(
+            Path::new(positional.first().copied().unwrap_or(".")),
+            &crate::plugin_check::Options {
+                view: flag("--view").map(str::to_owned),
+                scenario: flag("--scenario").map(str::to_owned),
+            },
+        ),
         "list" => {
             let store = open()?;
             let list: Vec<Value> = plugins::load(&store, Verify::Rehash)
@@ -191,6 +201,11 @@ fn dispatch(args: &[String], database: &Path) -> Result<Value, Failure> {
             let key = positional.first().ok_or_else(|| fail("usage", USAGE))?;
             plugins::uninstall(&open()?, key).map_err(|e| fail("uninstall_failed", e))?;
             Ok(json!({ "ok": true, "key": key }))
+        }
+        "open" => {
+            let target = positional.first().ok_or_else(|| fail("usage", USAGE))?;
+            let view = flag("--view").ok_or_else(|| fail("usage", USAGE))?;
+            once(database, "open", json!({ "target": target, "view": view }))
         }
         "logs" | "restart" | "status" => {
             let target = positional.first().ok_or_else(|| fail("usage", USAGE))?;

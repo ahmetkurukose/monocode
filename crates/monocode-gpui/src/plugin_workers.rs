@@ -813,6 +813,7 @@ pub(crate) fn invoke(key: String, command: String, cx: &mut App) {
 /// status items (hooks and open modes later).
 fn is_resident(spec: &Spec) -> bool {
     !spec.manifest.contributes.status_items.is_empty()
+        || crate::plugin_views::surfaces::keeps_running(&spec.key)
 }
 
 fn touch(key: &str, cx: &mut App) {

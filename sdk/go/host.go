@@ -114,6 +114,8 @@ type Host struct {
 	sealed     bool
 	commands   map[string]CommandFunc
 	events     map[string]EventFunc
+	views      map[string]ViewFactory
+	ui         *uiHub
 	onData     []func(area string, keys []string)
 	onTheme    []func(scheme string)
 	onStart    []func(ctx context.Context)
@@ -141,6 +143,8 @@ func newHost(ctx context.Context, w io.Writer) *Host {
 		stopBase:     stop,
 		commands:     map[string]CommandFunc{},
 		events:       map[string]EventFunc{},
+		views:        map[string]ViewFactory{},
+		ui:           newUIHub(),
 		pending:      map[uint64]chan Message{},
 		running:      map[uint64]context.CancelFunc{},
 		ready:        make(chan struct{}),
@@ -347,7 +351,7 @@ func (h *Host) handshake(m Message, setup func(*Host) error) error {
 	ready.Handlers = handlerLists{
 		Commands:   sortedKeys(h.commands),
 		Events:     sortedKeys(h.events),
-		Views:      []string{},
+		Views:      sortedKeys(h.views),
 		AgentTools: []string{},
 		Hooks:      []string{},
 	}
@@ -378,6 +382,7 @@ func sortedKeys[V any](m map[string]V) []string {
 // waiting on a host call does not hold up other requests.
 func (h *Host) serveRequest(m Message) {
 	var run func(ctx context.Context) (any, error)
+	var after func() // runs once the request is answered without an error
 	switch m.Method {
 	case "shutdown":
 		go func() {
@@ -435,6 +440,48 @@ func (h *Host) serveRequest(m Message) {
 		run = func(ctx context.Context) (any, error) {
 			return struct{}{}, fn(ctx, p.Payload)
 		}
+	case "view.open":
+		var p viewOpenParams
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "view.open: %v", err))
+			return
+		}
+		var v *View
+		run = func(context.Context) (any, error) {
+			opened, err := h.openView(p)
+			if err != nil {
+				return nil, err
+			}
+			v = opened
+			return struct{}{}, nil
+		}
+		// The first render follows the answer (protocol.md section 5).
+		after = func() { v.render() }
+	case "ui.event":
+		var p struct {
+			View string          `json:"view"`
+			Rev  uint64          `json:"rev"`
+			CB   string          `json:"cb"`
+			Args json.RawMessage `json:"args"`
+			Edit *int64          `json:"edit"`
+		}
+		if err := unmarshalParams(m.Params, &p); err != nil {
+			_ = h.respond(m.ID, nil, Errorf(CodeInvalidParams, "ui.event: %v", err))
+			return
+		}
+		v := h.viewByID(p.View)
+		if v == nil {
+			// A late event for a closed view is dropped.
+			_ = h.respond(m.ID, struct{}{}, nil)
+			return
+		}
+		var edit int64
+		if p.Edit != nil {
+			edit = *p.Edit
+		}
+		run = func(ctx context.Context) (any, error) {
+			return struct{}{}, v.handleEvent(ctx, p.Rev, p.CB, nonNull(p.Args), edit)
+		}
 	default:
 		_ = h.respond(m.ID, nil, Errorf(CodeUnknownMethod, "%s is not handled by %s %s", m.Method, SDKName, SDKVersion))
 		return
@@ -451,6 +498,9 @@ func (h *Host) serveRequest(m Message) {
 		h.mu.Unlock()
 		cancel()
 		_ = h.respond(m.ID, result, err)
+		if err == nil && after != nil {
+			h.guard(m.Method, after)
+		}
 	}()
 }
 
@@ -492,9 +542,9 @@ func (h *Host) hostEvent(m Message) {
 				}
 			})
 		}
+	default:
+		h.uiEvent(m)
 	}
-	// Other events (ui.ack, stream.credit, ...) belong to features this
-	// SDK version does not have.
 }
 
 func (h *Host) runShutdownHooks() {

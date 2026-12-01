@@ -12,8 +12,9 @@
 //! Agents never approve. A plugin that needs review answers
 //! `approval_required` with its fingerprint, the access lines the consent
 //! screen shows and the command the user runs; no tool takes a fingerprint.
-//! Tools later phases add (`plugin_check`, `plugin_shot`, `plugin_test`,
-//! `plugin_request`, `plugin_hook`) are not offered yet.
+//! `plugin_check` runs a plugin folder headless ([`crate::plugin_check`]).
+//! Tools later phases add (`plugin_shot`, `plugin_test`, `plugin_request`,
+//! `plugin_hook`) are not offered yet.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, Read, Write};
@@ -42,7 +43,8 @@ mcp__monocode_plugins__plugin_logs,mcp__monocode_plugins__plugin_status";
 pub const INSTRUCTIONS: &str = "SOCode's plugin authoring tools: create a plugin folder from a \
 template (plugin_create), check it (plugin_validate, plugin_inspect), load it into the running \
 app as a development folder (plugin_dev_load), then follow it with plugin_dev_reload, \
-plugin_status and plugin_logs. Paths are a plugin folder or a plugin key. You can do every step \
+plugin_status and plugin_logs. After each change to a plugin with modes or panels, run \
+plugin_check to read what its views draw. Paths are a plugin folder or a plugin key. You can do every step \
 except approve: when a tool answers approval_required, stop, show the user the access lines and \
 ask them to turn the plugin on in the app or to run the command themselves. Never pass a \
 fingerprint the user has not seen, and never run an approval command on the user's behalf. Logs \
@@ -90,6 +92,13 @@ const TOOLS: &[Tool] = &[
         properties: PATH,
         required: &["path"],
         read_only: true,
+    },
+    Tool {
+        name: "plugin_check",
+        description: "Run a script or native plugin folder headless, with the capabilities its manifest asks for and a temporary data folder, and report what each mode and panel would draw: per view the revision, node count and an outline (headings, buttons with their node paths and callbacks, tabs with the selected one marked *, tables with column titles and row counts, log views with line counts, empty states), dropped props (warnings), refused revisions, ui.error and handler failures; then host calls the capabilities refused, calls that need the app's window, notifications and status items, and the worker log. Replays the scenarios in <view>.check.json or checks/<view>.json ({ \"scenarios\": [{ \"name\", \"state\"?, \"answers\"?, \"settleMs\"?, \"events\": [{ \"cb\": \"root/toolbar/add:onPress\" or \"cbId\", \"args\"?, \"edit\"? }] }] }). ok is false when a view did not render, a revision was refused or a handler failed. Runs the plugin's code on this machine.",
+        properties: r#""path":{"type":"string","description":"A plugin folder (absolute, or relative to your working folder) or a plugin key such as local.my-plugin."},"view":{"type":"string","description":"Only this mode or panel id."},"scenario":{"type":"string","description":"Only this scenario (and not the plain open)."}"#,
+        required: &["path"],
+        read_only: false,
     },
     Tool {
         name: "plugin_dev_load",
@@ -242,6 +251,13 @@ fn dispatch(database: &Path, tool: &str, arguments: &Value) -> Result<Value, Fai
         )?,
         "plugin_validate" => plugins_cli::validate(&folder_of(database, text("path")?)?)?,
         "plugin_inspect" => plugins_cli::inspect(&folder_of(database, text("path")?)?)?,
+        "plugin_check" => crate::plugin_check::check(
+            &folder_of(database, text("path")?)?,
+            &crate::plugin_check::Options {
+                view: optional(arguments, "view").map(str::to_owned),
+                scenario: optional(arguments, "scenario").map(str::to_owned),
+            },
+        )?,
         "plugin_dev_load" => {
             let loaded = cli(database, &["dev", "add", text("dir")?]);
             if loaded["approval"].is_object() {
@@ -533,6 +549,7 @@ mod tests {
                 "plugin_create",
                 "plugin_validate",
                 "plugin_inspect",
+                "plugin_check",
                 "plugin_dev_load",
                 "plugin_dev_reload",
                 "plugin_dev_unload",
@@ -545,7 +562,6 @@ mod tests {
             ]
         );
         for later in [
-            "plugin_check",
             "plugin_shot",
             "plugin_test",
             "plugin_request",

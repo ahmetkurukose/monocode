@@ -184,6 +184,14 @@ impl Shell {
         if self.browser_mode() {
             return vec![self.browse_body(window, cx)];
         }
+        // A plugin's mode: its view, with the mode bar (plugin_views::surfaces).
+        if let crate::modes::AppMode::Plugin(id) = self.workspace.mode
+            && self.settings.is_none()
+        {
+            let bar = self.mode_bar(false, cx);
+            let width = self.workspace.sidebar_width;
+            return vec![crate::plugin_views::surfaces::mode_body(id, bar, width, cx)];
+        }
         if classic {
             return vec![self.classic_body(
                 sidebar_width,

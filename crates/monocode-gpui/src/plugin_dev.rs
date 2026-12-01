@@ -27,7 +27,8 @@ impl Global for Door {}
 
 /// Opens the door in `data_dir`; requests are served on the main thread.
 pub(crate) fn init(data_dir: &Path, cx: &mut App) {
-    if cx.has_global::<Door>() {
+    // Its listening thread would wake GPUI's deterministic test scheduler.
+    if cx.has_global::<Door>() || cfg!(test) {
         return;
     }
     let (server, calls) = match Server::start(data_dir) {
@@ -102,6 +103,22 @@ fn handle(call: Call, cx: &mut App) {
             }
             plugin_workers::send_event(&key, event, input["data"].clone(), cx);
             let _ = reply.send(json!({ "ok": true, "key": key, "event": event }));
+        }
+        "open" => {
+            let Some(key) = resolve(target, cx) else {
+                return not_found(&reply, target);
+            };
+            let contribution = input["view"].as_str().unwrap_or_default().to_owned();
+            let opened = crate::code_shell::in_window(cx, |window, cx| {
+                crate::plugin_views::surfaces::open_contribution(&key, &contribution, window, cx)
+            });
+            let _ = reply.send(match opened {
+                Some(Ok(area)) => {
+                    json!({ "ok": true, "key": key, "view": contribution, "area": area })
+                }
+                Some(Err(why)) => failure("not_found", why),
+                None => failure("unavailable", "SOCode has no window open"),
+            });
         }
         "reload" => {
             crate::plugins::reload(cx);

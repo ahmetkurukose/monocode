@@ -29,6 +29,10 @@ pub(crate) enum AppMode {
     Dev,
     /// The browser, with the user's own tabs and every project's pages.
     Browser,
+    /// A plugin's mode (`plugin_views::surfaces`), saved as its
+    /// `plugin:<key>/<id>` string.
+    #[serde(untagged)]
+    Plugin(crate::plugin_views::surfaces::PluginModeId),
 }
 
 impl AppMode {
@@ -39,6 +43,7 @@ impl AppMode {
         match self {
             AppMode::Dev => "Dev",
             AppMode::Browser => "Browser",
+            AppMode::Plugin(id) => id.title(),
         }
     }
 
@@ -46,6 +51,7 @@ impl AppMode {
         match self {
             AppMode::Dev => "code",
             AppMode::Browser => "compass",
+            AppMode::Plugin(id) => id.icon(),
         }
     }
 
@@ -53,10 +59,14 @@ impl AppMode {
         match self {
             AppMode::Dev => "dev",
             AppMode::Browser => "browser",
+            AppMode::Plugin(id) => id.id(),
         }
     }
 
     pub(crate) fn from_id(id: &str) -> Option<Self> {
+        if let Some(mode) = crate::plugin_views::surfaces::mode_from_id(id) {
+            return Some(mode);
+        }
         Self::ALL.into_iter().find(|mode| mode.id() == id)
     }
 }
@@ -99,6 +109,7 @@ impl ModeBar {
     pub(crate) fn hidden(&self) -> Vec<AppMode> {
         AppMode::ALL
             .into_iter()
+            .chain(crate::plugin_views::surfaces::available_modes())
             .filter(|mode| !self.shown.contains(mode))
             .collect()
     }

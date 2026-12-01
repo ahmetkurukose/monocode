@@ -177,7 +177,13 @@ Shared vocabulary:
 - `icon`: a name from SOCode's icon set (`plug`, `rocket`, `terminal`, `globe`,
   …). An unknown name draws a fallback glyph.
 - `width`/`height`: a number of pixels, a percentage string (`"40%"`), `"fill"`
-  or `"auto"`.
+  or `"auto"`; layout components and the data and heavy views (`List`,
+  `Table`, `Tree`, `LogView`, `CodeView`, `DiffView`, `Terminal`) take them.
+- Callback arguments are sent as a list: `[]` for a press, `[value]` for a
+  change, `[{ keys }]` / `[{ key }]` for selections and activation; the SDKs
+  pass a list's items as the handler's arguments.
+- `Table` and `List`: `selection` is the mode (`none`/`single`/`multi`); the
+  plugin's selected keys go in `selected`.
 - Every component accepts `key`, `testId`, `tooltip` and `hidden`.
 
 ### Layout

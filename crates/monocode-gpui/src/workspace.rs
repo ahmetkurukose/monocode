@@ -57,12 +57,17 @@ pub(crate) enum TitleTab {
         view: AppView,
         project: String,
     },
+    /// A plugin's panel as a tab (`plugin:<key>/<panel id>`), a view pane.
+    /// Never saved as this variant: on disk it lives in
+    /// `Workspace::plugin_tabs` (`plugin_views::surfaces`).
+    Plugin(String),
 }
 
 impl TitleTab {
     pub fn session(&self) -> Option<i64> {
         match self {
             Self::Session(id) => Some(*id),
+            Self::Plugin(_) => None,
             Self::Mono { .. } | Self::Search | Self::App(_) | Self::ProjectApp { .. } => None,
         }
     }
@@ -278,6 +283,10 @@ pub(crate) struct Workspace {
     /// Only filled while saving: see `TitleTab::ProjectApp`.
     #[serde(skip_serializing_if = "ProjectApps::is_empty")]
     pub project_apps: ProjectApps,
+    /// Plugin title tabs (`TitleTab::Plugin` view panes), by pane id.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_tabs:
+        std::collections::BTreeMap<i64, crate::plugin_views::surfaces::PluginTabRecord>,
     /// The mode on screen (docs/native/modes.md).
     pub mode: crate::modes::AppMode,
     /// The mode bar's buttons, in order.
@@ -542,6 +551,7 @@ impl Default for Workspace {
             pinned_tabs: Vec::new(),
             scope_focus: HashMap::new(),
             project_apps: ProjectApps::default(),
+            plugin_tabs: Default::default(),
             worktree_focus: HashMap::new(),
             tab_workspaces: HashMap::new(),
             active: None,
@@ -676,7 +686,10 @@ impl Workspace {
     /// the mode on screen is one the bar shows.
     pub fn normalize_modes(&mut self) {
         self.mode_bar.normalize();
-        if !self.mode_bar.shown.contains(&self.mode) {
+        // An unpinned plugin mode stays the mode on screen.
+        if !self.mode_bar.shown.contains(&self.mode)
+            && !matches!(self.mode, crate::modes::AppMode::Plugin(_))
+        {
             self.mode = self.mode_bar.shown[0];
         }
         let panes = &self.browser_panes;
@@ -707,6 +720,7 @@ impl Workspace {
         let mut state = saved
             .and_then(|s| serde_json::from_str::<Self>(s).ok())
             .unwrap_or_default();
+        crate::plugin_views::surfaces::restore_tabs(&mut state);
         // Before the project rail returned, "classic" meant the boxy version
         // of the single-sidebar layout. Keep that appearance for existing users.
         if let Some(saved) = saved.and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) {
@@ -1008,7 +1022,9 @@ impl Workspace {
         self.pinned_tabs.retain(|tab| !project_app(tab));
         self.scope_focus.retain(|_, tab| !project_app(tab));
         self.project_apps = apps;
+        let plugin_tabs = crate::plugin_views::surfaces::stash_tabs(self);
         let json = serde_json::to_string(self).unwrap();
+        crate::plugin_views::surfaces::unstash_tabs(self, plugin_tabs);
         self.restore_project_apps();
         json
     }

@@ -41,14 +41,56 @@ impl ViewModel {
     /// Applies a `ui.render` payload's `rev` and `tree`. A revision not
     /// above the current one is refused.
     pub fn render(&mut self, rev: u64, tree: &Value) -> Ack {
-        let _ = (rev, tree);
-        todo!("ui::view::ViewModel::render")
+        if rev <= self.rev {
+            return Ack::Refused {
+                rev,
+                reason: format!("revision {rev} is not above {}", self.rev),
+            };
+        }
+        match super::tree::parse(tree) {
+            Ok(parsed) => {
+                self.root = Some(parsed.root);
+                self.rev = rev;
+                Ack::Accepted {
+                    rev,
+                    warnings: parsed.warnings,
+                }
+            }
+            Err(reason) => Ack::Refused { rev, reason },
+        }
     }
 
-    /// Applies a `ui.patch` payload's `rev`, `base` and `ops`.
+    /// Applies a `ui.patch` payload's `rev`, `base` and `ops`. A revision
+    /// not above the current one is refused first (the host never goes
+    /// back); then a view with no tree yet refuses, and a `base` that is not
+    /// the revision on screen asks for a full render.
     pub fn patch(&mut self, rev: u64, base: u64, ops: &Value) -> Ack {
-        let _ = (rev, base, ops);
-        todo!("ui::view::ViewModel::patch")
+        if rev <= self.rev {
+            return Ack::Refused {
+                rev,
+                reason: format!("revision {rev} is not above {}", self.rev),
+            };
+        }
+        let Some(root) = &self.root else {
+            return Ack::Refused {
+                rev,
+                reason: "no tree to patch yet".to_owned(),
+            };
+        };
+        if base != self.rev {
+            return Ack::Resync;
+        }
+        match super::patch::apply(root, ops) {
+            Ok(parsed) => {
+                self.root = Some(parsed.root);
+                self.rev = rev;
+                Ack::Accepted {
+                    rev,
+                    warnings: parsed.warnings,
+                }
+            }
+            Err(reason) => Ack::Refused { rev, reason },
+        }
     }
 
     /// A new edit id for the control at `path` (sent as `edit` in

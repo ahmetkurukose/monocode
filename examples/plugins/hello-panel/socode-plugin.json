@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 1,
+  "id": "hello-panel",
+  "name": "Hello Panel",
+  "version": "0.1.0",
+  "description": "A script plugin with views and no build step: a right panel and a mode with a toolbar, a table of todos kept in its storage, a live log, tabs and a switch.",
+  "categories": ["other"],
+  "engines": { "socode": ">=0.16.0" },
+  "execution": "script",
+  "pluginApi": 1,
+  "main": "main.js",
+  "contributes": {
+    "panels": [{ "id": "todos", "title": "Todos", "icon": "check", "area": "right" }],
+    "modes": [{ "id": "board", "title": "Todo Board", "icon": "rocket" }]
+  },
+  "capabilities": [{ "kind": "storage:own" }]
+}

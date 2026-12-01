@@ -178,7 +178,8 @@ impl Shell {
         if let Some(slide) = &self.mode_slide {
             return slide.at(Instant::now()).0;
         }
-        bar.index(self.workspace.mode).unwrap_or(0) as f32
+        // An unpinned plugin mode sits past the bar's last.
+        bar.index(self.workspace.mode).unwrap_or(bar.shown.len()) as f32
     }
 
     /// The rail is between modes: a frame is needed until it settles.
@@ -237,7 +238,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(to) = self.workspace.mode_bar.index(mode) else {
+        // A plugin's mode opens while its plugin is on, pinned or not.
+        if !crate::plugin_views::surfaces::can_enter(mode) {
+            return;
+        }
+        let bar = &self.workspace.mode_bar;
+        let Some(to) = (bar.index(mode))
+            .or_else(|| crate::plugin_views::surfaces::unpinned_place(mode, bar))
+        else {
             return;
         };
         let to = to as f32;
@@ -256,6 +264,7 @@ impl Shell {
                 AppMode::Dev => self.focus_workspace(window, cx),
             }
             self.persist(cx);
+                AppMode::Plugin(id) => crate::plugin_views::surfaces::entered(id, window, cx),
         }
         self.invalidate_chrome(cx);
         cx.notify();
@@ -436,6 +445,8 @@ impl Shell {
         }
         if mode == AppMode::Browser {
             items.push(MenuItem::Separator);
+        // Plugin modes the bar does not show open from here.
+        items.extend(crate::plugin_views::surfaces::overflow_items(&bar.shown));
             items.push(MenuItem::Header("Browser color".into()));
             let current = self.workspace.browse.tint;
             for tint in BrowseTint::ALL {
@@ -482,6 +493,9 @@ impl Shell {
             _ => {
                 if let Some(other) = action.strip_prefix("show:").and_then(AppMode::from_id) {
                     bar.show(other);
+                if let Some(open) = crate::plugin_views::surfaces::overflow_pick(action) {
+                    return self.set_mode(open, window, cx);
+                }
                 } else if let Some(tint) =
                     action.strip_prefix("tint:").and_then(BrowseTint::from_id)
                 {

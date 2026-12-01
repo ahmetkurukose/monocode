@@ -17,6 +17,9 @@ pub mod patch;
 pub mod tree;
 pub mod view;
 
+#[cfg(test)]
+mod tests;
+
 /// The catalog version sent in `init` as `ui.catalog`.
 pub const CATALOG_VERSION: u32 = 1;
 

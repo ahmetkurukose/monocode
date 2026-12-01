@@ -32,7 +32,6 @@ pub(crate) enum Area {
     Right,
     Dock,
     Tab,
-    Dialog,
 }
 
 impl Area {
@@ -42,7 +41,6 @@ impl Area {
             Area::Right => "right",
             Area::Dock => "dock",
             Area::Tab => "tab",
-            Area::Dialog => "dialog",
         }
     }
 }

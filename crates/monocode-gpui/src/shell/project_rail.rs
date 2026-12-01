@@ -510,6 +510,9 @@ impl Shell {
             |this, mode, cx| match mode {
                 crate::modes::AppMode::Dev => this.project_rail_dev_body(compact, cx),
                 crate::modes::AppMode::Browser => this.browse_sidebar(compact, cx),
+                crate::modes::AppMode::Plugin(id) => {
+                    crate::plugin_views::surfaces::rail_body(id, compact)
+                }
             },
             cx,
         );
