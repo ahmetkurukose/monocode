@@ -21,6 +21,7 @@ pub mod orca;
 pub mod protocol;
 pub mod theme;
 pub mod tier;
+pub mod ui;
 pub mod version;
 
 pub use error::{Error, Result};

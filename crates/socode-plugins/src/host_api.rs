@@ -87,10 +87,17 @@ pub const METHODS: &[Method] = &[
     method("agents.sessions", Some(Kind::AgentRead), false),
     method("agents.launch", Some(Kind::AgentLaunch), true),
     method("agents.send", Some(Kind::AgentLaunch), true),
+    // Views (P3): streams feed `LogView`, `Table` and `Terminal`; dialogs
+    // and confirms are modal over the view that asks.
+    method("stream.open", None, false),
+    method("ui.dialog", None, false),
+    method("ui.confirm", None, false),
 ];
 
 /// Namespaces whose methods the app's UI side serves (on its main thread).
 pub const UI_NAMESPACES: &[&str] = &[
+    "stream.",
+    "ui.",
     "project.",
     "workspace.",
     "terminal.",

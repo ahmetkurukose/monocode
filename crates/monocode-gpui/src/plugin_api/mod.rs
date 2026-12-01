@@ -103,6 +103,8 @@ pub(crate) fn call(request: Request, cx: &mut App) {
         "code" => code::call(request, cx),
         "editor" => editor::call(request, cx),
         "agents" => agents::call(request, cx),
+        "stream" => crate::plugin_views::streams::open(request, cx),
+        "ui" => crate::plugin_views::dialogs::call(request, cx),
         _ => request.unknown(),
     }
 }

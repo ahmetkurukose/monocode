@@ -60,6 +60,12 @@ enum Ask {
     Exited(String),
     /// A host method the UI side serves (`plugin_api`).
     Call(crate::plugin_api::Request),
+    /// An event a worker sent (views, streams).
+    Event {
+        key: String,
+        event: String,
+        payload: Value,
+    },
 }
 
 /// The app side of worker calls: hands everything to the main thread.
@@ -128,7 +134,15 @@ impl plugin_host::App for AppSide {
             update,
         });
     }
-    fn event(&self, _key: &str, _event: &str, _payload: Value) {}
+    /// Views, streams and sources (`ui.render`, `stream.data`, …) go to
+    /// `plugin_views` on the main thread.
+    fn event(&self, key: &str, event: &str, payload: Value) {
+        let _ = self.asks.try_send(Ask::Event {
+            key: key.into(),
+            event: event.into(),
+            payload,
+        });
+    }
     /// Hands the call to the main thread and waits for its answer (this runs
     /// on a worker's host-call thread, never the main one).
     fn call(
@@ -313,7 +327,19 @@ fn handle(ask: Ask, cx: &mut App) {
                 .insert((key.clone(), id.clone()), status);
             register_chip(cx);
         }
-        Ask::Exited(key) => exited(key, cx),
+        Ask::Exited(key) => {
+            crate::plugin_views::worker_stopped(&key, cx);
+            exited(key, cx)
+        }
+        Ask::Event {
+            key,
+            event,
+            payload,
+        } => {
+            if !crate::plugin_views::on_event(&key, &event, payload, cx) {
+                log::debug!("plugins: {key} sent an unknown event {event}");
+            }
+        }
         Ask::Call(request) => crate::plugin_api::call(request, cx),
     }
 }
@@ -696,6 +722,11 @@ pub(crate) fn ensure(
                     workers.failed_at.insert(key.clone(), Instant::now());
                 }
             }
+            // Its open views are opened in it again (after a crash or an
+            // idle stop).
+            if started {
+                crate::plugin_views::worker_started(&key, cx);
+            }
             // A subscriber hears where the user is first thing.
             if started {
                 let context = CONTEXT.read().map(|c| c.clone()).unwrap_or_default();
@@ -917,6 +948,15 @@ fn stop_idle(cx: &mut App) {
         }
     }
     cx.refresh_windows();
+}
+
+/// `key`'s worker, if it runs now.
+pub(crate) fn running_worker(key: &str, cx: &App) -> Option<Worker> {
+    cx.try_global::<Workers>()?
+        .running
+        .get(key)
+        .filter(|w| w.alive())
+        .cloned()
 }
 
 /// A plugin's latest worker (running or not) and which start it was.

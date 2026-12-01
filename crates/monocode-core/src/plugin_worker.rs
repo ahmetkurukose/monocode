@@ -344,6 +344,7 @@ impl Worker {
             },
             "capabilities": capabilities,
             "methods": socode_plugins::host_api::names(),
+            "ui": { "catalog": socode_plugins::ui::CATALOG_VERSION },
             "settings": spec.settings,
             "theme": { "scheme": if spec.dark { "dark" } else { "light" } },
             "locale": std::env::var("LANG").unwrap_or_default(),
