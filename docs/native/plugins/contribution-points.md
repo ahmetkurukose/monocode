@@ -370,8 +370,10 @@ stored in `plugins.keepWarm.<key>`, not in the manifest.
 
 A plugin offers a mode; it does not take a slot. Settings → Modes lists the
 built-in modes and every plugin mode; the user pins a plugin mode to a free
-slot (`MAX_MODES` is 4, ⌃1–⌃4). Unpinned plugin modes open from Everywhere,
-the palette and the mode switcher's overflow.
+slot (`MAX_MODES` is 4, ⌃1–⌃4). Only a pinned plugin mode takes the whole
+window: an unpinned one (opened from Everywhere, the palette or a mode's
+right-click menu) opens as a title tab in Dev mode, and hiding the mode on
+screen moves it into such a tab.
 
 ### Stored by string key, not by enum
 
