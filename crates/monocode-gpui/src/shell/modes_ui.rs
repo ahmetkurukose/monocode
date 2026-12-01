@@ -319,20 +319,22 @@ impl Shell {
                 }))
                 .into_any_element()
         });
-        // The pill under the mode in place, gliding with the rail.
-        let offset = BAR_INSET + position.clamp(-0.2, count - 0.8) * slot;
+        // The pill under the mode in place, gliding with the rail. Across,
+        // it takes the buttons' own share of the row, so it lines up with
+        // them whatever width the bar ends up with.
+        let place = position.clamp(-0.2, count - 0.8);
         let pill = div()
             .absolute()
             .map(|d| {
                 if compact {
                     d.left(px(BAR_INSET))
-                        .top(px(offset))
+                        .top(px(BAR_INSET + place * slot))
                         .size(px(COMPACT_BUTTON))
                 } else {
-                    d.top(px(BAR_INSET))
-                        .left(px(offset))
-                        .w(px(slot))
-                        .h(px(BAR_HEIGHT - 2. * BAR_INSET))
+                    d.top_0()
+                        .bottom_0()
+                        .left(gpui::relative(place / count))
+                        .w(gpui::relative(1. / count))
                 }
             })
             .rounded(px(5.))
@@ -354,8 +356,21 @@ impl Shell {
                     d.w_full().h(px(BAR_HEIGHT)).flex().items_center()
                 }
             })
-            .child(pill)
-            .children(buttons)
+            .map(|d| {
+                if compact {
+                    d.child(pill).children(buttons)
+                } else {
+                    d.child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .child(pill)
+                            .children(buttons),
+                    )
+                }
+            })
             .into_any_element()
     }
 
