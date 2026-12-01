@@ -6,7 +6,7 @@ use super::browse_organize::{IconTarget, PinSpot};
 use super::modes::BrowseTab;
 use super::session_groups::RenameTarget;
 use super::*;
-use crate::modes::{AppMode, MAX_MODES, presence};
+use crate::modes::{AppMode, presence};
 use crate::modes::{BrowseSection, PinnedRow};
 use gpui::{AnimationExt, Hsla, ScrollWheelEvent, img, linear_color_stop, linear_gradient};
 
@@ -223,8 +223,6 @@ impl Shell {
     /// rail. The pill follows the rail as it slides.
     pub(super) fn mode_bar(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let shown = self.workspace.mode_bar.shown.clone();
-        let hidden = (!self.workspace.mode_bar.hidden().is_empty() && shown.len() < MAX_MODES)
-            || crate::plugin_views::surfaces::has_unpinned(&shown);
         let position = self.mode_position();
         let browser = self.browser_presence();
         let light = crate::theme::is_light();
@@ -234,14 +232,13 @@ impl Shell {
             None => content(0.08),
         };
         let count = shown.len().max(1) as f32;
-        let add_room = if hidden { 26. } else { 0. };
         // The rail's row inset: 6 left, 8 right, the border and the bar's own.
         let rail = if self.workspace.classic_layout {
             self.project_rail_drawn_width()
         } else {
             self.workspace.sidebar_width
         };
-        let inner = (rail - 1. - 14. - 2. * BAR_INSET - add_room).max(40.);
+        let inner = (rail - 1. - 14. - 2. * BAR_INSET).max(40.);
         let slot = if compact {
             COMPACT_BUTTON
         } else {
@@ -308,29 +305,6 @@ impl Shell {
                 }))
                 .into_any_element()
         });
-        let add = hidden.then(|| {
-            div()
-                .id("mode-show-hidden")
-                .debug_selector(|| "mode-show-hidden".into())
-                .role(Role::Button)
-                .aria_label("Show a hidden mode")
-                .cursor_pointer()
-                .flex_shrink_0()
-                .size(px(if compact { COMPACT_BUTTON } else { 20. }))
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(content(0.35))
-                .hover(|s| s.bg(content(0.08)).text_color(content(0.9)))
-                .child(icon("plus", 13.))
-                .when(!browser_on, |d| d.tooltip(tip("Show a hidden mode", None)))
-                .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
-                    let mode = this.workspace.mode;
-                    let at = event.position();
-                    this.open_menu(MenuTarget::Mode(mode), Anchor::Point(at), window, cx);
-                }))
-        });
         // The pill under the mode in place, gliding with the rail.
         let offset = BAR_INSET + position.clamp(-0.2, count - 0.8) * slot;
         let pill = div()
@@ -368,7 +342,6 @@ impl Shell {
             })
             .child(pill)
             .children(buttons)
-            .children(add)
             .into_any_element()
     }
 

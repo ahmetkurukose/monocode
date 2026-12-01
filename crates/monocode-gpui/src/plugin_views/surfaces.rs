@@ -45,7 +45,7 @@ use crate::theme::content;
 use crate::workspace::{TitleTab, Workspace};
 
 pub(crate) use modes::{
-    has_unpinned, mode_body, mode_tip, overflow_items, overflow_pick, rail_body, unavailable,
+    mode_body, mode_tip, overflow_items, overflow_pick, rail_body, unavailable,
 };
 pub(crate) use store::Pin;
 use view::SurfaceView;

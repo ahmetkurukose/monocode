@@ -112,11 +112,6 @@ pub(crate) fn rail_body(id: PluginModeId, compact: bool) -> AnyElement {
         .into_any_element()
 }
 
-/// Whether some plugin mode can be opened that the bar does not show.
-pub(crate) fn has_unpinned(shown: &[AppMode]) -> bool {
-    available_modes().iter().any(|mode| !shown.contains(mode))
-}
-
 /// The mode menu's rows for plugin modes the bar does not show: each opens
 /// its mode without pinning it.
 pub(crate) fn overflow_items(shown: &[AppMode]) -> Vec<MenuItem> {
