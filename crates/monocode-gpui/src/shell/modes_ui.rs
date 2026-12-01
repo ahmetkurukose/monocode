@@ -15,6 +15,8 @@ const BAR_HEIGHT: f32 = 26.;
 const BAR_INSET: f32 = 2.;
 /// Below this, a mode's button shows its icon alone.
 const LABEL_MIN: f32 = 72.;
+/// Room one more character of a mode's label takes.
+const LABEL_CHAR: f32 = 6.6;
 /// The compact rail's mode buttons.
 const COMPACT_BUTTON: f32 = 26.;
 /// Favourites per row at most, their tiles' height, gap and corners.
@@ -244,7 +246,15 @@ impl Shell {
         } else {
             inner / count
         };
-        let labels = !compact && slot >= LABEL_MIN;
+        // Labels show when the longest one fits: `LABEL_MIN` holds
+        // "Browser", and a plugin's mode may be named longer.
+        let longest = shown
+            .iter()
+            .map(|mode| mode.label().chars().count())
+            .max()
+            .unwrap_or(0);
+        let need = LABEL_MIN + longest.saturating_sub(7) as f32 * LABEL_CHAR;
+        let labels = !compact && slot >= need;
         let browser_on = self.browser_mode();
         let buttons = shown.iter().copied().enumerate().map(|(ix, mode)| {
             let on = presence(ix, position);
@@ -274,7 +284,11 @@ impl Shell {
                 .text_color(content(0.4 + 0.5 * on))
                 .hover(|s| s.text_color(content(0.85)))
                 .child(icon(mode.icon(), 13.).text_color(content(0.35 + 0.5 * on)))
-                .when(labels, |d| d.child(mode.label()))
+                .when(labels, |d| {
+                    d.min_w_0()
+                        .overflow_hidden()
+                        .child(div().min_w_0().truncate().child(mode.label()))
+                })
                 // A pinned plugin mode whose plugin is missing: greyed.
                 .when(crate::plugin_views::surfaces::unavailable(mode), |d| d.opacity(0.45))
                 // GPUI's tooltips draw in the main window, over the page,
