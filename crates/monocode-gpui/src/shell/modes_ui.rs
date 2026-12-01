@@ -803,7 +803,7 @@ impl Shell {
                         let pane = tab.pane;
                         let selected = active == Some(pane);
                         let title: SharedString = tab.title.clone().into();
-                        let away = tab.home.is_some();
+                        let unread = tab.unread;
                         div()
                             .id(("browse-favorite", pane.unsigned_abs() as usize))
                             .debug_selector(move || format!("browse-favorite-{pane}"))
@@ -835,7 +835,27 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(self.browse_icon(&tab, 20., cx))
+                            // Something unread: a red dot on the icon's corner.
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex_shrink_0()
+                                    .child(self.browse_icon(&tab, 20., cx))
+                                    .when(unread, |d| {
+                                        d.child(
+                                            div()
+                                                .debug_selector(move || {
+                                                    format!("browse-favorite-unread-{pane}")
+                                                })
+                                                .absolute()
+                                                .top(px(-3.))
+                                                .right(px(-4.))
+                                                .size(px(8.))
+                                                .rounded_full()
+                                                .bg(gpui::rgb(0xef4444)),
+                                        )
+                                    }),
+                            )
                             .children(tab.sound.map(|_| {
                                 div()
                                     .absolute()
@@ -845,17 +865,6 @@ impl Shell {
                                     .rounded_full()
                                     .bg(content(0.6))
                             }))
-                            // Away from its address: a dot under the icon.
-                            .when(away, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .bottom(px(5.))
-                                        .size(px(4.))
-                                        .rounded_full()
-                                        .bg(content(0.35)),
-                                )
-                            })
                             .on_click(cx.listener(
                                 move |this, event: &gpui::ClickEvent, window, cx| {
                                     // A double click goes back to the favourite's address.

@@ -1,10 +1,13 @@
-use super::{FileEditor, extensions::HeaderParts};
+use super::{
+    FileEditor,
+    extensions::{HeaderParts, Tip},
+};
 use crate::{
     file_icons::file_type_icon,
     right_panel::{stroke, tabular},
     theme::*,
 };
-use gpui::{AnyElement, App, Context, Role, div, prelude::*, px};
+use gpui::{AnyElement, App, ClipboardItem, Context, Role, div, prelude::*, px};
 use std::path::{Component, Path};
 
 const HEADER_HEIGHT: f32 = 30.;
@@ -50,6 +53,7 @@ impl FileEditor {
         } else {
             folders
         };
+        let full_path = self.path.clone();
         div()
             .id("file-breadcrumbs")
             .debug_selector(|| "file-breadcrumbs".into())
@@ -77,23 +81,44 @@ impl FileEditor {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .when(!folders.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(content(0.45))
-                                .child(folders),
-                        )
-                        .child(icon("chevron-right", 12.).text_color(content(0.3)))
-                    })
                     .child(
                         div()
+                            .id("file-breadcrumbs-path")
+                            .debug_selector(|| "file-breadcrumbs-path".into())
+                            .role(Role::Button)
+                            .aria_label("Copy full path")
+                            .aria_description(full_path.clone())
                             .min_w_0()
                             .flex_shrink(0.1)
-                            .truncate()
-                            .text_color(content(0.85))
-                            .child(name.into_owned()),
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .tooltip(|_, cx| {
+                                cx.new(|_| Tip("Click to copy full path".into())).into()
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(full_path.clone()))
+                            })
+                            .when(!folders.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(content(0.45))
+                                        .hover(|s| s.text_color(content(0.7)))
+                                        .child(folders),
+                                )
+                                .child(icon("chevron-right", 12.).text_color(content(0.3)))
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_shrink(0.1)
+                                    .truncate()
+                                    .text_color(content(0.85))
+                                    .child(name.into_owned()),
+                            ),
                     )
                     .children(parts.crumbs),
             )

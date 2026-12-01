@@ -874,6 +874,26 @@ pub(crate) fn away_from_home(home: &str, url: &str) -> bool {
     !url.is_empty() && bare(home) != bare(url)
 }
 
+/// Whether a page's title says it has something unread: a count in
+/// brackets ("(3) Feed", "Inbox (12) - Mail", "(99+)") or a leading `*` or
+/// `!` as chat apps put there.
+pub(crate) fn title_unread(title: &str) -> bool {
+    let title = title.trim_start();
+    if title.starts_with("* ") || title.starts_with("! ") {
+        return true;
+    }
+    title.split('(').skip(1).any(|rest| {
+        let Some((inside, _)) = rest.split_once(')') else {
+            return false;
+        };
+        let digits = inside.strip_suffix('+').unwrap_or(inside);
+        // Up to three digits, so a year in brackets is no count.
+        (1..=3).contains(&digits.len())
+            && digits.bytes().all(|b| b.is_ascii_digit())
+            && digits.bytes().any(|b| b != b'0')
+    })
+}
+
 // ---- Moving between modes ----
 
 /// How long a switch slides when nothing holds it.
@@ -1057,6 +1077,29 @@ pub(crate) fn presence(index: usize, position: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_with_a_count_or_a_chat_mark_is_unread() {
+        for title in [
+            "(3) Feed",
+            "Inbox (12) - someone@example.com - Mail",
+            "(99+) Tasks",
+            "* Chat | general",
+            "! Chat | mention",
+        ] {
+            assert!(title_unread(title), "{title}");
+        }
+        for title in [
+            "Inbox - Mail",
+            "(0) Feed",
+            "Report (2024)",
+            "Music (Live)",
+            "f(x) and ()",
+            "*bold*",
+        ] {
+            assert!(!title_unread(title), "{title}");
+        }
+    }
 
     #[test]
     fn the_bar_keeps_at_least_one_mode_and_no_repeats() {

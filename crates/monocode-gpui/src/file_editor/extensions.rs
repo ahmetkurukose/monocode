@@ -60,7 +60,7 @@ pub(super) struct HeaderParts {
     pub(super) trailing: Vec<AnyElement>,
 }
 
-struct Tip(SharedString);
+pub(super) struct Tip(pub(super) SharedString);
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()

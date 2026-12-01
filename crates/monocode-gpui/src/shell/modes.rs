@@ -135,6 +135,8 @@ pub(super) struct BrowseTab {
     /// A favourite or pinned tab away from its pinned address: the address
     /// it belongs at.
     pub home: Option<String>,
+    /// The page's own title says something is unread.
+    pub unread: bool,
     /// Unloaded to save memory or put away: it loads again when shown.
     pub sleeping: bool,
 }
@@ -265,9 +267,9 @@ impl Shell {
             match mode {
                 AppMode::Browser => self.enter_browser_mode(window, cx),
                 AppMode::Dev => self.focus_workspace(window, cx),
+                AppMode::Plugin(id) => crate::plugin_views::surfaces::entered(id, window, cx),
             }
             self.persist(cx);
-                AppMode::Plugin(id) => crate::plugin_views::surfaces::entered(id, window, cx),
         }
         self.invalidate_chrome(cx);
         cx.notify();
@@ -448,10 +450,10 @@ impl Shell {
         }
         // Plugin modes the bar does not show open from here.
         items.extend(crate::plugin_views::surfaces::overflow_items(&bar.shown));
-            items.push(MenuItem::Header("Browser color".into()));
-            let current = self.workspace.browse.tint;
         if mode == AppMode::Browser {
             items.push(MenuItem::Separator);
+            items.push(MenuItem::Header("Browser color".into()));
+            let current = self.workspace.browse.tint;
             for tint in BrowseTint::ALL {
                 items.push(
                     MenuAction::new(format!("tint:{}", tint.id()), tint.label())
@@ -502,10 +504,10 @@ impl Shell {
                 if let Some(open) = crate::plugin_views::surfaces::overflow_pick(action) {
                     return self.set_mode(open, window, cx);
                 }
-                } else if let Some(tint) =
-                    action.strip_prefix("tint:").and_then(BrowseTint::from_id)
                 if let Some(other) = action.strip_prefix("show:").and_then(AppMode::from_id) {
                     bar.show(other);
+                } else if let Some(tint) =
+                    action.strip_prefix("tint:").and_then(BrowseTint::from_id)
                 {
                     self.workspace.browse.tint = tint;
                 }
@@ -609,6 +611,7 @@ impl Shell {
                 false,
             ),
         };
+        let unread = crate::modes::title_unread(&title);
         let browse = &self.workspace.browse;
         let title = match browse.name(pane) {
             Some(name) => name.to_string(),
@@ -625,6 +628,7 @@ impl Shell {
             agent: state.opened_by.is_some(),
             section: browse.section(pane),
             home,
+            unread,
             // A tab of the user's own whose page is not open sleeps.
             sleeping: self.browser_discarded(pane, cx)
                 || (browse.owns(pane) && !self.browser_pages.contains_key(&pane)),
