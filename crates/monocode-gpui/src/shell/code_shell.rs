@@ -731,6 +731,19 @@ impl Shell {
         self.open_view_tab(view, super::tab_router::OpenIn::default(), window, cx)
     }
 
+    /// A plugin mode the bar does not show: a title tab in Dev mode.
+    pub(crate) fn plugin_mode_as_tab(
+        &mut self,
+        id: crate::plugin_views::surfaces::PluginModeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.workspace.mode != crate::modes::AppMode::Dev {
+            self.set_mode(crate::modes::AppMode::Dev, window, cx);
+        }
+        self.plugin_open_tab(id.id().to_owned(), window, cx);
+    }
+
     /// The mode bar's plugin pins changed from outside the bar.
     pub(crate) fn plugin_modes_changed(&mut self, cx: &mut Context<Self>) {
         self.mode_slide = None;

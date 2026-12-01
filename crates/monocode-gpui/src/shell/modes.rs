@@ -238,14 +238,17 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A plugin's mode opens while its plugin is on, pinned or not.
+        // A plugin's mode opens while its plugin is on; one the bar does
+        // not show opens as a tab in Dev mode instead.
         if !crate::plugin_views::surfaces::can_enter(mode) {
             return;
         }
-        let bar = &self.workspace.mode_bar;
-        let Some(to) = (bar.index(mode))
-            .or_else(|| crate::plugin_views::surfaces::unpinned_place(mode, bar))
-        else {
+        if let AppMode::Plugin(id) = mode
+            && !self.workspace.mode_bar.shown.contains(&mode)
+        {
+            return self.plugin_mode_as_tab(id, window, cx);
+        }
+        let Some(to) = self.workspace.mode_bar.index(mode) else {
             return;
         };
         let to = to as f32;
@@ -443,12 +446,12 @@ impl Shell {
                 );
             }
         }
-        if mode == AppMode::Browser {
-            items.push(MenuItem::Separator);
         // Plugin modes the bar does not show open from here.
         items.extend(crate::plugin_views::surfaces::overflow_items(&bar.shown));
             items.push(MenuItem::Header("Browser color".into()));
             let current = self.workspace.browse.tint;
+        if mode == AppMode::Browser {
+            items.push(MenuItem::Separator);
             for tint in BrowseTint::ALL {
                 items.push(
                     MenuAction::new(format!("tint:{}", tint.id()), tint.label())
@@ -485,19 +488,24 @@ impl Shell {
             }
             "hide" => {
                 if bar.hide(mode) && self.workspace.mode == mode {
-                    let first = self.workspace.mode_bar.shown[0];
                     self.mode_slide = None;
-                    self.set_mode(first, window, cx);
+                    if let AppMode::Plugin(id) = mode {
+                        // Hidden while on screen: it moves into a tab.
+                        self.plugin_mode_as_tab(id, window, cx);
+                    } else {
+                        let first = self.workspace.mode_bar.shown[0];
+                        self.set_mode(first, window, cx);
+                    }
                 }
             }
             _ => {
-                if let Some(other) = action.strip_prefix("show:").and_then(AppMode::from_id) {
-                    bar.show(other);
                 if let Some(open) = crate::plugin_views::surfaces::overflow_pick(action) {
                     return self.set_mode(open, window, cx);
                 }
                 } else if let Some(tint) =
                     action.strip_prefix("tint:").and_then(BrowseTint::from_id)
+                if let Some(other) = action.strip_prefix("show:").and_then(AppMode::from_id) {
+                    bar.show(other);
                 {
                     self.workspace.browse.tint = tint;
                 }

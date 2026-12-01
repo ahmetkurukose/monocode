@@ -240,15 +240,6 @@ pub(crate) fn can_enter(mode: AppMode) -> bool {
     }
 }
 
-/// Where an unpinned plugin mode sits for the rail's slide: past the bar's
-/// last mode.
-pub(crate) fn unpinned_place(mode: AppMode, bar: &ModeBar) -> Option<usize> {
-    match mode {
-        AppMode::Plugin(_) if !bar.shown.contains(&mode) => Some(bar.shown.len()),
-        _ => None,
-    }
-}
-
 /// The window switched to plugin mode `id`: its view opens (once) and
 /// takes the keyboard.
 pub(crate) fn entered(id: PluginModeId, window: &mut Window, cx: &mut App) {
@@ -321,7 +312,11 @@ impl Surfaces {
 
 /// A new view of `entry` in its area, wrapped for its surface.
 fn new_surface(entry: &Entry, cx: &mut App) -> Entity<SurfaceView> {
-    let view = super::open(entry.key, entry.contribution, entry.kind.area(), cx);
+    new_surface_in(entry, entry.kind.area(), cx)
+}
+
+fn new_surface_in(entry: &Entry, area: Area, cx: &mut App) -> Entity<SurfaceView> {
+    let view = super::open(entry.key, entry.contribution, area, cx);
     let surface = entry.id;
     cx.new(|cx| SurfaceView::new(view, surface, cx))
 }
@@ -607,7 +602,8 @@ pub(crate) fn tab_body(pane: i64, mode: &str, workspace: &Workspace, cx: &mut Ap
                     .entry((entry.key.to_owned(), entry.contribution.to_owned()))
                     .or_insert(state);
             }
-            let surface = new_surface(&entry, cx);
+            // A mode shown in a tab is a tab to its plugin too.
+            let surface = new_surface_in(&entry, Area::Tab, cx);
             cx.default_global::<Surfaces>()
                 .tabs
                 .insert(pane, surface.clone());

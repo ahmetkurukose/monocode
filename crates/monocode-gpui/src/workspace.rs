@@ -686,10 +686,9 @@ impl Workspace {
     /// the mode on screen is one the bar shows.
     pub fn normalize_modes(&mut self) {
         self.mode_bar.normalize();
-        // An unpinned plugin mode stays the mode on screen.
-        if !self.mode_bar.shown.contains(&self.mode)
-            && !matches!(self.mode, crate::modes::AppMode::Plugin(_))
-        {
+        // A plugin mode the bar does not show is never the mode on screen
+        // (it opens as a tab).
+        if !self.mode_bar.shown.contains(&self.mode) {
             self.mode = self.mode_bar.shown[0];
         }
         let panes = &self.browser_panes;
