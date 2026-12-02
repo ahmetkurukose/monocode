@@ -796,9 +796,17 @@ fn declared_views(manifest: &Manifest) -> Vec<Target> {
     contributes
         .modes
         .iter()
-        .map(|m| Target {
-            id: m.id.clone(),
-            area: "mode",
+        .flat_map(|m| {
+            // A mode with its own rail draws it as a second view.
+            let rail = m.sidebar.then(|| Target {
+                id: m.id.clone(),
+                area: "sidebar",
+            });
+            std::iter::once(Target {
+                id: m.id.clone(),
+                area: "mode",
+            })
+            .chain(rail)
         })
         .chain(contributes.panels.iter().map(|p| Target {
             id: p.id.clone(),
