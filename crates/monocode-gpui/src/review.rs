@@ -875,6 +875,10 @@ impl ReviewPane {
             editor.update(cx, |editor, cx| editor.navigate(line, column, cx));
         }
     }
+    /// Whether the keyboard is somewhere inside this pane.
+    pub(crate) fn holds_focus(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.focus.contains_focused(window, cx)
+    }
     pub(crate) fn focus_active(&self, window: &mut Window, cx: &mut gpui::App) {
         // Keep workspace shortcuts reachable while the active body is loading,
         // deferred or showing an error. Rendering hands focus to a ready body.

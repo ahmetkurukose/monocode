@@ -3614,7 +3614,18 @@ impl Shell {
     /// A click anywhere in a pane focuses it (PaneTree's onFocus).
     fn focus_pane(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         if self.workspace.review_owners.contains_key(&id) {
-            self.open_file_pane(id, window, cx);
+            // A press inside the pane that already has the keyboard keeps
+            // the focus it gave (the find bar's fields, say): opening the
+            // pane again would hand the keyboard back to the editor.
+            let held = self.workspace.active == Some(id)
+                && self.review_focused
+                && self
+                    .reviews
+                    .get(&id)
+                    .is_some_and(|review| review.read(cx).holds_focus(window, cx));
+            if !held {
+                self.open_file_pane(id, window, cx);
+            }
             return;
         }
         if self.view_of(id).is_some() {

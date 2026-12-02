@@ -928,3 +928,70 @@ fn a_tall_settings_page_scrolls_inside_the_window_and_keeps_its_footer(cx: &mut 
         "the form did not scroll: {form:?}"
     );
 }
+
+#[gpui::test]
+fn a_press_in_a_file_panes_find_bar_keeps_the_keyboard_there(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::input::bind(cx);
+        crate::file_editor::bind(cx);
+    });
+    let (window, mut visual, _) = shell(cx);
+    let visual = &mut visual;
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.py");
+    std::fs::write(&file, "one;\ntwo;\nthree;\n").unwrap();
+    let path = file.to_string_lossy().into_owned();
+    assert!(feature(window, visual, |window, cx| {
+        context::open_file(&path, None, window, cx)
+    }));
+    let editor = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| context::focused_file(cx).and_then(|file| file.editor.upgrade()))
+    };
+    wait(visual, "the file's editor", |cx| editor(cx).is_some());
+    let editor = editor(visual).unwrap();
+    let state = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            let (open, query, _, find, text) = editor.read(cx).find_state(window, cx);
+            (open, query, find, text)
+        })
+    };
+    let m = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    wait(visual, "the find bar", |cx| {
+        if !state(cx).0 {
+            cx.simulate_keystrokes(&format!("{m}-f"));
+        }
+        cx.debug_bounds("find-use-regex").is_some()
+    });
+    visual.simulate_input(";");
+    visual.run_until_parked();
+    assert_eq!(state(visual), (true, ";".into(), true, false));
+    // A button of the bar: the pane is pressed too, and the find field
+    // still has the keyboard afterwards.
+    let button = visual.debug_bounds("find-use-regex").unwrap().center();
+    visual.simulate_click(button, gpui::Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(state(visual), (true, ";".into(), true, false));
+    visual.simulate_keystrokes("enter enter");
+    visual.run_until_parked();
+    assert_eq!(state(visual), (true, ";".into(), true, false));
+    // The replace field takes the keyboard when it is pressed, and what is
+    // typed goes into it rather than into the file.
+    let replace = visual.debug_bounds("replace-with").unwrap().center();
+    visual.simulate_click(replace, gpui::Modifiers::default());
+    visual.simulate_input("x");
+    visual.run_until_parked();
+    assert_eq!(state(visual), (true, ";".into(), false, false));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "one;\ntwo;\nthree;\n"
+    );
+    let query = visual.debug_bounds("find-query").unwrap().center();
+    visual.simulate_click(query, gpui::Modifiers::default());
+    visual.simulate_input("x");
+    visual.run_until_parked();
+    assert_eq!(state(visual), (true, ";x".into(), true, false));
+}
