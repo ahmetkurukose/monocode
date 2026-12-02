@@ -141,8 +141,9 @@ impl Driver {
                 self.completion_popup(cx, "completion-popup-narrow").await;
             self.keys(cx, "enter").await;
             self.pause(cx, 300).await;
-            let accepted = self.text(cx).contains("text = \"\" + order.scaled");
-            self.type_text(cx, "(").await;
+            // A method taken from the list is written as a call, the caret
+            // between its parentheses, and its signature is asked for.
+            let accepted = self.text(cx).contains("text = \"\" + order.scaled()");
             let signature = |cx: &mut App| {
                 let editor = context::focused_file(cx)?.editor.upgrade()?;
                 let input = editor.read(cx).input.clone();
@@ -195,7 +196,7 @@ impl Driver {
         self.pause(cx, 500).await;
         self.record(
             "3",
-            "typing a member access lists the real members, Enter accepts one, and ( shows the signature",
+            "typing a member access lists the real members, Enter accepts one as a call and shows its signature",
             pass,
             detail,
         );

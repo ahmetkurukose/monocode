@@ -6,9 +6,10 @@
 use super::{convert, sync::serves};
 use crate::code_editor::{
     self, CodeActionItem, CodeActionProvider, CompletionItem, CompletionProvider,
-    CompletionRequest, CompletionTrigger, DocumentInfo, FileEdit, Hover, HoverProvider,
-    LinkProvider, LinkTarget, Navigation, NavigationProvider, Position, ReferencesProvider,
-    RenameProvider, RenameRange, Signature, SignatureProvider, TargetPosition, TextEdit,
+    CompletionRequest, CompletionTrigger, Completions, DocumentInfo, FileEdit, Hover,
+    HoverProvider, LinkProvider, LinkTarget, Navigation, NavigationProvider, Position,
+    ReferencesProvider, RenameProvider, RenameRange, Signature, SignatureProvider, TargetPosition,
+    TextEdit,
     refactor::{self, ActionChange, FileChange, FollowUp},
 };
 use gpui::{App, SharedString, Task};
@@ -29,7 +30,10 @@ const EDIT_REACHES_SERVER: Duration = Duration::from_secs(3);
 
 /// Installs the providers on every file a language server may run for.
 pub(super) fn register(manager: lsp::Manager, cx: &mut App) {
-    let provider = Rc::new(Provider { manager });
+    let provider = Rc::new(Provider {
+        manager,
+        slow: Slow::default(),
+    });
     code_editor::register(cx, move |doc, providers, cx| {
         if !serves(doc, cx) {
             return;
@@ -47,6 +51,30 @@ pub(super) fn register(manager: lsp::Manager, cx: &mut App) {
 
 struct Provider {
     manager: lsp::Manager,
+    slow: Slow,
+}
+
+/// How long completion is not asked for by typing after a server took too
+/// long over a list: each such question holds a thread until it gives up.
+const SLOW_REST: Duration = Duration::from_secs(15);
+
+/// When a completion last timed out.
+#[derive(Clone, Default)]
+struct Slow(std::sync::Arc<std::sync::Mutex<Option<std::time::Instant>>>);
+impl Slow {
+    fn timed_out(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(std::time::Instant::now());
+    }
+    fn resting(&self) -> bool {
+        (self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
+        .is_some_and(|at| at.elapsed() < SLOW_REST)
+    }
 }
 
 /// Cancels the request when the task waiting for it is dropped.
@@ -389,24 +417,35 @@ impl CompletionProvider for Provider {
         self.manager.triggers(&doc.path).completion.concat().into()
     }
 
-    fn complete(&self, request: CompletionRequest, cx: &mut App) -> Task<Vec<CompletionItem>> {
+    fn complete(&self, request: CompletionRequest, cx: &mut App) -> Task<Completions> {
         let path = request.at.doc.path.clone();
         let (text, offset) = (request.at.text, request.at.offset);
         let trigger = match request.trigger {
             CompletionTrigger::Character(typed) => Some(typed),
             CompletionTrigger::Invoked | CompletionTrigger::Typed => None,
         };
-        if request.trigger != CompletionTrigger::Invoked && !self.settled(&path) {
-            return Task::ready(Vec::new());
+        let invoked = request.trigger == CompletionTrigger::Invoked;
+        if !invoked && (!self.settled(&path) || self.slow.resting()) {
+            return Task::ready(Completions::default());
         }
+        let slow = self.slow.clone();
         self.ask(cx, move |manager, cancel| {
-            let Ok(list) = manager.completion(&path, offset, trigger, cancel) else {
-                return Vec::new();
+            let list = match manager.completion(&path, offset, trigger, cancel) {
+                Ok(list) => list,
+                Err(error) => {
+                    if error == lsp::LspError::Timeout {
+                        slow.timed_out();
+                    }
+                    return Completions::default();
+                }
             };
             let index = LineIndex::new(&text);
-            (list.items.into_iter())
-                .map(|item| convert::completion(item, &index, &text, offset))
-                .collect()
+            Completions {
+                incomplete: list.is_incomplete,
+                items: (list.items.into_iter())
+                    .map(|item| convert::completion(item, &index, &text, offset))
+                    .collect(),
+            }
         })
     }
 

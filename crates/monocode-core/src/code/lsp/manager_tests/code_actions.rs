@@ -258,6 +258,7 @@ fn an_actions_command_runs_on_the_text_its_edit_left() {
     let changed = pyright.received("textDocument/didChange");
     assert_eq!(
         changed.last().unwrap()["params"]["contentChanges"][0]["text"],
-        json!(edited)
+        json!("ğ = 0\n"),
+        "only the line the edit added is sent"
     );
 }

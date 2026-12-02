@@ -1,7 +1,7 @@
 //! The manager's public face: the calls the editor and the agents' tools
 //! make. What happens behind them is in the parent module.
 use super::*;
-use crate::code::lsp::position::{LineIndex, Span};
+use crate::code::lsp::position::{Encoding, LineIndex, Span};
 use crate::code::lsp::types::{CodeAction, RenameTarget, WorkspaceEdit};
 
 /// Which servers a file gets are running, by registry id.
@@ -206,31 +206,63 @@ impl Manager {
         if &*document.text == text {
             return;
         }
-        document.text = Arc::from(text);
+        let before = std::mem::replace(&mut document.text, Arc::from(text));
         document.version += 1;
-        for id in &document.servers {
+        let servers = document.servers.clone();
+        // The one stretch that differs, placed once per position encoding.
+        let mut ranged: Vec<(Encoding, Value)> = Vec::new();
+        let mut down = Vec::new();
+        for id in &servers {
             let Some(entry) = entries.get_mut(id) else {
                 continue;
             };
             entry.last_used = now;
             let Some(client) = entry.running().cloned() else {
+                down.push(*id);
                 continue;
             };
-            if client.syncs_changes() {
+            let kind = client.sync_kind();
+            if kind != 0 {
+                let change = match kind {
+                    2 => {
+                        let encoding = client.encoding();
+                        match ranged.iter().find(|(known, _)| *known == encoding) {
+                            Some((_, change)) => change.clone(),
+                            None => {
+                                let change = changed_range(&before, text, encoding);
+                                ranged.push((encoding, change.clone()));
+                                change
+                            }
+                        }
+                    }
+                    _ => json!({ "text": text }),
+                };
                 let ticket = client.notify(
                     "textDocument/didChange",
                     json!({
                         "textDocument": { "uri": path_to_uri(path), "version": document.version },
-                        "contentChanges": [{ "text": text }],
+                        "contentChanges": [change],
                     }),
                 );
                 entry.synced.insert(path.to_path_buf(), ticket);
             }
-            match client.pull_diagnostics() {
+            let pull = client.pull_diagnostics();
+            // What is being worked out for the text before is of no use,
+            // and holds up what is asked about this one.
+            let stale = entry.pulling.take_if(|(pulled, _)| {
+                pulled == path || pull.as_ref().is_some_and(|pull| pull.inter_file)
+            });
+            if let Some((_, cancel)) = stale {
+                cancel.cancel();
+            }
+            match pull {
                 Some(pull) if pull.inter_file => shared.pull_all(entry, *id),
                 Some(_) => shared.pull(entry, *id, &[path.to_path_buf()]),
                 None => {}
             }
+        }
+        for id in down {
+            shared.revive(&mut state, id);
         }
     }
 
@@ -714,10 +746,12 @@ impl Manager {
         cancel: &CancelToken,
     ) -> Result<CompletionList, LspError> {
         let target = self.shared.target(path, "completionProvider")?;
-        self.shared.ask(
+        let timeout = COMPLETION_TIMEOUT.min(self.shared.options.request_timeout);
+        self.shared.ask_within(
             path,
             &target,
             "textDocument/completion",
+            timeout,
             |converter| {
                 json!({
                     "textDocument": { "uri": target.uri },
@@ -1044,6 +1078,7 @@ impl Manager {
         shared.stop(&mut state, id);
         if let Some(entry) = state.entries.get_mut(&id) {
             entry.failures = 0;
+            entry.crashes = 0;
             shared.start(&mut state, id);
         }
     }
@@ -1087,4 +1122,38 @@ impl Manager {
     pub fn sweep(&self) {
         self.shared.sweep();
     }
+}
+
+/// The edit that makes `old` into `new` as one protocol change: the stretch
+/// between what the two texts share at their start and at their end.
+fn changed_range(old: &str, new: &str, encoding: Encoding) -> Value {
+    let (a, b) = (old.as_bytes(), new.as_bytes());
+    let most = a.len().min(b.len());
+    let mut start = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    // Not inside a character, and not between the halves of a line ending.
+    while !old.is_char_boundary(start) || (start > 0 && a[start - 1] == b'\r') {
+        start -= 1;
+    }
+    let mut kept = (a.iter().rev())
+        .zip(b.iter().rev())
+        .take(most - start)
+        .take_while(|(x, y)| x == y)
+        .count();
+    while kept > 0
+        && (!old.is_char_boundary(a.len() - kept)
+            || !new.is_char_boundary(b.len() - kept)
+            || (a[a.len() - kept] == b'\n'
+                && (a[..a.len() - kept].ends_with(b"\r") || b[..b.len() - kept].ends_with(b"\r"))))
+    {
+        kept -= 1;
+    }
+    let index = LineIndex::new(old);
+    let at = |offset: usize| {
+        let position = index.position_at(old, offset, encoding);
+        json!({ "line": position.line, "character": position.character })
+    };
+    json!({
+        "range": { "start": at(start), "end": at(a.len() - kept) },
+        "text": &new[start..b.len() - kept],
+    })
 }

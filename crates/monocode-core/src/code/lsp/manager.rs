@@ -34,6 +34,15 @@ use std::time::{Duration, Instant};
 const MAX_FAILURES: u32 = 3;
 const LOG_TAIL_LINES: usize = 40;
 const PULL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Diagnostics are asked for once edits have paused this long, so a server
+/// is not checking a text per keystroke while completion waits on it.
+const PULL_QUIET: Duration = Duration::from_millis(250);
+/// A list that takes longer than this is of no use to someone typing.
+const COMPLETION_TIMEOUT: Duration = Duration::from_secs(5);
+/// A server that dies is started again on the next edit, unless it died
+/// this many times with less than `CRASH_MEMORY` between the deaths.
+const MAX_CRASHES: u32 = 3;
+const CRASH_MEMORY: Duration = Duration::from_secs(10 * 60);
 const REACHED_LIMIT: usize = 4096;
 /// The server gave up on a request because the document moved on.
 const CONTENT_MODIFIED: i64 = -32801;
@@ -167,6 +176,11 @@ struct Entry {
     /// Who asked for this server to stay up, and until when.
     leases: HashMap<String, Instant>,
     pulls: Option<mpsc::Sender<PathBuf>>,
+    /// The pull in flight, to be given up when its text changes.
+    pulling: Option<(PathBuf, CancelToken)>,
+    /// How often it died while running, and when last.
+    crashes: u32,
+    crashed_at: Option<Instant>,
 }
 
 impl Entry {
@@ -468,6 +482,9 @@ impl Shared {
                         synced: HashMap::new(),
                         leases: HashMap::new(),
                         pulls: None,
+                        pulling: None,
+                        crashes: 0,
+                        crashed_at: None,
                     },
                 );
                 id
@@ -766,6 +783,20 @@ impl Shared {
         }
     }
 
+    /// Starts a server again that died while running, when it has not made
+    /// a habit of it. Called as its documents are edited: a server nobody
+    /// types at can stay down.
+    fn revive(self: &Arc<Self>, state: &mut State, id: ServerId) {
+        let revive = state.entries.get(&id).is_some_and(|entry| {
+            matches!(entry.phase, Phase::Failed { .. })
+                && entry.crashed_at.is_some()
+                && entry.crashes < MAX_CRASHES
+        });
+        if revive {
+            self.start(state, id);
+        }
+    }
+
     fn pull_all(self: &Arc<Self>, entry: &mut Entry, id: ServerId) {
         let paths: Vec<PathBuf> = entry.documents.iter().cloned().collect();
         self.pull(entry, id, &paths);
@@ -813,6 +844,12 @@ impl Shared {
                 // While starting, the handshake's failure reports it instead.
                 if let Some(client) = entry.running().cloned() {
                     let name = entry.spec.id;
+                    let now = (self.clock)();
+                    let recent = entry
+                        .crashed_at
+                        .is_some_and(|last| now.duration_since(last) < CRASH_MEMORY);
+                    entry.crashes = if recent { entry.crashes + 1 } else { 1 };
+                    entry.crashed_at = Some(now);
                     let message = match client.failure() {
                         Some(reason) => format!("{name} was stopped. {reason}"),
                         None => format!("{name} stopped unexpectedly."),
@@ -1104,6 +1141,21 @@ impl Shared {
         cancel: &CancelToken,
         read: impl FnOnce(&mut Converter, &Value) -> T,
     ) -> Result<T, LspError> {
+        let timeout = self.options.request_timeout;
+        self.ask_within(path, target, method, timeout, params, cancel, read)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ask_within<T>(
+        &self,
+        path: &Path,
+        target: &Target,
+        method: &str,
+        timeout: Duration,
+        params: impl FnOnce(&mut Converter) -> Value,
+        cancel: &CancelToken,
+        read: impl FnOnce(&mut Converter, &Value) -> T,
+    ) -> Result<T, LspError> {
         let mut converter = Converter::new(target.client.encoding(), |other: &Path| {
             if other == path {
                 return Some(target.text.clone());
@@ -1111,9 +1163,7 @@ impl Shared {
             self.text_of(other)
         });
         let params = params(&mut converter);
-        let result = target
-            .client
-            .request(method, params, self.options.request_timeout, cancel)?;
+        let result = target.client.request(method, params, timeout, cancel)?;
         Ok(read(&mut converter, &result))
     }
 
@@ -1135,7 +1185,8 @@ impl Shared {
 fn pull_loop(weak: &Weak<Shared>, id: ServerId, generation: u64, queue: &mpsc::Receiver<PathBuf>) {
     while let Ok(first) = queue.recv() {
         let mut paths = vec![first];
-        while let Ok(path) = queue.try_recv() {
+        // Every edit asks again: wait for them to pause.
+        while let Ok(path) = queue.recv_timeout(PULL_QUIET) {
             if !paths.contains(&path) {
                 paths.push(path);
             }
@@ -1144,14 +1195,16 @@ fn pull_loop(weak: &Weak<Shared>, id: ServerId, generation: u64, queue: &mpsc::R
             for attempt in 0..3 {
                 // Looked up afresh each time and released before asking, so
                 // the manager can be dropped while a server is thinking.
+                let cancel = CancelToken::new();
                 let asked = weak.upgrade().and_then(|shared| {
-                    let state = shared.state();
+                    let mut state = shared.state();
+                    let version = state.documents.get(&path)?.version;
                     let entry = state
                         .entries
-                        .get(&id)
+                        .get_mut(&id)
                         .filter(|entry| entry.generation == generation)?;
                     let client = entry.running()?.clone();
-                    let version = state.documents.get(&path)?.version;
+                    entry.pulling = Some((path.clone(), cancel.clone()));
                     Some((client, version))
                 });
                 let Some((client, version)) = asked else {
@@ -1164,15 +1217,14 @@ fn pull_loop(weak: &Weak<Shared>, id: ServerId, generation: u64, queue: &mpsc::R
                 if let Some(identifier) = pull.identifier {
                     params["identifier"] = json!(identifier);
                 }
-                let answer = client.request(
-                    "textDocument/diagnostic",
-                    params,
-                    PULL_TIMEOUT,
-                    &CancelToken::new(),
-                );
+                let answer =
+                    client.request("textDocument/diagnostic", params, PULL_TIMEOUT, &cancel);
                 let Some(shared) = weak.upgrade() else {
                     return;
                 };
+                if let Some(entry) = shared.state().entries.get_mut(&id) {
+                    entry.pulling = None;
+                }
                 match answer {
                     Ok(report) => {
                         match report.get("items").and_then(Value::as_array) {
@@ -1195,6 +1247,7 @@ fn pull_loop(weak: &Weak<Shared>, id: ServerId, generation: u64, queue: &mpsc::R
                         std::thread::sleep(Duration::from_millis(50));
                     }
                     Err(LspError::Closed) => return,
+                    // Given up for an edit, which asked again itself.
                     Err(_) => break,
                 }
             }

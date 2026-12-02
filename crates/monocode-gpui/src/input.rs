@@ -1244,7 +1244,7 @@ impl Input {
         }
     }
     fn submit(&mut self, _: &Submit, w: &mut Window, cx: &mut Context<Self>) {
-        if self.accept_completion(cx) {
+        if self.accept_completion_key(true, w, cx) {
             return;
         }
         if self.secondary_submit {

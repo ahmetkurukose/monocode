@@ -392,7 +392,18 @@ fn diagnostics_land_per_server_on_the_text_they_are_about_and_go_with_the_file(
         pyright.count("textDocument/didChange") == 1
     });
     let told = pyright.wait_for("textDocument/didChange");
-    assert_eq!(told["params"]["contentChanges"][0]["text"], changed);
+    // The server takes ranges: it is sent the line that was typed.
+    assert_eq!(
+        told["params"]["contentChanges"],
+        json!([{ "range": range((0, 0), (0, 0)), "text": "# header\n" }])
+    );
+    assert_eq!(
+        cx.update(|_, cx| {
+            let text = super::manager(cx)?.document_text(&path)?;
+            Some(text.to_string())
+        }),
+        Some(changed.to_string())
+    );
     // A late report on the text before the edit is not laid over this one;
     // the report on the new text is.
     pyright.notify(
@@ -483,8 +494,9 @@ fn completion_applies_its_import_resolves_documentation_and_stays_up_while_typin
         input.schedule_completion(true, cx);
     });
     wait(cx, "the server's completions", |cx| !labels(cx).is_empty());
-    // Narrowed to what is typed, in the server's order.
-    assert_eq!(labels(cx), ["Path", "Parser", "partition"]);
+    // Narrowed to what is typed, in the server's order, and after them
+    // what only the editor knows: the language's keywords.
+    assert_eq!(labels(cx), ["Path", "Parser", "partition", "pass"]);
     let asked = pyright.wait_for("textDocument/completion");
     assert_eq!(
         asked["params"]["position"],
@@ -504,18 +516,15 @@ fn completion_applies_its_import_resolves_documentation_and_stays_up_while_typin
         7
     );
 
-    // One more letter: the list stays, narrowed, while the server is asked
-    // again, instead of closing until it answers.
+    // One more letter: the list is narrowed here, at once. The server said
+    // its list was complete, so it is not asked again for the same word.
     type_at(window, caret, "t", cx);
+    cx.run_until_parked();
+    assert_eq!(labels(cx), ["Path", "partition"]);
+    cx.executor().advance_clock(Duration::from_millis(500));
     cx.run_until_parked();
     assert_eq!(pyright.count("textDocument/completion"), 1);
     assert_eq!(labels(cx), ["Path", "partition"]);
-    wait(cx, "the second answer", |_| {
-        pyright.count("textDocument/completion") == 2
-    });
-    wait(cx, "the list for the new text", |cx| {
-        labels(cx) == ["Path", "partition"]
-    });
     // Accepting the item adds its import with it.
     cx.simulate_keystrokes("enter");
     cx.run_until_parked();
@@ -1099,7 +1108,9 @@ fn an_actions_command_runs_after_its_edit_on_the_text_the_edit_left(cx: &mut Tes
                 .unwrap_or("")
                 .to_string()
         });
-        let wanted = seen.as_deref() == Some("ğ = 0\nvalue = 1\n");
+        // The server takes ranges, so what it was last sent is the line
+        // the edit added.
+        let wanted = seen.as_deref() == Some("ğ = 0\n");
         out.send(
             &json!({ "jsonrpc": "2.0", "id": 930, "method": "workspace/applyEdit",
             "params": { "edit": { "changes": { here.clone(): [

@@ -262,13 +262,14 @@ fn the_first_document_starts_its_servers_and_the_next_shares_them() {
 }
 
 #[test]
-fn changes_carry_the_whole_text_and_closing_is_counted() {
+fn changes_carry_the_text_as_each_server_takes_it_and_closing_is_counted() {
     let rig = Rig::new();
     let a = rig.open("a.py", "x = 1\n");
     rig.wait_ready("basedpyright");
     rig.wait_ready("ruff");
     rig.manager.change(&a, "x = 2\n");
-    let changed = rig.pyright().wait_for("textDocument/didChange");
+    // Ruff announced that it takes whole texts, basedpyright ranges.
+    let changed = rig.ruff().wait_for("textDocument/didChange");
     assert_eq!(
         changed["params"],
         json!({
@@ -276,7 +277,11 @@ fn changes_carry_the_whole_text_and_closing_is_counted() {
             "contentChanges": [{ "text": "x = 2\n" }],
         })
     );
-    rig.ruff().wait_for("textDocument/didChange");
+    let changed = rig.pyright().wait_for("textDocument/didChange");
+    assert_eq!(
+        changed["params"]["contentChanges"],
+        json!([{ "range": range(0, 4, 0, 5), "text": "2" }])
+    );
     // The same text again is not a change.
     rig.manager.change(&a, "x = 2\n");
     rig.manager.change(&a, "x = 3\n");
@@ -1452,4 +1457,59 @@ fn a_code_actions_command_runs_and_brings_back_the_edits_it_asked_for() {
         fake.wait_for_response(901)["result"]["applied"],
         json!(false)
     );
+}
+
+#[test]
+fn a_server_that_takes_ranges_is_sent_only_what_changed() {
+    let rig = Rig::pyright_only(ManagerOptions::default());
+    // `ş` is two bytes and one UTF-16 unit; the line ending is two bytes.
+    let a = rig.open("a.py", "x = 1\r\nş = compute()\r\n");
+    rig.wait_ready("basedpyright");
+    let pyright = rig.pyright();
+    let changes = |index: usize| {
+        pyright.wait_nth("textDocument/didChange", index)["params"]["contentChanges"].clone()
+    };
+    rig.manager.change(&a, "x = 1\r\nş = compute_all()\r\n");
+    assert_eq!(
+        changes(0),
+        json!([{ "range": range(1, 11, 1, 11), "text": "_all" }])
+    );
+    // A removed line goes with its whole ending, never half of one.
+    rig.manager.change(&a, "ş = compute_all()\r\n");
+    assert_eq!(
+        changes(1),
+        json!([{ "range": range(0, 0, 1, 0), "text": "" }])
+    );
+    // A replaced character is named whole.
+    rig.manager.change(&a, "s = compute_all()\r\n");
+    assert_eq!(
+        changes(2),
+        json!([{ "range": range(0, 0, 0, 1), "text": "s" }])
+    );
+    rig.manager.change(&a, "");
+    assert_eq!(
+        changes(3),
+        json!([{ "range": range(0, 0, 1, 0), "text": "" }])
+    );
+}
+
+#[test]
+fn a_server_that_died_comes_back_with_the_next_edit_a_few_times() {
+    let rig = Rig::pyright_only(ManagerOptions::default());
+    let a = rig.open("a.py", "x = 0\n");
+    let failed = |state: &ServerState| matches!(state, ServerState::Failed { .. });
+    for round in 1..=3 {
+        rig.wait_ready("basedpyright");
+        wait_until(|| rig.launcher.count() == round);
+        rig.pyright().crash();
+        rig.wait_state("basedpyright", failed);
+        rig.manager.change(&a, &format!("x = {round}\n"));
+    }
+    // Three deaths in a row: left alone until it is restarted by hand.
+    let status = rig.wait_state("basedpyright", failed);
+    assert_eq!(rig.launcher.count(), 3);
+    rig.manager.restart_server(status.id);
+    rig.wait_ready("basedpyright");
+    let opened = rig.pyright().wait_for("textDocument/didOpen");
+    assert_eq!(opened["params"]["textDocument"]["text"], "x = 3\n");
 }

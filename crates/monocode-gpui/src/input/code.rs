@@ -18,10 +18,10 @@ mod ext_tests;
 mod gutter;
 #[path = "../code_editor/editor_indent.rs"]
 mod indenting;
-#[path = "../code_editor/editor_motion.rs"]
-mod moving;
 #[path = "../code_editor/editor_lines.rs"]
 mod lines;
+#[path = "../code_editor/editor_motion.rs"]
+mod moving;
 #[path = "../code_editor/editor_popups.rs"]
 mod popups;
 #[path = "../code_editor/editor_refactor.rs"]
@@ -52,6 +52,8 @@ pub(super) struct Code {
     path: String,
     completions: Vec<CompletionItem>,
     completion_index: usize,
+    /// The selection was moved by hand, so it is the user's choice.
+    completion_stepped: bool,
     completion_task: Option<Task<()>>,
     completion_source: Option<(SharedString, usize)>,
     /// Replaces the QuickJS completion (SQL consoles know their catalog).
@@ -137,6 +139,29 @@ impl Code {
     pub(super) fn path(&self) -> &str {
         &self.path
     }
+    /// Replaces the list. An item the user stepped to stays selected when
+    /// the new list has it; otherwise the best match is.
+    fn show_completions(&mut self, items: Vec<CompletionItem>) {
+        let chosen = (self.completion_stepped)
+            .then(|| self.completions.get(self.completion_index))
+            .flatten()
+            .and_then(|chosen| items.iter().position(|item| item.label == chosen.label));
+        self.completions = items;
+        self.completion_stepped = chosen.is_some();
+        self.completion_index = chosen.unwrap_or(0);
+    }
+    /// The caret is in a comment or a string, where the file's names are
+    /// not what is being written.
+    fn in_prose(&self, at: usize) -> bool {
+        let Some(before) = at.checked_sub(1) else {
+            return false;
+        };
+        self.analysis.tokens.iter().any(|token| {
+            token.from <= before
+                && before < token.to
+                && (token.kind.contains("comment") || token.kind.contains("string"))
+        })
+    }
     fn new() -> Self {
         Self {
             hovered_change: None,
@@ -147,6 +172,7 @@ impl Code {
             path: String::new(),
             completions: Vec::new(),
             completion_index: 0,
+            completion_stepped: false,
             completion_task: None,
             completion_source: None,
             completer: None,
@@ -388,8 +414,38 @@ impl Input {
         let source = self.content.clone();
         let path = code.path.clone();
         let completer = code.completer.clone();
+        // What the file itself offers is there at once. A completer of the
+        // editor's own (a SQL console's) knows better than the words around.
+        let local = match completer.is_none() && !code.in_prose(at) {
+            true => crate::code_editor::local_completion::local(&path, &source, at),
+            false => Default::default(),
+        };
+        // So is what the provider said about an earlier stretch of this
+        // word; it is asked again only when that was not everything.
+        let (cached, whole) = code.cached_completions(&source, at);
+        let asked = asked.filter(|_| explicit || !whole);
+        let here = match local.member {
+            // Guesses about an object's members wait for the provider.
+            true => Vec::new(),
+            false => local.items.clone(),
+        };
+        let provided = !cached.is_empty();
+        let shown = crate::code_editor::rank(
+            crate::code_editor::merge_completions(here, cached),
+            &source,
+            at,
+        );
         code.completion_source = Some((source.clone(), at));
-        code.carry_completions(asked.is_some(), &source, at);
+        code.show_completions(shown);
+        self.completion_selected(cx);
+        cx.notify();
+        let Some(code) = &mut self.code else {
+            return;
+        };
+        if asked.is_none() && provided {
+            code.completion_task = None;
+            return;
+        }
         code.completion_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(if explicit {
@@ -400,10 +456,14 @@ impl Input {
                 .await;
             // An installed provider answers first; the built-in completers
             // still serve when it has nothing (no server for this file).
-            let mut items = match asked {
-                Some(asked) => asked.run(&source, at, cx).await,
-                None => Vec::new(),
+            let answer = match asked {
+                Some(asked) => Some(asked.run(&source, at, cx).await),
+                None => None,
             };
+            let mut items = answer
+                .as_ref()
+                .map(|answer| answer.items.clone())
+                .unwrap_or_default();
             if items.is_empty() {
                 let text = source.clone();
                 let result = cx
@@ -426,10 +486,22 @@ impl Input {
                     && this.cursor() == at
                     && !this.is_composing()
                     && let Some(code) = &mut this.code
-                    && code.completion_source.as_ref() == Some(&(source, at))
+                    && code.completion_source.as_ref() == Some(&(source.clone(), at))
                 {
-                    code.completions = items;
-                    code.completion_index = 0;
+                    if let Some(answer) = &answer {
+                        code.cache_completions(&source, at, answer);
+                    }
+                    // Nobody knew the object's members: the file's guesses.
+                    let here = match local.member && !items.is_empty() {
+                        true => Vec::new(),
+                        false => local.items,
+                    };
+                    let shown = crate::code_editor::rank(
+                        crate::code_editor::merge_completions(here, items),
+                        &source,
+                        at,
+                    );
+                    code.show_completions(shown);
                     this.completion_selected(cx);
                     cx.notify();
                 }
@@ -451,20 +523,61 @@ impl Input {
     ) {
         self.schedule_completion(true, cx);
     }
+    /// Takes the selected item, replacing the rest of the word at the caret.
     pub(super) fn accept_completion(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(code) = &self.code else {
-            return false;
-        };
-        if self.is_composing()
-            || code.completion_source.as_ref() != Some(&(self.content.clone(), self.cursor()))
-        {
-            return false;
+        self.take_completion(false, cx).is_some()
+    }
+    /// Takes the selected item for a key: Tab replaces the word the caret
+    /// is in, Enter inserts in front of what follows. Enter on a word that
+    /// is typed in full already, with the list's first item untouched, is
+    /// an Enter: the list closes and the key does its own work.
+    pub(super) fn accept_completion_key(
+        &mut self,
+        enter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.take_completion(enter, cx) {
+            Some(called) => {
+                if called {
+                    self.request_signature(window, cx);
+                }
+                true
+            }
+            None => false,
         }
-        let Some(option) = code.completions.get(code.completion_index).cloned() else {
-            return false;
-        };
+    }
+    /// `None` when nothing was taken, else whether a call was written
+    /// whose arguments come next.
+    fn take_completion(&mut self, enter: bool, cx: &mut Context<Self>) -> Option<bool> {
+        let code = self.code.as_ref()?;
+        let at = self.cursor();
+        if self.is_composing()
+            || code.completion_source.as_ref() != Some(&(self.content.clone(), at))
+        {
+            return None;
+        }
+        let mut option = code.completions.get(code.completion_index).cloned()?;
+        let path = code.path.clone();
+        if enter
+            && !code.completion_stepped
+            && option.additional_edits.is_empty()
+            && self.content.get(option.replace.start..at) == Some(option.insert.as_str())
+        {
+            self.clear_completion();
+            cx.notify();
+            return None;
+        }
+        if !enter && option.replace.end == at {
+            option.replace.end += self.content[at..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .map(char::len_utf8)
+                .sum::<usize>();
+        }
+        let called = crate::code_editor::call_parentheses(&mut option, &self.content, &path);
         self.apply_completion(option, cx);
-        true
+        Some(called)
     }
     pub(super) fn completion_step(&mut self, backwards: bool, cx: &mut Context<Self>) -> bool {
         let Some(code) = &mut self.code else {
@@ -473,6 +586,7 @@ impl Input {
         if code.completions.is_empty() {
             return false;
         }
+        code.completion_stepped = true;
         code.completion_index = (code.completion_index
             + code.completions.len()
             + if backwards {
@@ -890,7 +1004,6 @@ impl Input {
     }
     pub(super) fn code_changed(&mut self) {
         if let Some(code) = &mut self.code {
-            code.keep_completions();
             code.completions.clear();
             code.completion_task = None;
             code.completion_source = None;
@@ -942,7 +1055,7 @@ impl Input {
             cx.propagate();
             return;
         }
-        if self.accept_completion(cx) {
+        if self.accept_completion_key(false, w, cx) {
             return;
         }
         if self.has_carets() {

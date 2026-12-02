@@ -130,6 +130,10 @@ fn pyright_settings(context: &SettingsContext) -> Value {
         "diagnosticMode": "openFilesOnly",
         "autoSearchPaths": true,
         "useLibraryCodeForTypes": true,
+        // Offering every importable name means indexing the whole workspace:
+        // seconds per list and megabytes per answer on a few thousand files,
+        // and the server runs out of memory on a large checkout.
+        "autoImportCompletions": false,
     });
     match context.strictness {
         // Type checking off still reports syntax; the overrides add back

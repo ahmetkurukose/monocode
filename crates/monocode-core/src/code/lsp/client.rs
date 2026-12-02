@@ -838,16 +838,16 @@ impl Client {
         )
     }
 
-    /// Whether the server wants to hear about edits at all.
-    pub fn syncs_changes(&self) -> bool {
+    /// How the server wants to hear about edits: 0 not at all, 1 as the
+    /// whole text, 2 as the ranges that changed.
+    pub fn sync_kind(&self) -> u64 {
         let sync = self.capabilities().get("textDocumentSync");
         let kind = match sync {
             Some(Value::Number(kind)) => kind.as_u64(),
             Some(Value::Object(options)) => options.get("change").and_then(Value::as_u64),
             _ => None,
         };
-        // 0 is "none"; full and incremental both accept the whole text.
-        kind.is_some_and(|kind| kind != 0)
+        kind.unwrap_or(0)
     }
 
     /// How to pull diagnostics, when the server offers that, statically or

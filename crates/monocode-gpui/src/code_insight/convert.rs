@@ -99,6 +99,7 @@ pub(super) fn completion(
         sort: Some(item.sort_text.clone()),
         additional_edits,
         data: Some(Arc::new(item)),
+        local: None,
     }
 }
 

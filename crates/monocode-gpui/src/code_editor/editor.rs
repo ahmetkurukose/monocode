@@ -5,16 +5,19 @@
 //! reach the buffer; nothing here runs for an editor without extensions.
 use super::*;
 use crate::code_editor::{
-    CompletionProvider, CompletionRequest, CompletionTrigger, DiagnosticCounts, DocumentInfo,
-    ExternalDiagnostic, GutterMark, GutterSlot, InlineNote, LineDecoration, Location, Position,
-    Providers, RowShift, TextEdit,
+    CompletionProvider, CompletionRequest, CompletionTrigger, Completions, DiagnosticCounts,
+    DocumentInfo, ExternalDiagnostic, GutterMark, GutterSlot, InlineNote, LineDecoration, Location,
+    Position, Providers, RowShift, TextEdit,
     markdown::Document,
     popup_place::{self, Area},
-    rank,
 };
 use crate::editor_analysis::Edit;
 use gpui::AsyncApp;
 use std::time::Duration;
+
+/// How long a completion item stays selected before its documentation is
+/// asked for.
+const RESOLVE_PAUSE: Duration = Duration::from_millis(120);
 
 /// Reports the buffer to the hub if it changed and returns its version.
 pub(crate) type Flush = Rc<dyn Fn(&mut App) -> u64>;
@@ -29,9 +32,8 @@ pub(super) struct Ext {
     seen: Option<(usize, usize, Pixels)>,
     completion_doc: Option<(usize, Document)>,
     completion_resolve: Option<Task<()>>,
-    /// The list an edit just closed, with the text and caret it was for,
-    /// until the provider is asked again and it can be carried over.
-    completion_kept: Option<(SharedString, usize, Vec<CompletionItem>)>,
+    /// The provider's last answer, moved along with the word being typed.
+    completion_cache: Option<CompletionCache>,
     pub(super) hover: Option<popups::HoverPopup>,
     pub(super) hover_probe: Option<Range<usize>>,
     /// The hover was asked for at the caret, not by resting the mouse.
@@ -66,33 +68,55 @@ impl Code {
     pub(super) fn decor_mut(&mut self) -> &mut Decor {
         Rc::make_mut(self.decor.get_or_insert_with(Default::default))
     }
-    /// The buffer is changing: sets the provider's list aside before it
-    /// is cleared.
-    pub(super) fn keep_completions(&mut self) {
-        let Some(ext) = &mut self.ext else {
-            return;
+    /// The provider's answer as it serves `(source, at)`: the one given
+    /// for an earlier stretch of the word at the caret, moved here. The
+    /// flag says that it is all the provider has for this word, so there
+    /// is no need to ask again. Empty when the caret is somewhere else.
+    pub(super) fn cached_completions(
+        &mut self,
+        source: &SharedString,
+        at: usize,
+    ) -> (Vec<CompletionItem>, bool) {
+        let Some(mut cache) = self
+            .ext
+            .as_mut()
+            .and_then(|ext| ext.completion_cache.take())
+        else {
+            return (Vec::new(), false);
         };
-        ext.completion_kept = None;
-        if ext.providers.completion.is_some()
-            && !self.completions.is_empty()
-            && let Some((source, at)) = self.completion_source.take()
-        {
-            ext.completion_kept = Some((source, at, std::mem::take(&mut self.completions)));
+        if cache.source != *source || cache.at != at {
+            let items = std::mem::take(&mut cache.items);
+            let moved =
+                crate::code_editor::shift_completions(items, &cache.source, cache.at, source, at);
+            let Some(items) = moved else {
+                return (Vec::new(), false);
+            };
+            cache.items = items;
+            cache.source = source.clone();
+            cache.at = at;
         }
+        let word = at - crate::code_editor::local_completion::word_start(source, at);
+        // A provider narrows its list by what was typed when it was asked:
+        // a shorter word may have more.
+        let whole = !cache.incomplete && word >= cache.word;
+        let items = cache.items.clone();
+        self.ext_mut().completion_cache = Some(cache);
+        (items, whole)
     }
-    /// A request for `(source, at)` is on its way: when a provider answers
-    /// it, what the list before it still has to offer shows meanwhile.
-    pub(super) fn carry_completions(&mut self, provider: bool, source: &str, at: usize) {
-        let Some(ext) = &mut self.ext else {
-            return;
-        };
-        let Some((old, old_at, items)) = ext.completion_kept.take().filter(|_| provider) else {
-            return;
-        };
-        ext.completion_doc = None;
-        ext.completion_resolve = None;
-        self.completions = crate::code_editor::carry_completions(items, &old, old_at, source, at);
-        self.completion_index = 0;
+    /// Remembers what the provider answered for `(source, at)`.
+    pub(super) fn cache_completions(
+        &mut self,
+        source: &SharedString,
+        at: usize,
+        answer: &Completions,
+    ) {
+        self.ext_mut().completion_cache = Some(CompletionCache {
+            source: source.clone(),
+            at,
+            items: answer.items.clone(),
+            incomplete: answer.incomplete,
+            word: at - crate::code_editor::local_completion::word_start(source, at),
+        });
     }
     pub(super) fn document(&self) -> Rc<DocumentInfo> {
         self.ext
@@ -115,6 +139,16 @@ impl Code {
     }
 }
 
+struct CompletionCache {
+    /// The text and caret `items` are placed on.
+    source: SharedString,
+    at: usize,
+    items: Vec<CompletionItem>,
+    incomplete: bool,
+    /// How long the word at the caret was when the provider answered.
+    word: usize,
+}
+
 /// A completion provider and what it is asked with, taken before the pause
 /// so the request itself needs nothing from the editor.
 pub(super) struct Asked {
@@ -129,7 +163,7 @@ impl Asked {
         source: &SharedString,
         at: usize,
         cx: &mut AsyncApp,
-    ) -> Vec<CompletionItem> {
+    ) -> Completions {
         // Two updates on purpose: the first one's document event reaches
         // its subscribers before the provider is called in the second.
         let version = cx.update(|cx| self.flush.as_ref().map_or(0, |flush| flush(cx)));
@@ -143,7 +177,7 @@ impl Asked {
             trigger: self.trigger,
         };
         let task = cx.update(|cx| self.provider.complete(request, cx));
-        rank(task.await, source, at)
+        task.await
     }
 }
 
@@ -420,16 +454,18 @@ impl Input {
             }
             return;
         }
-        let Some(task) = ext
-            .providers
-            .completion
-            .clone()
-            .and_then(|provider| provider.resolve(&doc, item, cx))
-        else {
+        let Some(provider) = ext.providers.completion.clone() else {
             return;
         };
+        let item = item.clone();
         let source = code.completion_source.clone();
         ext.completion_resolve = Some(cx.spawn(async move |this, cx| {
+            // The selection changes with every letter while a word is
+            // typed; only the one it rests on is worth a question.
+            cx.background_executor().timer(RESOLVE_PAUSE).await;
+            let Some(task) = cx.update(|cx| provider.resolve(&doc, &item, cx)) else {
+                return;
+            };
             let text = task.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 if let Some(code) = &mut this.code

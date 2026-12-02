@@ -11,7 +11,11 @@ use crate::code_editor::{
 use gpui::{
     Modifiers, TestAppContext, VisualTestContext, WindowBounds, WindowHandle, WindowOptions,
 };
-use std::{cell::RefCell, path::PathBuf, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    time::Duration,
+};
 
 fn editor(cx: &mut TestAppContext) -> WindowHandle<Input> {
     cx.update(|cx| {
@@ -131,12 +135,18 @@ fn outside_diagnostics_follow_edits_and_share_the_rail_with_syntax_errors(cx: &m
 #[derive(Default)]
 struct FakeCompletion {
     requests: RefCell<Vec<(String, usize, CompletionTrigger)>>,
+    /// Answers as a server that has more than it lists.
+    incomplete: Cell<bool>,
 }
 impl CompletionProvider for FakeCompletion {
     fn trigger_characters(&self, _: &DocumentInfo) -> SharedString {
         ".".into()
     }
-    fn complete(&self, request: CompletionRequest, cx: &mut App) -> Task<Vec<CompletionItem>> {
+    fn complete(
+        &self,
+        request: CompletionRequest,
+        cx: &mut App,
+    ) -> Task<crate::code_editor::Completions> {
         let text = request.at.text.clone();
         let at = request.at.offset;
         self.requests
@@ -162,12 +172,13 @@ impl CompletionProvider for FakeCompletion {
             item("Path", Some("from pathlib import Path\n")),
             item("zip", None),
         ];
+        let incomplete = self.incomplete.get();
         // A server takes a moment; the caret can move on meanwhile.
         cx.spawn(async move |cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(50))
                 .await;
-            items
+            crate::code_editor::Completions { items, incomplete }
         })
     }
     fn resolve(
@@ -221,6 +232,8 @@ fn async_completion_drops_stale_answers_and_applies_the_import_with_the_item(
         .unwrap();
     settle(visual, 100);
     settle(visual, 60);
+    // The documentation is asked for once the selection has rested.
+    settle(visual, 150);
     window
         .update(visual, |i, _, cx| {
             // "zip" does not match "Pat"; the prefix match leads.
@@ -260,6 +273,151 @@ fn async_completion_drops_stale_answers_and_applies_the_import_with_the_item(
         provider.requests.borrow().last().unwrap().2,
         CompletionTrigger::Character('.')
     );
+}
+
+#[gpui::test]
+fn the_files_names_show_at_once_and_one_answer_serves_the_word(cx: &mut TestAppContext) {
+    let window = editor(cx);
+    let provider = Rc::new(FakeCompletion::default());
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_path("/project/app.py".into());
+            i.set_editor_providers(
+                Providers {
+                    completion: Some(provider.clone()),
+                    ..Default::default()
+                },
+                cx,
+            );
+            i.set_text(
+                "def partial_sum(values):\n    return 0\n\ntotal = pa".into(),
+                cx,
+            );
+            i.reset_editor_history();
+            i.schedule_completion(false, cx);
+            // No pause and no provider yet: the function of this file and
+            // the keyword are there with the keystroke.
+            assert_eq!(i.completion_labels(), ["partial_sum", "pass"]);
+            assert!(provider.requests.borrow().is_empty());
+        })
+        .unwrap();
+    let visual = &mut VisualTestContext::from_window(window.into(), cx);
+    settle(visual, 100);
+    settle(visual, 60);
+    let typed = |visual: &mut VisualTestContext, text: &str| {
+        window
+            .update(visual, |i, w, cx| {
+                i.replace_text_in_range(None, text, w, cx);
+                i.schedule_completion(false, cx);
+                i.completion_labels()
+            })
+            .unwrap()
+    };
+    window
+        .update(visual, |i, _, _| {
+            // The provider's items joined: this file's name leads its
+            // equals, the one that differs in case comes last.
+            assert_eq!(
+                i.completion_labels(),
+                ["partial_sum", "partition", "pass", "Path"]
+            );
+        })
+        .unwrap();
+    assert_eq!(provider.requests.borrow().len(), 1);
+    // The answer was complete: the next letter narrows it here, at once,
+    // and nobody is asked.
+    assert_eq!(typed(visual, "r"), ["partial_sum", "partition"]);
+    settle(visual, 300);
+    assert_eq!(provider.requests.borrow().len(), 1);
+    // A word shorter than the one answered for may have more to it.
+    provider.incomplete.set(true);
+    window
+        .update(visual, |i, _, cx| {
+            let end = i.content.len();
+            i.replace_bytes(end - 2..end, "", 0, cx);
+            i.code.as_mut().unwrap().suppress_completion = false;
+            i.schedule_completion(false, cx);
+            // What is known shows while the provider is asked; names
+            // that only hold the letter somewhere come last.
+            assert_eq!(
+                i.completion_labels(),
+                [
+                    "partial_sum",
+                    "partition",
+                    "pass",
+                    "Path",
+                    "except",
+                    "import",
+                    "zip"
+                ],
+            );
+        })
+        .unwrap();
+    settle(visual, 100);
+    settle(visual, 60);
+    assert_eq!(provider.requests.borrow().len(), 2);
+    // That answer said there is more: every letter asks again, with the
+    // list narrowed meanwhile.
+    assert_eq!(
+        typed(visual, "a"),
+        ["partial_sum", "partition", "pass", "Path"]
+    );
+    settle(visual, 100);
+    settle(visual, 60);
+    assert_eq!(provider.requests.borrow().len(), 3);
+}
+
+#[gpui::test]
+fn enter_inserts_tab_replaces_and_a_function_is_taken_as_a_call(cx: &mut TestAppContext) {
+    let window = editor(cx);
+    let text = "def partial_sum(values):\n    return 0\n\ncount = 1\ntotal = parsed\n";
+    window
+        .update(cx, |i, w, cx| {
+            w.focus(&i.focus, cx);
+            i.set_editor_path("/project/app.py".into());
+            i.set_text(text.into(), cx);
+            i.reset_editor_history();
+            let at = text.find("parsed").unwrap() + 2;
+            i.select_range(at..at, cx);
+            i.schedule_completion(false, cx);
+            assert_eq!(i.completion_labels(), ["partial_sum", "pass"]);
+            // Tab takes the place of the whole word the caret is in, and
+            // the caret waits for the arguments.
+            assert!(i.accept_completion_key(false, w, cx));
+            assert_eq!(
+                i.content.as_ref(),
+                text.replace("parsed", "partial_sum()").as_str()
+            );
+            assert_eq!(i.cursor(), i.content.find("()").unwrap() + 1);
+
+            i.set_text(text.into(), cx);
+            i.select_range(at..at, cx);
+            i.code.as_mut().unwrap().suppress_completion = false;
+            i.schedule_completion(false, cx);
+            // Enter writes in front of what follows.
+            assert!(i.accept_completion_key(true, w, cx));
+            assert_eq!(
+                i.content.as_ref(),
+                text.replace("parsed", "partial_sum()rsed").as_str()
+            );
+
+            // A word typed in full is not a completion to take: Enter is
+            // left to break the line.
+            i.set_text("count = 1\ncount".into(), cx);
+            i.code.as_mut().unwrap().suppress_completion = false;
+            i.schedule_completion(false, cx);
+            assert_eq!(i.completion_labels(), ["count"]);
+            assert!(!i.accept_completion_key(true, w, cx));
+            assert!(i.completion_labels().is_empty());
+            assert_eq!(i.content.as_ref(), "count = 1\ncount");
+            // Stepped to, the same item is the user's choice.
+            i.schedule_completion(true, cx);
+            assert!(i.completion_step(false, cx));
+            assert!(i.completion_step(true, cx));
+            assert!(i.accept_completion_key(true, w, cx));
+        })
+        .unwrap();
 }
 
 struct FakeInsight;
@@ -1426,9 +1584,15 @@ fn caret_keys_reach_the_editor_and_leave_the_workspace_keys_alone(cx: &mut TestA
     // mode binds ⌘D to its favourites, only while it is on screen.)
     let m = modifier();
     let outside_browse = |names: Vec<&'static str>| -> Vec<&'static str> {
-        names.into_iter().filter(|n| !n.starts_with("workspace::Browse")).collect()
+        names
+            .into_iter()
+            .filter(|n| !n.starts_with("workspace::Browse"))
+            .collect()
     };
-    assert_eq!(outside_browse(bound(cx, &format!("{m}-d"))), ["workspace::SplitRight"]);
+    assert_eq!(
+        outside_browse(bound(cx, &format!("{m}-d"))),
+        ["workspace::SplitRight"]
+    );
     assert_eq!(bound(cx, &format!("{m}-shift-d")), ["workspace::SplitDown"]);
     let [duplicate, above, below, _, _] = caret_keys();
     window
@@ -1572,7 +1736,10 @@ fn lines_join_go_and_open_from_anywhere_on_them(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(window.into(), "shift-enter");
     assert_eq!(shown(window, cx), "fn f() {\n    a();\n    |\n    b();\n}");
     cx.simulate_keystrokes(window.into(), &format!("{m}-alt-enter"));
-    assert_eq!(shown(window, cx), "fn f() {\n    a();\n    |\n    \n    b();\n}");
+    assert_eq!(
+        shown(window, cx),
+        "fn f() {\n    a();\n    |\n    \n    b();\n}"
+    );
     let delete = if cfg!(target_os = "macos") {
         "cmd-backspace"
     } else {
@@ -1592,7 +1759,11 @@ fn the_caret_moves_by_code_words_columns_pages_and_brackets(cx: &mut TestAppCont
     window
         .update(cx, |i, _, cx| i.set_word_wrap(false, cx))
         .unwrap();
-    let word = if cfg!(target_os = "macos") { "alt" } else { "ctrl" };
+    let word = if cfg!(target_os = "macos") {
+        "alt"
+    } else {
+        "ctrl"
+    };
     let at = |window: WindowHandle<Input>, cx: &mut TestAppContext| {
         window.update(cx, |i, _, _| i.cursor()).unwrap()
     };
@@ -1614,7 +1785,10 @@ fn the_caret_moves_by_code_words_columns_pages_and_brackets(cx: &mut TestAppCont
     caret_at(window, cx, text.find("items").unwrap());
     cx.simulate_keystrokes(window.into(), &format!("{word}-right {word}-right"));
     assert_eq!(at(window, cx), text.find("len").unwrap());
-    cx.simulate_keystrokes(window.into(), &format!("{word}-left {word}-left {word}-left"));
+    cx.simulate_keystrokes(
+        window.into(),
+        &format!("{word}-left {word}-left {word}-left"),
+    );
     assert_eq!(at(window, cx), text.find("= items").unwrap());
     // Home goes to the text first, then to the line's start.
     cx.simulate_keystrokes(window.into(), "home");

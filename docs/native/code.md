@@ -261,7 +261,16 @@ environment counts as a library: it joins the server that pointed at it, or the
 checkout's most recent one, like a file outside the checkout. The scripted server
 (`lsp::fake`) is public behind the `test-support` feature for the interface's tests.
 
-**Not there:** incremental sync (the whole text is sent per change), `didSave`, file
+A server that takes ranges (`textDocumentSync` 2) is sent the one stretch that differs
+between the old and the new text; others get the whole text. Diagnostics are pulled once
+edits have paused 250 ms, and a pull in flight is cancelled by an edit to its document.
+A server that dies while running is started again by the next edit to one of its
+documents, up to three deaths within ten minutes; after that it waits for a restart by
+hand. basedpyright runs with `autoImportCompletions` off: with it on, a checkout of a few
+thousand files gives lists of over a megabyte after five seconds and the server runs out
+of memory. `scripts/perf/lsp_completion_bench.py` measures this on a real checkout.
+
+**Not there:** `didSave`, file
 watching, workspace symbols, rename, code actions, formatting, semantic tokens, and
 `workspace/applyEdit` (refused). Changing the settings or the toolchain needs the
 documents reopened and the servers stopped, which the interface does.
@@ -445,7 +454,7 @@ and features meet.
 
 | Slot in `Providers` | Trait | Asked |
 |---|---|---|
-| `completion` | `CompletionProvider` | 100 ms after a word character or one of its trigger characters, or Ctrl+Space; answers the caret has left are dropped; items are narrowed and ordered by the editor |
+| `completion` | `CompletionProvider` | 100 ms after a word character or one of its trigger characters, or Ctrl+Space, and only when its last answer does not cover the word being typed; answers the caret has left are dropped; items are narrowed and ordered by the editor |
 | `hover` | `HoverProvider` | mouse at rest 350 ms on a word, or F1 at the caret |
 | `signature` | `SignatureProvider` | on `(` and `,`, then at every caret move until it answers `None`; Ctrl+Shift+Space (Cmd+Shift+Space is the quick composer's) |
 | `links` | `LinkProvider` | Cmd-hover (underline), Cmd-click, F12, context menu |
@@ -608,9 +617,29 @@ markers for Go, Rust and JavaScript (their file tasks are in the header menu).
   still starting, the requests the editor makes unprompted answer nothing at once
   instead of waiting. Paths in answers are respelled the editors' way when the server
   resolved a link in the checkout's path (`/private/var` for `/var`).
-- **Completion while typing.** `code_editor::carry_completions`: the list an edit closes
-  is kept and, when the edit was a word character typed or deleted at the caret, shown
-  narrowed with its ranges moved until the provider's new answer replaces it.
+- **Completion while typing** has three sources, merged by `code_editor::merge_completions`
+  and ordered by `code_editor::rank`:
+  - *The file itself* (`code_editor/local_completion.rs`): the names the text defines and
+    uses and the language's keywords, from one pass that knows comments, strings and the
+    words that introduce a definition. It runs with the keystroke, so the list is there
+    before any server answers, and a function of the same file never waits on one. After
+    a dot its guesses are only used when no provider knows the object's members.
+  - *The provider's last answer*, kept for the word it was given for
+    (`Code::cached_completions`): more letters narrow it in the editor at once. The
+    provider is asked again only when the answer was marked incomplete, when the word got
+    shorter than it was at the answer, or on Ctrl+Space. basedpyright marks every list
+    incomplete, so it is asked per pause in typing, but nothing waits on it.
+  - *The provider*, 100 ms after the last letter.
+  Order: how the typed letters match (the same word, a prefix, either without regard to
+  case, the starts of the name's words as in `gpm` for `get_path_matches`, a run inside,
+  scattered letters), then names defined in the file by how near they are used, then the
+  provider's `sortText`; `__dunder__` names wait until an underscore is typed.
+  Tab replaces the word the caret is in and Enter inserts; Enter on a word that is typed
+  in full already breaks the line instead. A Python function taken from the list is
+  written as a call with the caret between the parentheses and signature help asked for,
+  except where it is only named (an import, a decorator). Documentation is resolved once
+  the selection has rested 120 ms. A completion that times out (5 s) mutes the unprompted
+  requests for 15 s.
 - **Usages tab** (`usages.rs`, panel tab `code-usages`). The hub's references handler
   takes results of more than 6 places: grouped by file, line number and line text with
   the symbol marked, the symbol and counts in its header, Up / Down / Enter, a close

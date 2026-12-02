@@ -53,7 +53,7 @@ fn the_handshake_sends_options_and_reads_capabilities() {
     assert!(client.provides("completionProvider"));
     assert!(!client.provides("definitionProvider"));
     assert!(!client.provides("referencesProvider"));
-    assert!(client.syncs_changes());
+    assert_ne!(client.sync_kind(), 0);
     assert_eq!(
         client.pull_diagnostics(),
         Some(PullDiagnostics {
