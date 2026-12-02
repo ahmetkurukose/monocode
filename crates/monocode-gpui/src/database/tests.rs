@@ -792,6 +792,68 @@ fn a_write_on_a_read_only_source_is_refused_before_it_reaches_the_server(cx: &mu
 }
 
 #[gpui::test]
+fn a_statement_keeps_one_outcome_note_and_loses_it_when_text_follows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let statement = "delete from orders where id = 1";
+    let hints = |view: &DatabaseView, cx: &Context<DatabaseView>| {
+        view.consoles[0]
+            .editor
+            .read(cx)
+            .editor_analysis()
+            .hints
+            .iter()
+            .map(|h| h.pos)
+            .collect::<Vec<_>>()
+    };
+    let insert =
+        |view: &mut DatabaseView, at: usize, text: &str, cx: &mut Context<DatabaseView>| {
+            view.consoles[0].editor.update(cx, |i, cx| {
+                i.replace_bytes(at..at, text, at + text.len(), cx)
+            });
+        };
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(read_only_source("ro"), None, cx);
+            type_text(view, statement, cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            let source = view.selected.clone().unwrap();
+            view.run(&source, 1, true, cx);
+            assert_eq!(hints(view, cx), [statement.len()]);
+            // Edited inside and run again: the note of the first run is replaced.
+            insert(view, "delete from orders".len(), "_old", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let edited = statement.len() + "_old".len();
+    window
+        .update(cx, |view, _, cx| {
+            let source = view.selected.clone().unwrap();
+            view.run(&source, 1, true, cx);
+            assert_eq!(hints(view, cx), [edited]);
+            // A new line behind the statement leaves it as it ran.
+            insert(view, edited, "\n", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| {
+            assert_eq!(hints(view, cx), [edited]);
+            // More of the statement typed behind it: the note is of another one.
+            insert(view, edited, " and total > 5", cx);
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |view, _, cx| assert!(hints(view, cx).is_empty()))
+        .unwrap();
+}
+
+#[gpui::test]
 fn a_sweeping_write_asks_first_and_parameters_are_asked_for_and_bound(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let window = open(cx, dir.path());

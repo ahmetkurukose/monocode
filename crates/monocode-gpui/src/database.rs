@@ -1321,6 +1321,12 @@ impl DatabaseView {
             let mut analysis = input.editor_analysis().clone();
             analysis.tokens = Self::colours(kind, &text).tokens;
             analysis.diagnostics.clear();
+            // A note stays while a statement still ends where it sits; text
+            // typed behind the statement made it another statement.
+            if !analysis.hints.is_empty() {
+                let ends: Vec<usize> = Self::split_for(kind, &text).iter().map(|s| s.to).collect();
+                analysis.hints.retain(|h| ends.contains(&h.pos));
+            }
             input.set_editor_analysis(analysis, cx);
         });
         let store = self.console_store.clone();
@@ -1586,7 +1592,11 @@ impl DatabaseView {
 
     /// Whether what is typed in the confirmation matches `expect` (always,
     /// when nothing has to be typed); says what to type when it does not.
-    pub(super) fn typed_confirmation(&mut self, expect: Option<&str>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn typed_confirmation(
+        &mut self,
+        expect: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(expect) = expect else {
             return true;
         };
@@ -1798,7 +1808,11 @@ impl DatabaseView {
             let mut analysis = input.editor_analysis().clone();
             analysis.diagnostics.clear();
             for o in outcomes.iter().filter(|o| o.stmt.mark) {
-                analysis.hints.retain(|h| h.pos != o.stmt.end);
+                // An earlier run of this statement left its note where the
+                // statement ended then, which an edit may have moved inside it.
+                analysis
+                    .hints
+                    .retain(|h| h.pos <= o.stmt.start || h.pos > o.stmt.end);
                 let text = match (&o.error, o.rows) {
                     (Some(e), _) => format!(
                         "✗ {}",

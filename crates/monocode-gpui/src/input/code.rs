@@ -2193,6 +2193,8 @@ impl Element for CodeElement {
                         }
                     }
                     let _ = line.paint(point(x, y), lh, TextAlign::Left, None, w, cx);
+                    // Where the next note after the line's text goes.
+                    let mut end = line.position_for_index(line.len(), lh).unwrap_or_default();
                     if let Some(decor) = &code.decor {
                         if let Some(link) = &decor.link {
                             let a = code.display_offset(*row, link.start).min(line.len());
@@ -2210,8 +2212,6 @@ impl Element for CodeElement {
                             }
                         }
                         if code.fold_at(*row).is_none() {
-                            let mut end =
-                                line.position_for_index(line.len(), lh).unwrap_or_default();
                             for note in decor.notes_on(*row) {
                                 let text = plain_line(
                                     &note.text,
@@ -2238,8 +2238,8 @@ impl Element for CodeElement {
                         .iter()
                         .filter(|h| code.row(h.pos) == *row && code.fold_at(*row).is_none())
                     {
-                        let at = code.display_offset(*row, hint.pos).min(line.len());
-                        let end = line.position_for_index(at, lh).unwrap_or_default();
+                        // After everything on the line, never at its own offset:
+                        // text typed behind the statement would run into it.
                         let note = plain_line(
                             &hint.text,
                             None,
@@ -2259,6 +2259,7 @@ impl Element for CodeElement {
                             w,
                             cx,
                         );
+                        end.x += note.width() + px(14.);
                     }
                     for (selected, cursor) in &carets {
                         let cursor = *cursor;
