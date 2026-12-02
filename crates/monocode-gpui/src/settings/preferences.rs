@@ -103,6 +103,9 @@ pub(crate) struct Preferences {
     /// Link routing rules (docs/native/modes.md §Link routing), tried in
     /// order before `browser_all_links` and K19's rule decide.
     pub browser_link_routes: Vec<crate::shell::browser_links::LinkRoute>,
+    /// `browser_all_links` was chosen: on the Settings page, or in the
+    /// question the first reply link that would leave SOCode asks.
+    pub browser_links_asked: bool,
     /// Tools outside SOCode (Playwright, dev-browser) may connect to the
     /// browser over CDP (docs/native/browser/context.md K27). On by default.
     pub browser_external_cdp: bool,
@@ -232,6 +235,7 @@ impl Default for Preferences {
             code_agents: true,
             browser_all_links: false,
             browser_link_routes: Vec::new(),
+            browser_links_asked: false,
             browser_external_cdp: true,
             browser_external_cdp_rev: BROWSER_EXTERNAL_CDP_REV,
             browser_battery_saver: true,

@@ -38,7 +38,12 @@ impl SettingsView {
                     p.browser_all_links,
                     false,
                     cx,
-                    |this, on, cx| this.update(cx, |p| p.browser_all_links = on),
+                    |this, on, cx| {
+                        this.update(cx, |p| {
+                            p.browser_all_links = on;
+                            p.browser_links_asked = true;
+                        })
+                    },
                 )],
             ),
             self.row(

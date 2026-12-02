@@ -473,7 +473,8 @@ fn parse_at(text: &str, base: usize, hard_breaks: bool) -> BlockTree {
         if depth == 0 {
             let mut events = std::mem::take(&mut pending).into_iter().peekable();
             tree.blocks
-                .extend(blocks(&mut events, None, 0).into_iter().map(|block| {
+                .extend(blocks(&mut events, None, 0).into_iter().map(|mut block| {
+                    urls::link_urls(&mut block);
                     Arc::new(TopBlock {
                         range: base + start..base + range.end,
                         block,
@@ -737,6 +738,8 @@ fn append_run(out: &mut Vec<InlineRun>, event: Event<'_>, mut style: InlineStyle
     };
     out.push(InlineRun { text, style });
 }
+
+mod urls;
 
 #[cfg(test)]
 mod note_break_tests {
