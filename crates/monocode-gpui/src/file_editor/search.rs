@@ -1,6 +1,38 @@
 //! editorSearch.ts's two-row Find/Replace panel, using the same query engine.
 use super::*;
 impl FileEditor {
+    /// The one-row Go to Line field under the header.
+    pub(super) fn go_to_line_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let lines = self.input.read(cx).editor_line_count();
+        div()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(stroke())
+            .font_family(crate::fonts::mono())
+            .text_size(px(11.))
+            .text_color(content(0.45))
+            .child("Go to")
+            .child(
+                div()
+                    .h(px(26.))
+                    .w(px(160.))
+                    .flex()
+                    .items_center()
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(content(0.1))
+                    .bg(content(0.06))
+                    .child(div().flex_1().min_w_0().child(self.goto.clone())),
+            )
+            .child(format!("of {lines} lines"))
+            .into_any_element()
+    }
     pub(super) fn search_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let count = if self.search_invalid {
             "Invalid regex".into()

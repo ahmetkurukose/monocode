@@ -22,11 +22,14 @@ mod header;
 mod history;
 mod hover;
 mod hub;
+pub(crate) mod indent;
 pub(crate) mod links;
 pub(crate) mod markdown;
+pub(crate) mod motion;
 pub(crate) mod popup_place;
 pub(crate) mod refactor;
 pub(crate) mod symbols;
+pub(crate) mod typing;
 
 pub(crate) use completion::{
     CompletionItem, CompletionProvider, CompletionRequest, CompletionTrigger,

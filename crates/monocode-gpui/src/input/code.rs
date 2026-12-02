@@ -16,6 +16,10 @@ mod ext;
 mod ext_tests;
 #[path = "../code_editor/editor_gutter.rs"]
 mod gutter;
+#[path = "../code_editor/editor_indent.rs"]
+mod indenting;
+#[path = "../code_editor/editor_motion.rs"]
+mod moving;
 #[path = "../code_editor/editor_lines.rs"]
 mod lines;
 #[path = "../code_editor/editor_popups.rs"]
@@ -92,6 +96,12 @@ pub(super) struct Code {
     expansion: Option<lines::Expansion>,
     /// A parse for Extend Selection, made the first time it is used.
     structure: Option<Box<crate::editor_syntax::Structure>>,
+    /// How the file indents, worked out the first time it is needed.
+    indent: Option<crate::code_editor::indent::Style>,
+    /// The columns carets moving up and down are heading for.
+    goals: std::cell::RefCell<moving::Goals>,
+    /// A vertical move asks the view to keep lines around the caret.
+    margin: Cell<bool>,
 }
 /// A caret other than the primary one, with the text it selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,6 +177,9 @@ impl Code {
             occurrence_word: None,
             expansion: None,
             structure: None,
+            indent: None,
+            goals: Default::default(),
+            margin: Cell::new(false),
         }
     }
     fn row(&self, offset: usize) -> usize {
@@ -294,6 +307,7 @@ impl Input {
     pub(crate) fn set_editor_path(&mut self, path: String) {
         if let Some(code) = &mut self.code {
             code.path = path;
+            code.indent = None;
         }
     }
     pub(crate) fn selection_range(&self) -> Range<usize> {
@@ -530,7 +544,8 @@ impl Input {
                     if let Ok(Some(result)) = result {
                         this.replace_bytes(0..source.len(), &result.formatted, result.cursor, cx);
                     } else {
-                        this.replace_bytes(at..at, "  ", 2, cx);
+                        let tab = this.tab_text(at);
+                        this.replace_bytes(at..at, &tab, tab.len(), cx);
                     }
                 }
             });
@@ -789,6 +804,10 @@ impl Input {
     ) {
         let selection = self.selection.clone();
         let scroll = point(self.scroll_x, self.scroll_y);
+        // Read again from the new text, as it is loaded.
+        if let Some(code) = &mut self.code {
+            code.indent = None;
+        }
         self.set_text(text, cx);
         self.reset_editor_history();
         if preserve_viewport {
@@ -899,6 +918,13 @@ impl Input {
             }
             code.markers.clear();
             code.affinity.set(None);
+            code.forget_goals();
+            if code.indent.is_none() && !code.path.is_empty() {
+                code.indent = Some(crate::code_editor::indent::Style::for_file(
+                    &code.path,
+                    &self.content,
+                ));
+            }
             // Only an edit made for every caret knows where the others go.
             if !std::mem::take(&mut code.keep_carets) {
                 code.carets.clear();
@@ -927,7 +953,10 @@ impl Input {
             if self.expand_emmet(cx) {
                 return;
             }
-            self.replace_text_in_range(None, "  ", w, cx);
+            let tab = self.tab_text(self.cursor());
+            // A tab is no part of a typing run, even when it is one space.
+            self.edit_kind = Some((EditKind::Other, None));
+            self.replace_text_in_range(None, &tab, w, cx);
         } else {
             self.indent_lines(false, w, cx);
         }
@@ -943,7 +972,7 @@ impl Input {
         }
         self.indent_lines(true, w, cx);
     }
-    fn indent_lines(&mut self, outdent: bool, w: &mut Window, cx: &mut Context<Self>) {
+    fn indent_lines(&mut self, outdent: bool, _: &mut Window, cx: &mut Context<Self>) {
         if self.marked.is_some() {
             return;
         }
@@ -961,29 +990,47 @@ impl Input {
         let end = self.content[last..]
             .find('\n')
             .map_or(self.content.len(), |n| last + n);
-        let replacement = self.content[start..end]
-            .split('\n')
-            .map(|line| {
-                if outdent {
-                    let remove = if line.starts_with('\t') {
-                        1
-                    } else {
-                        line.bytes().take(4).take_while(|c| *c == b' ').count()
-                    };
-                    line[remove..].to_owned()
-                } else {
-                    format!("    {line}")
+        let mut rows = Vec::new();
+        let mut at = start;
+        for line in self.content[start..end].split('\n') {
+            rows.push(at..at + line.len());
+            at += line.len() + 1;
+        }
+        let edits = self.shift_rows(rows.into_iter(), outdent);
+        if edits.is_empty() {
+            return;
+        }
+        // Where an offset lands: a caret inside removed indent goes to the
+        // start of its line, one at an insertion goes after it.
+        let moved = |at: usize, grows: bool| {
+            let mut delta = 0isize;
+            for (range, text) in &edits {
+                if at < range.start || (at == range.start && !grows) {
+                    break;
                 }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let removed = (end - start).saturating_sub(replacement.len());
-        let inserted = replacement.len();
-        self.replace_text_in_range(Some(self.range16(start..end)), &replacement, w, cx);
+                if at < range.end {
+                    return (range.start as isize + delta) as usize;
+                }
+                delta += text.len() as isize - range.len() as isize;
+            }
+            (at as isize + delta) as usize
+        };
+        let caret = moved(selection.start, selection.is_empty());
+        let selected = moved(start, false)..moved(end, true);
+        let mut text = String::new();
+        let mut at = start;
+        for (range, insert) in &edits {
+            text.push_str(&self.content[at..range.start]);
+            text.push_str(insert);
+            at = range.end;
+        }
+        text.push_str(&self.content[at..end]);
+        self.manual_scroll = false;
+        self.replace_bytes(start..end, &text, 0, cx);
         if selection.is_empty() {
-            self.move_to(selection.start.saturating_sub(removed).max(start), cx);
+            self.move_to(caret, cx);
         } else {
-            self.select_range(start..start + inserted, cx);
+            self.select_range(selected, cx);
         }
     }
     pub(super) fn code_position(&self, at: usize) -> Point<Pixels> {
@@ -1037,42 +1084,6 @@ impl Input {
             )));
         }
         at
-    }
-    pub(super) fn code_vertical(&self, down: bool) -> usize {
-        let code = self.code.as_ref().unwrap();
-        if code.wrap {
-            let p = self.code_position(self.cursor());
-            return self.code_index(point(
-                p.x,
-                (p.y + self.line_height() * if down { 1. } else { -1. }).max(px(0.)),
-            ));
-        }
-        let row = code.row(self.cursor());
-        let col = self.content[code.offsets[row]..self.cursor()]
-            .graphemes(true)
-            .count();
-        let mut row = if down {
-            (row + 1).min(code.offsets.len() - 1)
-        } else {
-            row.saturating_sub(1)
-        };
-        while code.hidden(row) && row > 0 && row + 1 < code.offsets.len() {
-            if down {
-                row += 1;
-            } else {
-                row -= 1;
-            }
-        }
-        let start = code.offsets[row];
-        let end = code
-            .offsets
-            .get(row + 1)
-            .map_or(self.content.len(), |s| s - 1);
-        start
-            + self.content[start..end]
-                .grapheme_indices(true)
-                .nth(col)
-                .map_or(end - start, |(at, _)| at)
     }
     pub(super) fn code_scroll(
         &mut self,
@@ -1857,11 +1868,12 @@ impl Element for CodeElement {
                 code.affinity.get() == Some((i.cursor(), true)),
             );
             let y = px(code.top(row, i.line_height)) + p.y;
-            if y < scroll.y {
-                scroll.y = y;
+            let margin = px(code.scroll_margin(i.line_height, bounds.size.height.as_f32()));
+            if y - margin < scroll.y {
+                scroll.y = y - margin;
             }
-            if y + i.line_height() > scroll.y + bounds.size.height {
-                scroll.y = y + i.line_height() - bounds.size.height;
+            if y + i.line_height() + margin > scroll.y + bounds.size.height {
+                scroll.y = y + i.line_height() + margin - bounds.size.height;
             }
             if p.x < scroll.x {
                 scroll.x = p.x;
@@ -1947,6 +1959,9 @@ impl Element for CodeElement {
         );
         let markers = paint_rail(i, rail, state.scroll.y, w, cx);
         let content_len = i.content.len();
+        let guides = i.indent_guides(state.lines.iter().map(|(row, _)| *row));
+        let guide_step = code.indent.map_or(0., |style| style.width as f32) * code.char_width;
+        let mut painted_rows = 0usize;
         let mut snapshot = Code::new();
         snapshot.offsets = code.offsets.clone();
         snapshot.tops = code.tops.clone();
@@ -2191,6 +2206,18 @@ impl Element for CodeElement {
                                 sy += lh;
                             }
                         }
+                    }
+                    // A thin line down each level the row is indented past.
+                    let levels = guides.get(painted_rows).copied().unwrap_or(0);
+                    painted_rows += 1;
+                    for level in 1..levels {
+                        w.paint_quad(fill(
+                            Bounds::new(
+                                point(x + px(level as f32 * guide_step), y),
+                                size(px(1.), line.size(lh).height),
+                            ),
+                            crate::theme::content(0.07),
+                        ));
                     }
                     let _ = line.paint(point(x, y), lh, TextAlign::Left, None, w, cx);
                     // Where the next note after the line's text goes.
@@ -2581,7 +2608,8 @@ mod tests {
         };
         cx.simulate_keystrokes(window.into(), "tab enter");
         window
-            .update(cx, |i, _, _| assert!(i.content.starts_with("  \n  line 0")))
+            // The tab's whitespace moves down with the text it leads.
+            .update(cx, |i, _, _| assert!(i.content.starts_with("\n    line 0")))
             .unwrap();
         cx.simulate_keystrokes(window.into(), &format!("{m}-z {m}-z"));
         window
@@ -2590,12 +2618,12 @@ mod tests {
         cx.simulate_keystrokes(window.into(), &format!("{m}-shift-z"));
         window
             .update(cx, |i, w, cx| {
-                assert!(i.content.starts_with("  line 0"));
+                assert!(i.content.starts_with("    line 0"));
                 i.replace_and_mark_text_in_range(None, "漢", None, w, cx);
                 i.replace_text_in_range(None, "漢字", w, cx);
-                assert!(i.content.starts_with("  漢字line"));
+                assert!(i.content.starts_with("    漢字line"));
                 i.undo(&Undo, w, cx);
-                assert!(i.content.starts_with("  line"));
+                assert!(i.content.starts_with("    line"));
                 i.move_to(i.content.len(), cx);
             })
             .unwrap();

@@ -439,7 +439,9 @@ impl Input {
     pub(in crate::input) fn indent_carets(&mut self, outdent: bool, cx: &mut Context<Self>) {
         let carets = self.all_carets();
         if !outdent && carets.iter().all(|c| c.range.is_empty()) {
-            self.type_at_carets("  ", Some(EditKind::Other), cx);
+            self.edit_each_caret(EditKind::Other, cx, |input, caret| {
+                Some((caret.range.clone(), input.tab_text(caret.range.start)))
+            });
             return;
         }
         let Some(code) = &self.code else {
@@ -458,22 +460,11 @@ impl Input {
             .collect();
         rows.sort_unstable();
         rows.dedup();
-        let edits: Vec<Splice> = rows
+        let rows: Vec<Range<usize>> = rows
             .iter()
-            .filter_map(|row| {
-                let start = code.offsets[*row];
-                let line = &self.content[start..self.line_end(*row)];
-                if !outdent {
-                    return Some((start..start, "    ".to_owned()));
-                }
-                let remove = if line.starts_with('\t') {
-                    1
-                } else {
-                    line.bytes().take(4).take_while(|c| *c == b' ').count()
-                };
-                (remove > 0).then(|| (start..start + remove, String::new()))
-            })
+            .map(|row| code.offsets[*row]..self.line_end(*row))
             .collect();
+        let edits: Vec<Splice> = self.shift_rows(rows.into_iter(), outdent);
         let after = carets
             .iter()
             .map(|caret| {

@@ -62,7 +62,8 @@ actions!(
         ToggleBlame,
         ShowLineHistory,
         OpenOnRemote,
-        CompareWithClipboard
+        CompareWithClipboard,
+        GoToLine
     ]
 );
 pub(crate) fn bind(cx: &mut App) {
@@ -74,6 +75,7 @@ pub(crate) fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(&format!("{m}-s"), Save, Some("FileEditor")),
         KeyBinding::new(&format!("{m}-f"), Find, Some("FileEditor")),
+        KeyBinding::new(&format!("{m}-l"), GoToLine, Some("FileEditor")),
         KeyBinding::new(&format!("{m}-alt-f"), Replace, Some("FileEditor")),
         KeyBinding::new("alt-shift-f", Format, Some("FileEditor")),
         KeyBinding::new("alt-z", ToggleWordWrap, Some("FileEditor")),
@@ -210,6 +212,11 @@ pub(crate) struct FileEditor {
     search: Entity<Input>,
     search_open: bool,
     replacement: Entity<Input>,
+    /// The Go to Line field and whether its row is showing.
+    goto: Entity<Input>,
+    goto_open: bool,
+    /// The editor takes the focus back on the next draw.
+    refocus_editor: bool,
     replace_open: bool,
     match_case: bool,
     whole_word: bool,
@@ -284,6 +291,11 @@ impl FileEditor {
             field.set_font_size(12.);
             field
         });
+        let goto = cx.new(|cx| {
+            let mut field = Input::field("Go to line", "Line:Column", content(0.35), cx);
+            field.set_font_size(12.);
+            field
+        });
         let weak = cx.entity().downgrade();
         input.update(cx, |input, _| {
             input.set_editor_path(path.clone());
@@ -323,6 +335,7 @@ impl FileEditor {
             cx.subscribe(&replacement, |this, _, _: &input::Submitted, cx| {
                 this.replace_matches(false, cx)
             }),
+            cx.subscribe(&goto, |this, _, _: &input::Submitted, cx| this.go_to_line(cx)),
             cx.subscribe(&git, |this, _, _: &GitChanged, cx| {
                 if this.visible {
                     this.refresh_git(cx);
@@ -379,6 +392,9 @@ impl FileEditor {
             search_open: false,
             replacement,
             replace_open: false,
+            goto,
+            goto_open: false,
+            refocus_editor: false,
             match_case: false,
             whole_word: false,
             regex: false,
@@ -1188,8 +1204,44 @@ impl FileEditor {
     fn revert_change(&mut self, cx: &mut Context<Self>) {
         self.apply_change(false, cx);
     }
+    fn open_go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.is_none() {
+            return;
+        }
+        self.preview = false;
+        // Starts from where the caret is, selected so typing replaces it.
+        let (line, column) = self.input.read(cx).cursor_location();
+        self.goto.update(cx, |field, cx| {
+            let text = format!("{line}:{column}");
+            let len = text.len();
+            field.set_text(text, cx);
+            field.select_range(0..len, cx);
+        });
+        self.goto_open = true;
+        window.focus(&self.goto.focus_handle(cx), cx);
+        cx.notify();
+    }
+    /// Enter in the Go to Line field: jumps, as a move Back returns from.
+    fn go_to_line(&mut self, cx: &mut Context<Self>) {
+        let query = self.goto.read(cx).content.clone();
+        let target = crate::code_editor::motion::line_target(&self.input.read(cx).content, &query);
+        if let Some(offset) = target {
+            self.goto_open = false;
+            self.input.update(cx, |input, cx| {
+                input.jump_to_offset(offset, cx);
+                let row = input.cursor_location().0 - 1;
+                input.reveal_row(row, cx);
+            });
+            self.refocus_editor = true;
+            cx.notify();
+        }
+    }
     fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search_open {
+        if self.goto_open {
+            self.goto_open = false;
+            window.focus(&self.input.focus_handle(cx), cx);
+            cx.notify();
+        } else if self.search_open {
             self.search_open = false;
             self.search_task = None;
             self.input
@@ -1203,6 +1255,9 @@ impl FileEditor {
 }
 impl gpui::Render for FileEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus_editor) {
+            window.focus(&self.input.focus_handle(cx), cx);
+        }
         let ready = self.document.is_some() || self.holds_bytes();
         let controls = ready.then(|| {
             div()
@@ -1411,6 +1466,7 @@ impl gpui::Render for FileEditor {
             .on_action(cx.listener(|this, _: &ToggleWordWrap, _, cx| this.toggle_word_wrap(cx)))
             .on_action(cx.listener(|this, _: &ReloadFile, w, cx| this.reload(w, cx)))
             .on_action(cx.listener(|this, _: &Find, w, cx| this.open_search(w, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, w, cx| this.open_go_to_line(w, cx)))
             .on_action(cx.listener(|this, _: &Replace, w, cx| {
                 this.open_search(w, cx);
                 this.replace_open = true;
@@ -1467,6 +1523,7 @@ impl gpui::Render for FileEditor {
                 d.child(self.diff_toolbar(cx))
             })
             .when(self.search_open, |d| d.child(self.search_panel(cx)))
+            .when(self.goto_open, |d| d.child(self.go_to_line_panel(cx)))
             .when_some(
                 self.error.clone().filter(|_| ready).or_else(|| {
                     self.disk_changed
@@ -1724,6 +1781,22 @@ mod tests {
                     e.input.read(cx).content.as_ref(),
                     "fn hello() {}\n// hello 🙂\n"
                 );
+                // Go to Line starts from the caret's place and jumps on Enter.
+                let before = e.input.read(cx).caret();
+                e.open_go_to_line(w, cx);
+                assert_eq!(e.goto.read(cx).content.as_ref(), "1:1");
+                e.goto.update(cx, |i, cx| i.set_text("2:4".into(), cx));
+                e.go_to_line(cx);
+                assert!(!e.goto_open);
+                assert_eq!(e.input.read(cx).caret(), 17);
+                e.open_go_to_line(w, cx);
+                assert_eq!(e.goto.read(cx).content.as_ref(), "2:4");
+                e.goto.update(cx, |i, cx| i.set_text("two".into(), cx));
+                e.go_to_line(cx);
+                assert!(e.goto_open, "stays open on what names no line");
+                e.dismiss_search(w, cx);
+                assert!(!e.goto_open);
+                e.input.update(cx, |i, cx| i.select_range(before..before, cx));
                 e.open_search(w, cx);
                 e.search.update(cx, |i, cx| i.set_text("hello".into(), cx));
             })

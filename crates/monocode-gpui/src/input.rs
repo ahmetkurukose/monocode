@@ -97,7 +97,16 @@ actions!(
         AddCaretAbove,
         AddCaretBelow,
         SelectNextOccurrence,
-        SelectAllOccurrences
+        SelectAllOccurrences,
+        JoinLines,
+        DeleteLine,
+        NewLineAbove,
+        ReindentLines,
+        PageUp,
+        PageDown,
+        SelectPageUp,
+        SelectPageDown,
+        MatchBracket
     ]
 );
 /// The code actions of one kind at the caret, such as `refactor.extract`
@@ -227,6 +236,41 @@ pub fn bind(cx: &mut App) {
     } else {
         "ctrl"
     };
+    // After the keys above: ⌘⌫ deletes the line in the editor, to the start
+    // of the line in other fields.
+    cx.bind_keys([
+        KeyBinding::new("ctrl-shift-j", JoinLines, Some("CodeEditor")),
+        KeyBinding::new("pageup", PageUp, Some("CodeEditor")),
+        KeyBinding::new("pagedown", PageDown, Some("CodeEditor")),
+        KeyBinding::new("shift-pageup", SelectPageUp, Some("CodeEditor")),
+        KeyBinding::new("shift-pagedown", SelectPageDown, Some("CodeEditor")),
+        KeyBinding::new("ctrl-m", MatchBracket, Some("CodeEditor")),
+        KeyBinding::new("ctrl-alt-i", ReindentLines, Some("CodeEditor")),
+    ]);
+    // Cocoa's line-end keys, which the editor's own key handling hides.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-a", Home, Some("CodeEditor")),
+        KeyBinding::new("ctrl-e", End, Some("CodeEditor")),
+        KeyBinding::new("ctrl-shift-a", SelectHome, Some("CodeEditor")),
+        KeyBinding::new("ctrl-shift-e", SelectEnd, Some("CodeEditor")),
+    ]);
+    cx.bind_keys([
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-backspace"
+            } else {
+                "ctrl-shift-k"
+            },
+            DeleteLine,
+            Some("CodeEditor"),
+        ),
+        KeyBinding::new(
+            &format!("{modifier}-alt-enter"),
+            NewLineAbove,
+            Some("CodeEditor"),
+        ),
+    ]);
     cx.bind_keys([
         KeyBinding::new(&format!("{word_modifier}-left"), WordLeft, Some("Composer")),
         KeyBinding::new(
@@ -767,6 +811,7 @@ impl Input {
         self.reveal_code();
         self.clear_completion();
         self.forget_block();
+        self.settle_goals();
         let offset = self.clip_offset(offset);
         // The caret never rests inside an image pill.
         let offset = self.image_around(offset).map_or(offset, |range| {
@@ -787,6 +832,7 @@ impl Input {
         self.reveal_pending = self.reveal_in_parent;
         self.reveal_code();
         self.forget_block();
+        self.settle_goals();
         let offset = self.clip_offset(offset);
         // A selection takes an image pill whole.
         let offset = self.outside_image(offset, offset >= self.cursor());
@@ -868,6 +914,9 @@ impl Input {
         })
     }
     fn previous_word(&self) -> usize {
+        if self.code.is_some() {
+            return self.code_word(false);
+        }
         self.content
             .unicode_word_indices()
             .rev()
@@ -875,6 +924,9 @@ impl Input {
             .unwrap_or(0)
     }
     fn next_word(&self) -> usize {
+        if self.code.is_some() {
+            return self.code_word(true);
+        }
         self.content
             .unicode_word_indices()
             .map(|(start, word)| start + word.len())
@@ -885,7 +937,14 @@ impl Input {
         if self.code.is_some() {
             if self.word_wrap() {
                 let p = self.code_position(self.cursor());
-                return self.code_index(point(if end { px(f32::MAX) } else { px(0.) }, p.y));
+                let edge = self.code_index(point(if end { px(f32::MAX) } else { px(0.) }, p.y));
+                // The first visual row of a line starts at its text.
+                let starts = edge == 0 || self.content.as_bytes()[edge - 1] == b'\n';
+                return if !end && starts {
+                    self.code_home(edge)
+                } else {
+                    edge
+                };
             }
             let at = self.cursor();
             return if end {
@@ -893,7 +952,7 @@ impl Input {
                     .find('\n')
                     .map_or(self.content.len(), |n| at + n)
             } else {
-                self.content[..at].rfind('\n').map_or(0, |n| n + 1)
+                self.code_home(self.content[..at].rfind('\n').map_or(0, |n| n + 1))
             };
         }
         if self.single_line {
@@ -1149,6 +1208,9 @@ impl Input {
             self.delete_at_carets(EditKind::Deleting, cx, |i| i.prev(i.cursor()));
             return;
         }
+        if self.code.is_some() && (self.code_unpair(cx) || self.code_backspace(cx)) {
+            return;
+        }
         if self.selection == (0..0)
             && self.inline_commands
             && Command::leading(&self.content).is_none()
@@ -1175,7 +1237,9 @@ impl Input {
         self.replace_text_in_range(None, "", w, cx);
     }
     fn newline(&mut self, _: &Newline, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.single_line {
+        if self.code.is_some() {
+            self.new_line_below(cx);
+        } else if !self.single_line {
             self.replace_text_in_range(None, "\n", w, cx);
         }
     }
@@ -1184,16 +1248,8 @@ impl Input {
             return;
         }
         if self.secondary_submit {
-            if self.has_carets() {
-                self.newline_at_carets(cx);
-            } else if self.code.is_some() {
-                let at = self.selection.start;
-                let start = self.content[..at].rfind('\n').map_or(0, |n| n + 1);
-                let indent: String = self.content[start..at]
-                    .chars()
-                    .take_while(|c| matches!(c, ' ' | '\t'))
-                    .collect();
-                self.replace_text_in_range(None, &format!("\n{indent}"), w, cx);
+            if self.code.is_some() {
+                self.code_enter(cx);
             } else {
                 self.replace_text_in_range(None, "\n", w, cx);
             }
@@ -1222,7 +1278,11 @@ impl Input {
             }
             // A pasted character is not part of a typing run.
             self.edit_kind = Some((EditKind::Other, None));
-            self.replace_text_in_range(None, &text.replace("\r\n", "\n"), w, cx);
+            let mut text = text.replace("\r\n", "\n");
+            if self.code.is_some() && self.marked.is_none() {
+                text = self.code_pasted(text);
+            }
+            self.replace_text_in_range(None, &text, w, cx);
         }
     }
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -1287,12 +1347,16 @@ impl Input {
             self.move_to(start, cx);
             self.select_to(end, cx);
         } else if e.click_count == 2 {
-            let range = self
-                .content
-                .split_word_bound_indices()
-                .find(|(start, word)| ix >= *start && ix < start + word.len())
-                .map(|(start, word)| start..start + word.len())
-                .unwrap_or(ix..ix);
+            let range = if self.code.is_some() {
+                self.code_block_at(ix)
+                    .unwrap_or_else(|| self.code_word_at(ix))
+            } else {
+                self.content
+                    .split_word_bound_indices()
+                    .find(|(start, word)| ix >= *start && ix < start + word.len())
+                    .map(|(start, word)| start..start + word.len())
+                    .unwrap_or(ix..ix)
+            };
             self.move_to(range.start, cx);
             self.select_to(range.end, cx);
         } else {
@@ -1489,6 +1553,14 @@ impl EntityInputHandler for Input {
             }
             self.collapse_carets();
         }
+        if self.code.is_some()
+            && r.is_none()
+            && edit_kind.is_none()
+            && self.marked.is_none()
+            && self.code_pair(text, w, cx)
+        {
+            return;
+        }
         self.manual_scroll = false;
         self.reveal_pending = self.reveal_in_parent;
         let mut r = self.replacement_range(r);
@@ -1523,6 +1595,7 @@ impl EntityInputHandler for Input {
             }
         }
         let text = corrected.as_deref().unwrap_or(text);
+        let mut typed = false;
         let previous_command = self
             .inline_commands
             .then(|| Command::leading(&self.content))
@@ -1567,6 +1640,7 @@ impl EntityInputHandler for Input {
                 }
                 None => EditKind::Other,
             };
+            typed = kind == EditKind::Typing;
             self.record_undo(kind, &r, r.start + text.len(), cx);
         }
         self.map_code_folds(&r, text.len());
@@ -1585,6 +1659,9 @@ impl EntityInputHandler for Input {
         self.command_removed(previous_command, cx);
         self.code_typed(text, w, cx);
         cx.emit(Changed);
+        if typed && self.code.is_some() {
+            self.code_reindent(cx);
+        }
         cx.notify();
     }
     fn replace_and_mark_text_in_range(
@@ -2150,6 +2227,15 @@ impl Render for Input {
             .on_action(cx.listener(Self::expand_selection))
             .on_action(cx.listener(Self::shrink_selection))
             .on_action(cx.listener(Self::duplicate_line))
+            .on_action(cx.listener(Self::join_lines))
+            .on_action(cx.listener(Self::reindent_lines))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
+            .on_action(cx.listener(Self::select_page_up))
+            .on_action(cx.listener(Self::select_page_down))
+            .on_action(cx.listener(Self::match_bracket))
+            .on_action(cx.listener(Self::delete_line))
+            .on_action(cx.listener(Self::new_line_above))
             .on_action(cx.listener(Self::move_line_up))
             .on_action(cx.listener(Self::move_line_down))
             .on_action(cx.listener(Self::toggle_column_selection))

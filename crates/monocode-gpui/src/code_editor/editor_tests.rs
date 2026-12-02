@@ -1439,3 +1439,269 @@ fn caret_keys_reach_the_editor_and_leave_the_workspace_keys_alone(cx: &mut TestA
     cx.simulate_keystrokes(window.into(), duplicate);
     assert_eq!(text_of(window, cx), "ab\nab\nab\nab\nab\nab");
 }
+
+/// Puts the caret at `at` in the focused editor.
+fn caret_at(window: WindowHandle<Input>, cx: &mut TestAppContext, at: usize) {
+    window
+        .update(cx, |i, _, cx| i.select_range(at..at, cx))
+        .unwrap();
+}
+/// The text with a `|` where the caret is.
+fn shown(window: WindowHandle<Input>, cx: &mut TestAppContext) -> String {
+    window
+        .update(cx, |i, _, _| {
+            assert!(i.selection.is_empty());
+            let at = i.cursor();
+            format!("{}|{}", &i.content[..at], &i.content[at..])
+        })
+        .unwrap()
+}
+
+#[gpui::test]
+fn enter_tab_and_backspace_follow_the_code_and_the_files_indent(cx: &mut TestAppContext) {
+    let window = focused_editor(cx, "a.rs", "fn f() {}");
+    let m = modifier();
+    caret_at(window, cx, 8);
+    cx.simulate_keystrokes(window.into(), "enter");
+    assert_eq!(shown(window, cx), "fn f() {\n    |\n}");
+    cx.simulate_input(window.into(), "g(");
+    cx.simulate_keystrokes(window.into(), "enter");
+    assert_eq!(shown(window, cx), "fn f() {\n    g(\n        |\n    )\n}");
+    cx.simulate_keystrokes(window.into(), &format!("{m}-z"));
+    assert_eq!(shown(window, cx), "fn f() {\n    g(|)\n}");
+    // Tab reaches the next stop; Backspace in the indent goes back to the
+    // proper one and then joins the line above.
+    cx.simulate_keystrokes(window.into(), "tab");
+    assert_eq!(shown(window, cx), "fn f() {\n    g(  |)\n}");
+    cx.simulate_keystrokes(window.into(), "backspace backspace enter tab");
+    assert_eq!(
+        shown(window, cx),
+        "fn f() {\n    g(\n            |\n    )\n}"
+    );
+    cx.simulate_keystrokes(window.into(), "backspace");
+    assert_eq!(shown(window, cx), "fn f() {\n    g(\n        |\n    )\n}");
+    cx.simulate_keystrokes(window.into(), "backspace");
+    assert_eq!(shown(window, cx), "fn f() {\n    g(|\n    )\n}");
+    // A typed closer goes back under the line that opened it, as a step
+    // of its own.
+    let open = "fn f() {\n    g(\n        a,\n        ";
+    window
+        .update(cx, |i, _, cx| i.set_text(open.into(), cx))
+        .unwrap();
+    cx.simulate_input(window.into(), ")");
+    assert_eq!(shown(window, cx), "fn f() {\n    g(\n        a,\n    )|");
+    cx.simulate_keystrokes(window.into(), &format!("{m}-z"));
+    assert_eq!(shown(window, cx), format!("{open})|"));
+}
+
+#[gpui::test]
+fn the_files_own_indent_decides_what_tab_and_a_paste_do(cx: &mut TestAppContext) {
+    let text = "def f():\n  if a:\n    return 1\n";
+    let window = focused_editor(cx, "a.py", text);
+    let m = modifier();
+    caret_at(window, cx, text.len());
+    cx.simulate_keystrokes(window.into(), "tab");
+    assert_eq!(shown(window, cx), format!("{text}  |"));
+    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+        "        if b:\n            c()\n        d()".into(),
+    ));
+    cx.simulate_keystrokes(window.into(), &format!("{m}-v"));
+    assert_eq!(
+        shown(window, cx),
+        format!("{text}  if b:\n      c()\n  d()|")
+    );
+    cx.simulate_keystrokes(window.into(), "enter");
+    cx.simulate_input(window.into(), "else:");
+    assert_eq!(
+        shown(window, cx),
+        format!("{text}  if b:\n      c()\n  d()\n  else:|")
+    );
+    // Selected lines move by the file's two columns, blank lines untouched.
+    window
+        .update(cx, |i, _, cx| {
+            i.set_text("a:\n  b\n\n  c".into(), cx);
+            i.select_range(3..11, cx);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "tab");
+    assert_eq!(text_of(window, cx), "a:\n    b\n\n    c");
+    cx.simulate_keystrokes(window.into(), "shift-tab shift-tab shift-tab");
+    assert_eq!(text_of(window, cx), "a:\nb\n\nc");
+}
+
+#[gpui::test]
+fn several_carets_each_get_the_indent_of_their_own_line(cx: &mut TestAppContext) {
+    let window = focused_editor(cx, "a.ts", "if (a) {}\n  f(x)");
+    set_carets(window, cx, &[8..8, 16..16]);
+    cx.simulate_keystrokes(window.into(), "enter");
+    assert_eq!(text_of(window, cx), "if (a) {\n  \n}\n  f(x)\n  ");
+    assert_eq!(carets(window, cx), [(11..11, true), (23..23, false)]);
+}
+
+#[gpui::test]
+fn brackets_and_quotes_pair_wrap_and_are_typed_over(cx: &mut TestAppContext) {
+    let window = focused_editor(cx, "a.py", "");
+    let m = modifier();
+    cx.simulate_input(window.into(), "f(");
+    assert_eq!(shown(window, cx), "f(|)");
+    cx.simulate_input(window.into(), "\"a");
+    assert_eq!(shown(window, cx), "f(\"a|\")");
+    cx.simulate_input(window.into(), "\")");
+    assert_eq!(shown(window, cx), "f(\"a\")|");
+    cx.simulate_input(window.into(), "[");
+    cx.simulate_keystrokes(window.into(), "backspace");
+    assert_eq!(shown(window, cx), "f(\"a\")|");
+    // A selection is wrapped and stays selected; one undo takes the pair off.
+    window
+        .update(cx, |i, _, cx| i.select_range(2..5, cx))
+        .unwrap();
+    cx.simulate_input(window.into(), "(");
+    assert_eq!(text_of(window, cx), "f((\"a\"))");
+    window
+        .update(cx, |i, _, _| assert_eq!(i.selection, 3..6))
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), &format!("{m}-z"));
+    assert_eq!(text_of(window, cx), "f(\"a\")");
+}
+
+#[gpui::test]
+fn lines_join_go_and_open_from_anywhere_on_them(cx: &mut TestAppContext) {
+    let window = focused_editor(cx, "a.rs", "fn f() {\n    a();\n    b();\n}");
+    let m = modifier();
+    caret_at(window, cx, 15);
+    cx.simulate_keystrokes(window.into(), "shift-enter");
+    assert_eq!(shown(window, cx), "fn f() {\n    a();\n    |\n    b();\n}");
+    cx.simulate_keystrokes(window.into(), &format!("{m}-alt-enter"));
+    assert_eq!(shown(window, cx), "fn f() {\n    a();\n    |\n    \n    b();\n}");
+    let delete = if cfg!(target_os = "macos") {
+        "cmd-backspace"
+    } else {
+        "ctrl-shift-k"
+    };
+    cx.simulate_keystrokes(window.into(), &format!("{delete} {delete}"));
+    assert_eq!(shown(window, cx), "fn f() {\n    a();\n    |b();\n}");
+    caret_at(window, cx, 11);
+    cx.simulate_keystrokes(window.into(), "ctrl-shift-j");
+    assert_eq!(shown(window, cx), "fn f() {\n    a();| b();\n}");
+}
+
+#[gpui::test]
+fn the_caret_moves_by_code_words_columns_pages_and_brackets(cx: &mut TestAppContext) {
+    let text = "fn main() {\n    let total = items.len();\n\n    x\n    call(total, [1, 2]);\n}";
+    let window = focused_editor(cx, "a.rs", text);
+    window
+        .update(cx, |i, _, cx| i.set_word_wrap(false, cx))
+        .unwrap();
+    let word = if cfg!(target_os = "macos") { "alt" } else { "ctrl" };
+    let at = |window: WindowHandle<Input>, cx: &mut TestAppContext| {
+        window.update(cx, |i, _, _| i.cursor()).unwrap()
+    };
+    let line = text.find("let").unwrap();
+    // Down and up keep the column across shorter lines.
+    caret_at(window, cx, line + 20);
+    cx.simulate_keystrokes(window.into(), "down");
+    assert_eq!(at(window, cx), text.find("\n\n").unwrap() + 1);
+    cx.simulate_keystrokes(window.into(), "down");
+    assert_eq!(at(window, cx), text.find("x\n").unwrap() + 1);
+    cx.simulate_keystrokes(window.into(), "down");
+    assert_eq!(at(window, cx), text.find("call").unwrap() + 20);
+    cx.simulate_keystrokes(window.into(), "up up up");
+    assert_eq!(at(window, cx), line + 20);
+    // Any other move lets go of it.
+    cx.simulate_keystrokes(window.into(), "down left up");
+    assert_eq!(at(window, cx), "fn main() {".len());
+    // Words stop at punctuation.
+    caret_at(window, cx, text.find("items").unwrap());
+    cx.simulate_keystrokes(window.into(), &format!("{word}-right {word}-right"));
+    assert_eq!(at(window, cx), text.find("len").unwrap());
+    cx.simulate_keystrokes(window.into(), &format!("{word}-left {word}-left {word}-left"));
+    assert_eq!(at(window, cx), text.find("= items").unwrap());
+    // Home goes to the text first, then to the line's start.
+    cx.simulate_keystrokes(window.into(), "home");
+    assert_eq!(at(window, cx), line);
+    cx.simulate_keystrokes(window.into(), "home");
+    assert_eq!(at(window, cx), line - 4);
+    cx.simulate_keystrokes(window.into(), "shift-home");
+    window
+        .update(cx, |i, _, _| assert_eq!(i.selection, line - 4..line))
+        .unwrap();
+    // The matching bracket, from either side and from inside.
+    let open = text.find("(total").unwrap();
+    let close = text.find("]);").unwrap() + 1;
+    caret_at(window, cx, open);
+    cx.simulate_keystrokes(window.into(), "ctrl-m");
+    assert_eq!(at(window, cx), close + 1);
+    cx.simulate_keystrokes(window.into(), "ctrl-m");
+    assert_eq!(at(window, cx), open);
+    caret_at(window, cx, open + 3);
+    cx.simulate_keystrokes(window.into(), "ctrl-m");
+    assert_eq!(at(window, cx), open);
+    // Pages reach the ends of the file.
+    cx.simulate_keystrokes(window.into(), "pagedown");
+    assert_eq!(at(window, cx), text.len());
+    cx.simulate_keystrokes(window.into(), "shift-pageup");
+    window
+        // Up a page keeps the column, here the one after the last brace.
+        .update(cx, |i, _, _| assert_eq!(i.selection, 1..text.len()))
+        .unwrap();
+}
+
+#[gpui::test]
+fn a_page_moves_the_caret_and_the_view_and_keys_keep_lines_around_the_caret(
+    cx: &mut TestAppContext,
+) {
+    let text: String = (0..200).map(|n| format!("line {n}\n")).collect();
+    let window = focused_editor(cx, "a.txt", &text);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let state = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        window
+            .update(cx, |i, _, _| {
+                let row = i.content[..i.cursor()].matches('\n').count();
+                (row, (i.scroll_y.as_f32() / i.line_height).round() as usize)
+            })
+            .unwrap()
+    };
+    // 300px of 20px lines: a page is fourteen of them.
+    visual.simulate_keystrokes("pagedown");
+    assert_eq!(state(&mut visual), (14, 14));
+    visual.simulate_keystrokes("pagedown pageup");
+    assert_eq!(state(&mut visual), (14, 14));
+    // Walking down, the view follows three lines ahead of the caret.
+    for _ in 0..12 {
+        visual.simulate_keystrokes("down");
+    }
+    let (row, top) = state(&mut visual);
+    assert_eq!(row, 26);
+    assert!(top + 15 > row + 3 && top + 15 <= row + 5, "{top}");
+}
+
+#[gpui::test]
+fn lines_reindent_blocks_select_by_their_bracket_and_guides_follow_the_indent(
+    cx: &mut TestAppContext,
+) {
+    let text = "fn f() {\nif a {\n            b(1, [2]);\n\n    }\n}";
+    let window = focused_editor(cx, "a.rs", text);
+    let m = modifier();
+    window
+        .update(cx, |i, _, cx| i.select_range(0..text.len(), cx))
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), "ctrl-alt-i");
+    let tidy = "fn f() {\n    if a {\n        b(1, [2]);\n\n    }\n}";
+    assert_eq!(text_of(window, cx), tidy);
+    window
+        .update(cx, |i, _, _| {
+            assert_eq!(i.selection, 0..tidy.len());
+            // The blank row inside the block carries the block's guides.
+            assert_eq!(i.indent_guides(0..6), [0, 1, 2, 1, 1, 0]);
+            // A double click on a bracket takes the pair and what it holds.
+            let open = tidy.find("(1").unwrap();
+            assert_eq!(i.code_block_at(open), Some(open..open + 8));
+            assert_eq!(i.code_block_at(open + 7), Some(open..open + 8));
+            assert_eq!(i.code_block_at(open + 1), None);
+        })
+        .unwrap();
+    cx.simulate_keystrokes(window.into(), &format!("{m}-z"));
+    assert_eq!(text_of(window, cx), text);
+}
