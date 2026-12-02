@@ -13,6 +13,13 @@ const MAX_WIDTH: f32 = 400.;
 const CHAR_WIDTH: f32 = 7.2;
 const PADDING: f32 = 20.;
 const SAMPLE_ROWS: usize = 100;
+/// What dragging a column's edge can make of it.
+const DRAG_MIN: f32 = 36.;
+const DRAG_MAX: f32 = 4000.;
+/// How wide a column made to fit its content gets, and how many rows it
+/// measures.
+const FIT_MAX: f32 = 1500.;
+const FIT_ROWS: usize = 5000;
 
 pub(super) const BAR: f32 = 10.;
 
@@ -93,6 +100,49 @@ pub(super) fn column_widths(result: &QueryResult) -> Vec<f32> {
         .collect()
 }
 
+/// The width a dragged column edge leaves its column.
+pub(super) fn dragged_width(width: f32) -> f32 {
+    width.clamp(DRAG_MIN, DRAG_MAX)
+}
+
+/// The width at which column `col` shows its header and its loaded values
+/// whole, as far as a cell's excerpt goes.
+pub(super) fn fitted_width(result: &QueryResult, col: usize) -> f32 {
+    let header = result
+        .columns
+        .get(col)
+        .map_or(0, |column| column.name.chars().count() + 2);
+    let chars = result
+        .rows
+        .iter()
+        .take(FIT_ROWS)
+        .map(|row| {
+            let text = row.get(col).and_then(|v| v.as_deref()).unwrap_or("NULL");
+            text.chars().take(CELL_CHARS + 1).count()
+        })
+        .fold(header, usize::max);
+    (chars as f32 * CHAR_WIDTH + PADDING).clamp(MIN_WIDTH, FIT_MAX)
+}
+
+/// The widths for `next` shown after `previous`: the same columns keep the
+/// widths they were given, so paging, sorting or running a statement again
+/// does not undo them.
+pub(super) fn carried_widths(
+    previous: Option<(&QueryResult, &[f32])>,
+    next: &QueryResult,
+) -> Vec<f32> {
+    match previous {
+        Some((before, widths))
+            if widths.len() == next.columns.len()
+                && before.columns.len() == next.columns.len()
+                && (before.columns.iter().zip(&next.columns)).all(|(a, b)| a.name == b.name) =>
+        {
+            widths.to_vec()
+        }
+        _ => column_widths(next),
+    }
+}
+
 /// Numbers align right; the type is not known from the simple protocol, so
 /// a column is numeric when its sampled non-null values all parse.
 pub(super) fn numeric_columns(result: &QueryResult) -> Vec<bool> {
@@ -171,6 +221,35 @@ mod tests {
         let widths = column_widths(&r);
         assert_eq!(widths[0], MIN_WIDTH);
         assert_eq!(widths[1], MAX_WIDTH);
+    }
+
+    #[test]
+    fn a_column_fits_its_content_and_keeps_its_width_for_the_same_columns() {
+        let long = "y".repeat(120);
+        let r = result(&["id", "phase"], &[&[Some("1"), Some(&long)]]);
+        let widths = column_widths(&r);
+        // The opening width is capped; the fitted one shows the value whole.
+        assert_eq!(widths[1], MAX_WIDTH);
+        assert_eq!(fitted_width(&r, 1), 120. * CHAR_WIDTH + PADDING);
+        assert_eq!(fitted_width(&r, 0), MIN_WIDTH);
+        let huge = result(&["v"], &[&[Some(&"z".repeat(9000))]]);
+        // A cell never shows more than its excerpt, so neither does a fit.
+        assert_eq!(
+            fitted_width(&huge, 0),
+            (CELL_CHARS + 1) as f32 * CHAR_WIDTH + PADDING
+        );
+        assert_eq!(dragged_width(2.), DRAG_MIN);
+        assert_eq!(dragged_width(640.), 640.);
+
+        let chosen = [90., 700.];
+        let again = result(&["id", "phase"], &[&[Some("2"), Some("short")]]);
+        assert_eq!(carried_widths(Some((&r, &chosen)), &again), chosen);
+        let other = result(&["id", "state"], &[&[Some("2"), Some("short")]]);
+        assert_eq!(
+            carried_widths(Some((&r, &chosen)), &other),
+            column_widths(&other)
+        );
+        assert_eq!(carried_widths(None, &again), column_widths(&again));
     }
 
     #[test]

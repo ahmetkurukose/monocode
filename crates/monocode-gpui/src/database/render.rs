@@ -1079,6 +1079,7 @@ impl DatabaseView {
                                                     }),
                                                 )
                                         })
+                                        .relative()
                                         .w(px(width))
                                         .h_full()
                                         .flex_shrink_0()
@@ -1095,6 +1096,52 @@ impl DatabaseView {
                                             column.name,
                                             arrow.unwrap_or("")
                                         )))
+                                        // The column's right edge: drag it to
+                                        // size the column, press it twice to
+                                        // fit the column to its content.
+                                        .child(
+                                            div()
+                                                .id(("database-column-edge", col))
+                                                .debug_selector(move || {
+                                                    format!("database-column-edge-{col}")
+                                                })
+                                                .absolute()
+                                                .top_0()
+                                                .bottom_0()
+                                                .right(px(-1.))
+                                                .w(px(7.))
+                                                .cursor(CursorStyle::ResizeLeftRight)
+                                                .hover(|s| s.bg(accent_color().opacity(0.5)))
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        move |this,
+                                                              event: &gpui::MouseDownEvent,
+                                                              _,
+                                                              cx| {
+                                                            cx.stop_propagation();
+                                                            let Some(ix) = this.active_index()
+                                                            else {
+                                                                return;
+                                                            };
+                                                            if event.click_count >= 2 {
+                                                                this.resize = None;
+                                                                this.fit_column(ix, col);
+                                                            } else {
+                                                                this.resize =
+                                                                    Some(Resize::Column(
+                                                                        col,
+                                                                        f32::from(
+                                                                            event.position.x,
+                                                                        ),
+                                                                        width,
+                                                                    ));
+                                                            }
+                                                            cx.notify();
+                                                        },
+                                                    ),
+                                                ),
+                                        )
                                 },
                             )),
                     ),
@@ -2176,6 +2223,17 @@ impl Render for DatabaseView {
                             let max = (f32::from(window.viewport_size().height) - 260.).max(120.);
                             this.editor_height =
                                 (height + f32::from(event.position.y) - start).clamp(80., max);
+                        }
+                        Some(Resize::Column(col, start, width)) => {
+                            let Some(ix) = this.active_index() else {
+                                return;
+                            };
+                            let dragged = width + f32::from(event.position.x) - start;
+                            if let Some(width) = this.consoles[ix].widths.get_mut(col) {
+                                *width = grid::dragged_width(dragged);
+                            }
+                            let (x, y) = (this.consoles[ix].scroll_x, this.consoles[ix].scroll_y);
+                            this.scroll_grid_to(ix, x, y);
                         }
                         Some(Resize::Bar(vertical, start, from)) => {
                             let Some(ix) = this.active_index() else {

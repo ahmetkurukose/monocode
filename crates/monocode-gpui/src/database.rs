@@ -595,6 +595,8 @@ enum Resize {
     Editor(f32, f32),
     /// Dragging a grid scrollbar: (vertical, mouse start, scroll start).
     Bar(bool, f32, f32),
+    /// Dragging a grid column's edge: (column, mouse start, width start).
+    Column(usize, f32, f32),
 }
 
 pub(crate) struct DatabaseView {
@@ -705,7 +707,12 @@ impl Console {
             return;
         };
         self.current = i;
-        self.widths = grid::column_widths(&result);
+        self.widths = grid::carried_widths(
+            self.result
+                .as_deref()
+                .map(|shown| (shown, &self.widths[..])),
+            &result,
+        );
         self.numeric = grid::numeric_columns(&result);
         self.result = Some(result);
         self.selected = None;
@@ -3413,6 +3420,21 @@ impl DatabaseView {
             None => "NULL".to_owned(),
         };
         self.preview = Some((title, text));
+    }
+
+    /// Makes column `col` as wide as its header and loaded values need.
+    fn fit_column(&mut self, ix: usize, col: usize) {
+        let Some(console) = self.consoles.get_mut(ix) else {
+            return;
+        };
+        let Some(result) = console.result.clone() else {
+            return;
+        };
+        if let Some(width) = console.widths.get_mut(col) {
+            *width = grid::fitted_width(&result, col);
+        }
+        let (x, y) = (console.scroll_x, console.scroll_y);
+        self.scroll_grid_to(ix, x, y);
     }
 
     /// Total content width and row count of console `ix`'s grid.

@@ -226,6 +226,92 @@ fn wheel(
 }
 
 #[gpui::test]
+fn a_column_is_sized_by_its_edge_and_fitted_by_pressing_it_twice(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let phase = "building index: loading tuples in tree, ".repeat(3);
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(local_source("a"), None, cx);
+            let mut result = long_result();
+            result.rows[0][1] = Some(phase.clone());
+            load(view, result);
+            // The opening width is capped, so the long value is cut.
+            view.consoles[0].widths[1] = 120.;
+        })
+        .unwrap();
+    let visual = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+    visual.run_until_parked();
+    let widths = |visual: &mut gpui::VisualTestContext| {
+        window
+            .read_with(visual, |v, _| {
+                let console = &v.consoles[0];
+                (console.widths[0], console.widths[1], console.widths[2])
+            })
+            .unwrap()
+    };
+    let (first, _, third) = widths(visual);
+    let edge = visual
+        .debug_bounds("database-column-edge-1")
+        .expect("the column's edge")
+        .center();
+    let none = gpui::Modifiers::default();
+    visual.simulate_mouse_down(edge, gpui::MouseButton::Left, none);
+    visual.simulate_mouse_move(edge + gpui::point(px(80.), px(40.)), None, none);
+    visual.simulate_mouse_up(
+        edge + gpui::point(px(80.), px(40.)),
+        gpui::MouseButton::Left,
+        none,
+    );
+    visual.run_until_parked();
+    assert_eq!(widths(visual), (first, 200., third));
+    // Dragged far to the left it stays wide enough to take hold of again.
+    let edge = visual
+        .debug_bounds("database-column-edge-1")
+        .unwrap()
+        .center();
+    visual.simulate_mouse_down(edge, gpui::MouseButton::Left, none);
+    visual.simulate_mouse_move(edge - gpui::point(px(300.), px(0.)), None, none);
+    visual.simulate_mouse_up(
+        edge - gpui::point(px(300.), px(0.)),
+        gpui::MouseButton::Left,
+        none,
+    );
+    visual.run_until_parked();
+    assert_eq!(widths(visual), (first, grid::dragged_width(0.), third));
+    // Pressed twice, the edge fits the column to the longest value in it.
+    let edge = visual
+        .debug_bounds("database-column-edge-1")
+        .unwrap()
+        .center();
+    visual.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position: edge,
+        modifiers: none,
+        click_count: 2,
+        first_mouse: false,
+    });
+    visual.simulate_mouse_up(edge, gpui::MouseButton::Left, none);
+    visual.run_until_parked();
+    let fitted = window
+        .read_with(visual, |v, _| {
+            grid::fitted_width(v.consoles[0].result.as_ref().unwrap(), 1)
+        })
+        .unwrap();
+    assert!(fitted > 800., "{fitted}");
+    assert_eq!(widths(visual), (first, fitted, third));
+    // The same columns shown again keep the widths they were given.
+    window
+        .update(visual, |view, _, _| {
+            let console = &mut view.consoles[0];
+            console.all = vec![Arc::new(long_result())];
+            console.select_result(0);
+        })
+        .unwrap();
+    assert_eq!(widths(visual), (first, fitted, third));
+}
+
+#[gpui::test]
 fn the_grid_scrolls_both_ways_and_stops_at_its_edges(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let window = open(cx, dir.path());

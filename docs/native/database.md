@@ -32,6 +32,9 @@ Status: implemented (PostgreSQL, MongoDB, tunnels, footer, `monocode_db` MCP). B
   (`Cmd+Shift+Enter`); cancel (`Esc` / Stop button); row limit.
 - Result grid: virtual scrolling (vertical), horizontal scrolling, column width, NULL,
   select cell + copy, copy row, double-click → preview (JSON pretty-print).
+  Drag a column header's right edge to size the column; double-click the edge to fit
+  the column to its loaded values. The same columns shown again (next page, a sort,
+  the statement run again) keep their widths.
 - Status line: time (first response / total), row count, "there is more",
   affected rows, error (message + detail + hint + position; the position is marked in the editor).
 - Read-only flag.
