@@ -2272,7 +2272,16 @@ impl Element for CodeElement {
                             crate::theme::content(0.1),
                         ));
                     }
-                    for range in &code.search_matches {
+                    // The matches are in order: the ones that end before
+                    // this row are skipped at once, and the first that
+                    // starts after it ends the row.
+                    let first = code
+                        .search_matches
+                        .partition_point(|range| range.end <= start);
+                    for range in &code.search_matches[first..] {
+                        if range.start > row_end {
+                            break;
+                        }
                         let a = code.display_offset(*row, range.start).min(line.len());
                         let b = code.display_offset(*row, range.end).min(line.len());
                         if a < b {

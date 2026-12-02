@@ -1,4 +1,5 @@
-//! editorSearch.ts's two-row Find/Replace panel, using the same query engine.
+//! The Find and Replace bar: one panel with both rows, whichever of the two
+//! it was opened for. Clicking its buttons leaves the keyboard where it is.
 use super::*;
 impl FileEditor {
     /// The one-row Go to Line field under the header.
@@ -65,6 +66,13 @@ impl FileEditor {
                 content(0.1)
             })
             .bg(content(0.06))
+            .id("find-query")
+            .debug_selector(|| "find-query".into())
+            // Anywhere in the box, not only on its text.
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, w, cx| w.focus(&this.search.focus_handle(cx), cx)),
+            )
             .child(div().flex_1().min_w_0().child(self.search.clone()))
             .child(
                 div()
@@ -78,11 +86,12 @@ impl FileEditor {
                     })
                     .child(count),
             );
-        let toggle = |id, label: &'static str, title: &'static str, on| {
+        let toggle = |id: &'static str, label: &'static str, title: &'static str, on| {
             div()
                 .id(id)
                 .role(Role::Button)
                 .aria_label(title)
+                .debug_selector(move || format!("find-{id}"))
                 .aria_toggled(if on {
                     gpui::Toggled::True
                 } else {
@@ -101,6 +110,7 @@ impl FileEditor {
                 .child(label)
         };
         div()
+            .id("find-bar")
             .flex_shrink_0()
             .flex()
             .items_start()
@@ -110,23 +120,10 @@ impl FileEditor {
             .border_b_1()
             .border_color(stroke())
             .font_family(crate::fonts::mono())
-            .child(
-                icon_action(
-                    "toggle-replace",
-                    "Toggle Replace",
-                    if self.replace_open {
-                        "chevron-down"
-                    } else {
-                        "chevron-right"
-                    },
-                    true,
-                )
-                .mt(px(3.))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.replace_open = !this.replace_open;
-                    cx.notify();
-                })),
-            )
+            // A press on a button or between the fields is not a wish to
+            // leave them: without this the pane itself would take the
+            // keyboard and hand it to the editor.
+            .on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default())
             .child(
                 div()
                     .flex_1()
@@ -164,7 +161,8 @@ impl FileEditor {
                                     })),
                             ),
                     )
-                    .when(self.replace_open, |d| {
+                    .child({
+                        let d = div();
                         d.child(
                             div()
                                 .h(px(26.))
@@ -173,6 +171,8 @@ impl FileEditor {
                                 .gap_1()
                                 .child(
                                     div()
+                                        .id("replace-with")
+                                        .debug_selector(|| "replace-with".into())
                                         .h(px(26.))
                                         .flex_1()
                                         .min_w_0()
@@ -183,7 +183,18 @@ impl FileEditor {
                                         .border_1()
                                         .border_color(content(0.1))
                                         .bg(content(0.06))
-                                        .child(self.replacement.clone()),
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|this, _, w, cx| {
+                                                w.focus(&this.replacement.focus_handle(cx), cx)
+                                            }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(self.replacement.clone()),
+                                        ),
                                 )
                                 .child(
                                     div()

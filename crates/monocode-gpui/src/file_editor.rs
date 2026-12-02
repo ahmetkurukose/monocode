@@ -217,7 +217,6 @@ pub(crate) struct FileEditor {
     goto_open: bool,
     /// The editor takes the focus back on the next draw.
     refocus_editor: bool,
-    replace_open: bool,
     match_case: bool,
     whole_word: bool,
     regex: bool,
@@ -335,7 +334,9 @@ impl FileEditor {
             cx.subscribe(&replacement, |this, _, _: &input::Submitted, cx| {
                 this.replace_matches(false, cx)
             }),
-            cx.subscribe(&goto, |this, _, _: &input::Submitted, cx| this.go_to_line(cx)),
+            cx.subscribe(&goto, |this, _, _: &input::Submitted, cx| {
+                this.go_to_line(cx)
+            }),
             cx.subscribe(&git, |this, _, _: &GitChanged, cx| {
                 if this.visible {
                     this.refresh_git(cx);
@@ -391,7 +392,6 @@ impl FileEditor {
             search,
             search_open: false,
             replacement,
-            replace_open: false,
             goto,
             goto_open: false,
             refocus_editor: false,
@@ -438,6 +438,22 @@ impl FileEditor {
     }
     /// Tells the navigation history where the caret is, so Back and Forward
     /// (⌘⌥← and ⌘⌥→) return to the places the user has been.
+    /// The find bar as a test sees it: open, the query, the number of
+    /// matches, and whether the find field and the editor have the keyboard.
+    #[cfg(any(test, feature = "selftest"))]
+    pub(crate) fn find_state(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> (bool, String, usize, bool, bool) {
+        (
+            self.search_open,
+            self.search.read(cx).content.to_string(),
+            self.matches.len(),
+            self.search.focus_handle(cx).is_focused(window),
+            self.input.focus_handle(cx).is_focused(window),
+        )
+    }
     fn report_caret(&mut self, window: &Window, cx: &mut Context<Self>) {
         let focused = self.document.is_some()
             && !self.preview
@@ -1102,7 +1118,18 @@ impl FileEditor {
                 self.search.update(cx, |i, cx| i.set_text(selected, cx));
             }
         }
+        // Opened again, the query that was left is searched for again and
+        // selected, so typing replaces it.
+        let reopened = !self.search_open;
         self.search_open = true;
+        let query = self.search.read(cx).content.len();
+        if query > 0 {
+            if reopened {
+                self.find_matches(cx);
+            }
+            self.search
+                .update(cx, |field, cx| field.select_range(0..query, cx));
+        }
         window.focus(&self.search.focus_handle(cx), cx);
         cx.notify();
     }
@@ -1469,7 +1496,7 @@ impl gpui::Render for FileEditor {
             .on_action(cx.listener(|this, _: &GoToLine, w, cx| this.open_go_to_line(w, cx)))
             .on_action(cx.listener(|this, _: &Replace, w, cx| {
                 this.open_search(w, cx);
-                this.replace_open = true;
+                w.focus(&this.replacement.focus_handle(cx), cx);
             }))
             .on_action(cx.listener(|this, _: &Format, _, cx| this.format_document(cx)))
             .on_action(cx.listener(|this, _: &MatchCase, _, cx| {
@@ -1747,6 +1774,93 @@ mod tests {
     }
 
     #[gpui::test]
+    fn find_and_replace_are_one_bar_that_keeps_the_keyboard(cx: &mut TestAppContext) {
+        let path = std::env::temp_dir().join(format!("monocode-find-{}.py", std::process::id()));
+        std::fs::write(&path, "price = '$5'\ntotal = price\n").unwrap();
+        let file = path.to_string_lossy().into_owned();
+        let window = cx.update(|cx| {
+            input::bind(cx);
+            bind(cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.), px(0.)),
+                        size(px(600.), px(400.)),
+                    ))),
+                    ..Default::default()
+                },
+                |_, cx| {
+                    let git = cx.new(|cx| {
+                        ProjectGit::new(std::env::temp_dir().to_string_lossy().into_owned(), cx)
+                    });
+                    cx.new(|cx| FileEditor::new(file, git, cx))
+                },
+            )
+            .unwrap()
+        });
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        let m = if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        };
+        window
+            .update(cx, |e, w, cx| w.focus(&e.input.focus_handle(cx), cx))
+            .unwrap();
+        cx.simulate_keystrokes(&format!("{m}-f"));
+        cx.run_until_parked();
+        // Find opens the replace row with it.
+        assert!(cx.debug_bounds("replace-with").is_some());
+        cx.simulate_input("$");
+        cx.run_until_parked();
+        let state = |cx: &mut VisualTestContext| {
+            window
+                .update(cx, |e, w, cx| {
+                    let (_, query, matches, find, editor) = e.find_state(w, cx);
+                    let replace = e.replacement.focus_handle(cx).is_focused(w);
+                    (query, matches, find, replace, editor, e.regex)
+                })
+                .unwrap()
+        };
+        assert_eq!(state(cx), ("$".into(), 1, true, false, false, false));
+        // The regular expression button, pressed with the mouse: the find
+        // field keeps the keyboard, and typing goes on in it.
+        let button = cx.debug_bounds("find-use-regex").unwrap().center();
+        cx.simulate_click(button, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), ("$".into(), 0, true, false, false, true));
+        cx.simulate_click(button, gpui::Modifiers::default());
+        cx.simulate_input("5");
+        cx.run_until_parked();
+        assert_eq!(state(cx), ("$5".into(), 1, true, false, false, false));
+        // A press anywhere in a field's box gives it the keyboard.
+        let replace = cx.debug_bounds("replace-with").unwrap();
+        cx.simulate_click(
+            replace.origin + point(px(3.), px(3.)),
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_input("7");
+        cx.run_until_parked();
+        assert_eq!(state(cx).3, true);
+        let find = cx.debug_bounds("find-query").unwrap();
+        cx.simulate_click(
+            find.origin + point(px(3.), px(3.)),
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(state(cx).2, true);
+        // Closed and opened again, the query is still searched for.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(state(cx).4, true, "the editor has the keyboard back");
+        cx.simulate_keystrokes(&format!("{m}-alt-f"));
+        cx.run_until_parked();
+        assert_eq!(state(cx), ("$5".into(), 1, false, true, false, false));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[gpui::test]
     fn editor_load_find_save_and_external_edits_preserve_the_draft(cx: &mut TestAppContext) {
         let path = std::env::temp_dir().join(format!("monocode-editor-{}.rs", std::process::id()));
         std::fs::write(&path, "fn hello() {}\r\n// hello 🙂\r\n").unwrap();
@@ -1796,7 +1910,8 @@ mod tests {
                 assert!(e.goto_open, "stays open on what names no line");
                 e.dismiss_search(w, cx);
                 assert!(!e.goto_open);
-                e.input.update(cx, |i, cx| i.select_range(before..before, cx));
+                e.input
+                    .update(cx, |i, cx| i.select_range(before..before, cx));
                 e.open_search(w, cx);
                 e.search.update(cx, |i, cx| i.set_text("hello".into(), cx));
             })

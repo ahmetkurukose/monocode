@@ -22,7 +22,6 @@ fn replace_is_one_undo_and_autosave_formats_with_original_encoding(cx: &mut Test
     window
         .update(cx, |e, w, cx| {
             e.open_search(w, cx);
-            e.replace_open = true;
             e.search.update(cx, |i, cx| i.set_text("hello".into(), cx));
             e.replacement
                 .update(cx, |i, cx| i.set_text("world".into(), cx));
