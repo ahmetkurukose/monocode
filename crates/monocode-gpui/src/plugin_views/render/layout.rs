@@ -9,7 +9,7 @@ use gpui::{
     Styled, Window, div, prelude::*, px, relative,
 };
 use serde_json::{Value, json};
-use socode_plugins::ui::tree::{Node, join};
+use socode_plugins::ui::tree::{Child, Node, join};
 
 use super::forms::{Held, change, drag_tracker, editable, held, press, scalar_text};
 use super::style::{self, Length, eid};
@@ -53,6 +53,50 @@ fn stack_of(children: Vec<AnyElement>) -> AnyElement {
         .into_any_element()
 }
 
+/// A flex container's children, where `fill` along its direction (`height`
+/// in a column, `width` in a row) means the room the other children leave:
+/// such a child sits in a box that grows into it, and its own `fill` then
+/// takes that box whole. `fill` as a plain 100% would collapse in a parent
+/// whose own size comes from its content.
+pub(crate) fn flex_children(
+    view: &mut PluginView,
+    parent: &Node,
+    path: &str,
+    row: bool,
+    window: &mut Window,
+    cx: &mut Context<PluginView>,
+) -> Vec<AnyElement> {
+    let main = if row { "width" } else { "height" };
+    parent
+        .children
+        .iter()
+        .map(|child| match child {
+            Child::Node(n) => {
+                let child_path = socode_plugins::ui::tree::join(path, &n.key);
+                let el = super::node(view, n, &child_path, window, cx);
+                if n.str(main) == Some("fill") {
+                    grow(el, row)
+                } else {
+                    el
+                }
+            }
+            Child::Text(text) => div().child(text.clone()).into_any_element(),
+        })
+        .collect()
+}
+
+/// A box that takes the room its flex parent has left along its direction.
+fn grow(el: AnyElement, row: bool) -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .map(|d| if row { d.flex_row() } else { d.flex_col() })
+        .child(el)
+        .into_any_element()
+}
+
 /// Gives an element the node's tooltip: it then needs an id.
 fn tooltip_wrap(el: Div, node: &Node, path: &str) -> AnyElement {
     if node.str("tooltip").is_some() {
@@ -73,7 +117,7 @@ fn flex(
     window: &mut Window,
     cx: &mut Context<PluginView>,
 ) -> AnyElement {
-    let children = super::children(view, node, path, window, cx);
+    let children = flex_children(view, node, path, row, window, cx);
     let el = div()
         .flex()
         .min_w_0()
@@ -542,7 +586,24 @@ fn tabs(
         };
         strip.push(button.into_any_element());
         if selected {
-            panel = Some(stack_of(super::children(view, tab, &tab_path, window, cx)));
+            // A tab's content fills the panel: one child takes it whole, and
+            // `fill` children share it as in a Stack.
+            let single = tab.nodes().count() == 1 && tab.children.len() == 1;
+            let mut children = flex_children(view, tab, &tab_path, false, window, cx);
+            if single && let Some(only) = children.pop() {
+                children.push(grow(only, false));
+            }
+            panel = Some(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .children(children)
+                    .into_any_element(),
+            );
         }
     }
     let el = div()
