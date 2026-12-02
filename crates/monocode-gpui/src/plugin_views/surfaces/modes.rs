@@ -19,8 +19,11 @@ pub(crate) fn mode_body(
     id: PluginModeId,
     bar: AnyElement,
     rail_width: f32,
+    catcher: AnyElement,
     cx: &mut App,
 ) -> AnyElement {
+    // A mode that draws its own rail shows it there; others get their name.
+    let sidebar = super::ensure_sidebar(id, cx);
     let body = match ensure_mode(id, cx) {
         Some(surface) => surface.into_any_element(),
         None => placeholder(missing_text(id.title(), id.missing() == Some("Turned off"))),
@@ -41,7 +44,24 @@ pub(crate) fn mode_body(
                 .text_color(content(0.9))
                 .child(id.title()),
         );
+    let middle = match sidebar {
+        Some(sidebar) => div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .child(sidebar),
+        None => div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(div().flex_1().min_h_0()),
+    };
     let rail = div()
+        .relative()
         .w(px(rail_width))
         .h_full()
         .flex_shrink_0()
@@ -54,9 +74,11 @@ pub(crate) fn mode_body(
                 .h(px(TITLE_BAR_HEIGHT))
                 .flex_shrink_0(),
         )
-        .child(header)
-        .child(div().flex_1().min_h_0())
-        .child(div().py_2().pl(px(6.)).pr_2().flex_shrink_0().child(bar));
+        .child(middle)
+        .child(div().py_2().pl(px(6.)).pr_2().flex_shrink_0().child(bar))
+        // A sideways two-finger swipe over the rail moves between modes, as
+        // in Dev and Browser.
+        .child(catcher);
     let card = div()
         .flex_1()
         .min_w_0()

@@ -11,6 +11,7 @@ is the detail.
 | Surface | Contribution | Where it shows | Lifetime |
 |---|---|---|---|
 | Mode | `modes` | a full window mode, pinned by the user to a ⌃1–⌃4 slot, or opened from Everywhere and the palette | open until the app quits, unless the user sets "stop when hidden" |
+| Mode rail | `modes[].sidebar` | the rail beside the mode, above the mode bar: a second view of the mode with `area: "sidebar"` | as its mode |
 | Right panel tab | `panels` with `"area": "right"` | a tab in the right panel strip (`panel_tabs`, stored by string key like `ExtraTab`) | while the tab is open |
 | Dock tab | `panels` with `"area": "dock"` | a tab in the terminal dock (`code_shell::dock::add_tab`) | while the tab is open |
 | Title tab | `panels` with `"area": "tab"` | a tab in a tab group, splittable like any pane | while the tab is open; reopened on restart from its side record |

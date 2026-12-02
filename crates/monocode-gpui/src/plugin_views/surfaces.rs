@@ -92,6 +92,8 @@ struct Entry {
     plugin: &'static str,
     /// Its plugin is loaded, on, and runs a worker.
     available: bool,
+    /// A mode that draws its own rail (`modes[].sidebar`).
+    sidebar: bool,
     /// Its plugin is in the list at all (on or off).
     installed: bool,
 }
@@ -129,6 +131,7 @@ fn intern(id: &str, kind: Kind) -> Option<u32> {
         plugin: key,
         available: false,
         installed: false,
+        sidebar: false,
     });
     Some((registry.len() - 1) as u32)
 }
@@ -285,6 +288,8 @@ thread_local! {
 #[derive(Default)]
 struct Surfaces {
     modes: HashMap<PluginModeId, Entity<SurfaceView>>,
+    /// The rails of modes that draw their own.
+    sidebars: HashMap<PluginModeId, Entity<SurfaceView>>,
     right: HashMap<&'static str, Entity<SurfaceView>>,
     dock: HashMap<&'static str, (Entity<SurfaceView>, DockTabHandle)>,
     /// Title tabs, by pane.
@@ -298,6 +303,7 @@ impl Global for Surfaces {}
 impl Surfaces {
     fn all(&self) -> Vec<Entity<SurfaceView>> {
         (self.modes.values().cloned())
+            .chain(self.sidebars.values().cloned())
             .chain(self.right.values().cloned())
             .chain(self.dock.values().map(|(view, _)| view.clone()))
             .chain(self.tabs.values().cloned())
@@ -305,7 +311,10 @@ impl Surfaces {
     }
 
     fn any(&self) -> bool {
-        !(self.modes.is_empty() && self.right.is_empty() && self.dock.is_empty())
+        !(self.modes.is_empty()
+            && self.sidebars.is_empty()
+            && self.right.is_empty()
+            && self.dock.is_empty())
             || !self.tabs.is_empty()
     }
 }
@@ -329,6 +338,19 @@ fn close_surface(surface: &Entity<SurfaceView>, cx: &mut App) {
 
 /// Plugin mode `id`'s view, opened the first time; `None` while its plugin
 /// is off.
+/// The rail view of mode `id`, opened once, if the mode draws its own.
+pub(crate) fn ensure_sidebar(id: PluginModeId, cx: &mut App) -> Option<Entity<SurfaceView>> {
+    let entry = id.entry().filter(|e| e.available && e.sidebar)?;
+    if let Some(surface) = cx.try_global::<Surfaces>().and_then(|s| s.sidebars.get(&id)) {
+        return Some(surface.clone());
+    }
+    let surface = new_surface_in(&entry, Area::Sidebar, cx);
+    cx.default_global::<Surfaces>()
+        .sidebars
+        .insert(id, surface.clone());
+    Some(surface)
+}
+
 fn ensure_mode(id: PluginModeId, cx: &mut App) -> Option<Entity<SurfaceView>> {
     let entry = id.entry().filter(|e| e.available)?;
     if let Some(surface) = cx.try_global::<Surfaces>().and_then(|s| s.modes.get(&id)) {
@@ -811,6 +833,7 @@ pub(crate) fn reconcile(cx: &mut App) {
         icon: String,
         plugin: String,
         available: bool,
+        sidebar: bool,
     }
     let mut seen = Vec::new();
     for plugin in &plugins.list {
@@ -827,6 +850,7 @@ pub(crate) fn reconcile(cx: &mut App) {
                 icon: mode.icon.clone(),
                 plugin: manifest.name.clone(),
                 available,
+                sidebar: mode.sidebar,
             });
         }
         for panel in &manifest.contributes.panels {
@@ -841,6 +865,7 @@ pub(crate) fn reconcile(cx: &mut App) {
                 icon: panel.icon.clone(),
                 plugin: manifest.name.clone(),
                 available,
+                sidebar: false,
             });
         }
     }
@@ -854,6 +879,7 @@ pub(crate) fn reconcile(cx: &mut App) {
                 Some(item) => {
                     entry.kind = item.kind;
                     entry.available = item.available;
+                    entry.sidebar = item.sidebar;
                     entry.installed = true;
                     if entry.title != item.title {
                         entry.title = leak(&item.title);
@@ -909,6 +935,9 @@ fn close_unavailable(cx: &mut App) {
         .collect();
     for id in modes {
         if let Some(surface) = cx.global_mut::<Surfaces>().modes.remove(&id) {
+            close_surface(&surface, cx);
+        }
+        if let Some(surface) = cx.global_mut::<Surfaces>().sidebars.remove(&id) {
             close_surface(&surface, cx);
         }
     }

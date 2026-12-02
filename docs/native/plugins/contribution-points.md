@@ -363,6 +363,7 @@ on the project's settings page through `code_shell::settings`, stored in
 | Field | Rules |
 |---|---|
 | `id`, `title`, `icon` | all required; at most 2 modes per plugin. The worker renders the mode as the view with the mode's `id`. |
+| `sidebar` | optional, `true`: the mode also draws the rail beside it (where the mode bar sits), as a second view of the same `id` opened with `area: "sidebar"`. The rail resizes like the app's sidebar, and a sideways two-finger swipe over it moves between modes. |
 
 Once a mode has been opened its worker stays running until the app quits.
 The user can switch that to "stop when hidden" per plugin; the choice is

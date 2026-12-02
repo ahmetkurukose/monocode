@@ -190,7 +190,35 @@ impl Shell {
         {
             let bar = self.mode_bar(false, cx);
             let width = self.workspace.sidebar_width;
-            return vec![crate::plugin_views::surfaces::mode_body(id, bar, width, cx)];
+            let catcher = self.mode_swipe_catcher(cx).into_any_element();
+            let body = crate::plugin_views::surfaces::mode_body(id, bar, width, catcher, cx);
+            // The rail resizes like the sidebar it stands in for.
+            let handle = div()
+                .id("plugin-mode-rail-resize")
+                .absolute()
+                .top_0()
+                .left(px(width - 2.))
+                .w(px(4.))
+                .h_full()
+                .cursor(CursorStyle::ResizeLeftRight)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                        this.resize = Some((event.position.x, this.workspace.sidebar_width));
+                        cx.stop_propagation();
+                    }),
+                );
+            return vec![
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .size_full()
+                    .flex()
+                    .child(body)
+                    .child(handle)
+                    .into_any_element(),
+            ];
         }
         if classic {
             return vec![self.classic_body(

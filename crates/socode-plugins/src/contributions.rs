@@ -286,6 +286,10 @@ pub struct ModeEntry {
     pub id: String,
     pub title: String,
     pub icon: String,
+    /// The mode also draws the rail beside it: a second view of the same
+    /// contribution, opened with area `sidebar`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

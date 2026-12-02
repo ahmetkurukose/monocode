@@ -29,6 +29,8 @@ pub(crate) use view::PluginView;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Area {
     Mode,
+    /// The rail beside a mode (`modes[].sidebar`).
+    Sidebar,
     Right,
     Dock,
     Tab,
@@ -38,6 +40,7 @@ impl Area {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Area::Mode => "mode",
+            Area::Sidebar => "sidebar",
             Area::Right => "right",
             Area::Dock => "dock",
             Area::Tab => "tab",
