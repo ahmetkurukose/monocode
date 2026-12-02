@@ -86,7 +86,7 @@ pub fn program(spec: &Spec) -> Result<(PathBuf, Vec<String>), String> {
     let entry = spec.root.join(main);
     match (&spec.manifest.main, spec.manifest.runtime) {
         (Some(Main::Path(_)), Some(runtime)) => {
-            let path = std::env::var_os("PATH").unwrap_or_default();
+            let path = crate::scm::shell::gui_search_path();
             let interpreter = crate::process::program_on_path(runtime.program(), path);
             if !interpreter.is_file() {
                 return Err(format!(
@@ -499,6 +499,10 @@ fn start_process(
         .current_dir(&spec.root)
         .env_clear()
         .envs(environment(spec, app_env))
+        // The PATH a terminal has, not launchd's bare one when SOCode was
+        // opened from the Dock: plugins run kubectl, gcloud and its auth
+        // plugin, gh, … as the user's shell finds them.
+        .env("PATH", crate::scm::shell::gui_search_path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

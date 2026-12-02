@@ -86,6 +86,8 @@ pub const INLINE: &[&str] = &[
     "Radio",
     "Slider",
     "Menu",
+    // A group of the above (a row of buttons under a Callout's text).
+    "Row",
 ];
 
 /// Interactive controls: none of them may sit inside a pressable `Card` or

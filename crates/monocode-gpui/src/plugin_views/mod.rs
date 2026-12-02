@@ -233,8 +233,15 @@ pub(crate) fn on_event(key: &str, event: &str, payload: Value, cx: &mut App) -> 
                     let base = payload["base"].as_u64().unwrap_or_default();
                     v.model.patch(rev, base, &payload["ops"])
                 };
-                if matches!(ack, Ack::Accepted { .. }) {
-                    v.applied(cx);
+                match &ack {
+                    Ack::Accepted { .. } => v.applied(cx),
+                    // Nothing on screen yet: say why rather than keep the
+                    // skeleton forever.
+                    Ack::Refused { reason, .. } if v.root.is_none() => v.fail(
+                        format!("The plugin's view could not be drawn: {reason}"),
+                        cx,
+                    ),
+                    _ => {}
                 }
                 ack
             });

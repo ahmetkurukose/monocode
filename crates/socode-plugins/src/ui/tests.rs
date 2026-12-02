@@ -393,6 +393,11 @@ fn text_children_only_where_allowed() {
         ]}),
     );
     assert!(parse(&json!({ "type": "Callout", "children": [{ "type": "Stack" }] })).is_err());
+    // A row of actions under a Callout's text is fine.
+    ok(json!({ "type": "Callout", "props": { "tone": "danger" }, "children": [
+        "It failed.",
+        { "type": "Row", "children": [{ "type": "Button", "props": { "label": "Retry" } }] }
+    ]}));
     ok(
         json!({ "type": "EmptyState", "props": { "title": "Nothing" }, "children": [
             { "type": "Button", "props": { "label": "Add" } }
