@@ -815,7 +815,14 @@ mod tests {
         use gpui::{
             Bounds, Modifiers, VisualTestContext, WindowBounds, WindowOptions, point, size,
         };
-        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        // Where web links open has been answered with the default (K19), so
+        // the clicks below open rather than ask.
+        cx.update(|cx| {
+            cx.set_global(crate::settings::Preferences {
+                browser_links_asked: true,
+                ..Default::default()
+            })
+        });
         let window = cx.update(|cx| {
             cx.open_window(
                 WindowOptions {

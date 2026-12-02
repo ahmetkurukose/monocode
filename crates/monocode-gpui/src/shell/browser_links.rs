@@ -171,12 +171,7 @@ pub(crate) fn route(
     if web_host(url).is_none() {
         return Opens::System;
     }
-    let parsed = url::Url::parse(url.trim()).ok();
-    let ruled = (routes.iter())
-        .filter(|route| route.enabled)
-        .find(|route| (parsed.as_ref()).is_some_and(|parsed| route.condition.matches(parsed, None)))
-        .map(|route| Opens::from(route.target.clone()));
-    let opens = ruled.unwrap_or_else(|| {
+    let opens = rule_for(url, routes).unwrap_or_else(|| {
         if external {
             Opens::Little
         } else if opens_in_app(url, all_links, false, machine) {
@@ -194,6 +189,15 @@ pub(crate) fn route(
         Opens::System if external => Opens::Little,
         opens => opens,
     }
+}
+
+/// Where the first enabled rule that matches `url` sends it, if one does.
+fn rule_for(url: &str, routes: &[LinkRoute]) -> Option<Opens> {
+    let parsed = url::Url::parse(url.trim()).ok()?;
+    (routes.iter())
+        .filter(|route| route.enabled)
+        .find(|route| route.condition.matches(&parsed, None))
+        .map(|route| Opens::from(route.target.clone()))
 }
 
 /// `route` with the user's settings and this machine's addresses. Only
@@ -236,6 +240,79 @@ pub(crate) fn open_link(url: &str, invert: bool, window: &Window, cx: &mut App) 
             (cx.default_global::<LinkQueue>().0).push((owner, url.to_owned(), opens));
             cx.refresh_windows();
         }
+    }
+}
+
+/// Whether a click on `url` in a reply first asks where web links open: it
+/// would leave SOCode only because "Open all links in SOCode" is off (no
+/// rule names it, it is not local, the click did not hold Shift) and the
+/// question has not been answered yet.
+pub(crate) fn asks_where(url: &str, invert: bool, cx: &App) -> bool {
+    let Some(preferences) = cx.try_global::<crate::settings::Preferences>() else {
+        return false;
+    };
+    cfg!(target_os = "macos")
+        && !invert
+        && !preferences.browser_all_links
+        && !preferences.browser_links_asked
+        && web_host(url).is_some()
+        && rule_for(url, &preferences.browser_link_routes).is_none()
+        && route_now(url, false, false, cx) == Opens::System
+}
+
+/// Opens a link clicked in a reply, as `open_link` does. The first web link
+/// that would leave SOCode only because "Open all links in SOCode" is off
+/// asks where web links open; the answer becomes that setting, and Cancel
+/// leaves it to be asked again.
+pub(crate) fn open_reply_link(url: &str, invert: bool, window: &mut Window, cx: &mut App) {
+    if !asks_where(url, invert, cx) {
+        open_link(url, invert, window, cx);
+        return;
+    }
+    let answer = window.prompt(
+        gpui::PromptLevel::Info,
+        "Open web links in SOCode?",
+        Some(
+            "Web links in replies and terminals can open in SOCode's browser or in your \
+             default browser. Settings > Browser > Open all links in SOCode changes it later, \
+             and Shift-click opens a link in the other one.",
+        ),
+        &[OPEN_IN_SOCODE, USE_DEFAULT_BROWSER, "Cancel"],
+        cx,
+    );
+    let url = url.to_owned();
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let Ok(choice @ (0 | 1)) = answer.await else {
+            return;
+        };
+        let _ = handle.update(cx, |_, window, cx| {
+            remember_all_links(choice == 0, window, cx);
+            open_link(&url, false, window, cx);
+        });
+    })
+    .detach();
+}
+const OPEN_IN_SOCODE: &str = "Open in SOCode";
+const USE_DEFAULT_BROWSER: &str = "Use Default Browser";
+
+/// Keeps the answer as "Open all links in SOCode": through the window's
+/// shell, which saves it and shows it in Settings, or in the preferences
+/// alone where there is none (a floating chat).
+fn remember_all_links(all: bool, window: &mut Window, cx: &mut App) {
+    let answer = move |preferences: &mut crate::settings::Preferences| {
+        preferences.browser_all_links = all;
+        preferences.browser_links_asked = true;
+    };
+    if let Some(shell) = window.root::<Shell>().flatten() {
+        shell.update(cx, |shell, cx| {
+            answer(&mut shell.workspace.preferences);
+            shell.apply_preferences(cx);
+            shell.sync_settings(cx);
+            shell.persist(cx);
+        });
+    } else if cx.has_global::<crate::settings::Preferences>() {
+        answer(cx.global_mut::<crate::settings::Preferences>());
     }
 }
 
@@ -640,6 +717,100 @@ mod tests {
     }
 
     use super::queued;
+
+    fn asked(cx: &gpui::VisualTestContext) -> (bool, bool) {
+        cx.read(|cx| {
+            let preferences = cx.global::<crate::settings::Preferences>();
+            (
+                preferences.browser_links_asked,
+                preferences.browser_all_links,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn a_reply_link_asks_once_where_web_links_open(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let cx = cx.add_empty_window();
+        // A local page and a Shift-click never ask.
+        cx.update(|window, cx| {
+            super::open_reply_link("http://localhost:5173/", false, window, cx);
+            super::open_reply_link("https://example.com/shift", true, window, cx);
+        });
+        assert!(!cx.has_pending_prompt());
+        if !cfg!(target_os = "macos") {
+            // Without the browser pane every link goes to the system.
+            cx.update(|window, cx| {
+                super::open_reply_link("https://example.com/a", false, window, cx)
+            });
+            assert!(!cx.has_pending_prompt());
+            return;
+        }
+        // Cancel keeps nothing and opens nothing: the next click asks again.
+        cx.update(|window, cx| super::open_reply_link("https://example.com/a", false, window, cx));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(asked(cx), (false, false));
+        assert_eq!(cx.opened_url(), None);
+        cx.update(|window, cx| super::open_reply_link("https://example.com/b", false, window, cx));
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(super::OPEN_IN_SOCODE);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), (true, true));
+        assert!(
+            cx.read(queued)
+                .contains(&"https://example.com/b".to_owned())
+        );
+        // Answered: links open where the setting says, without asking.
+        cx.update(|window, cx| super::open_reply_link("https://example.com/c", false, window, cx));
+        assert!(!cx.has_pending_prompt());
+        assert!(
+            cx.read(queued)
+                .contains(&"https://example.com/c".to_owned())
+        );
+    }
+
+    #[gpui::test]
+    fn the_default_browser_answer_keeps_web_links_there(cx: &mut gpui::TestAppContext) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let cx = cx.add_empty_window();
+        cx.update(|window, cx| super::open_reply_link("https://example.com/a", false, window, cx));
+        cx.simulate_prompt_answer(super::USE_DEFAULT_BROWSER);
+        cx.run_until_parked();
+        assert_eq!(asked(cx), (true, false));
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/a"));
+        cx.update(|window, cx| super::open_reply_link("https://example.com/b", false, window, cx));
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(cx.opened_url().as_deref(), Some("https://example.com/b"));
+    }
+
+    #[gpui::test]
+    fn a_rule_or_the_settings_page_answers_the_question(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut preferences = crate::settings::Preferences::default();
+            super::add_route(
+                &mut preferences.browser_link_routes,
+                super::link_match("domain", "example.com").unwrap(),
+                super::LinkTarget::System,
+            );
+            cx.set_global(preferences);
+            // A rule decides: nothing to ask.
+            assert!(!super::asks_where("https://example.com/x", false, cx));
+            assert_eq!(
+                super::asks_where("https://example.org/x", false, cx),
+                cfg!(target_os = "macos")
+            );
+            // Not a web page: nothing to ask either.
+            assert!(!super::asks_where("mailto:me@example.org", false, cx));
+            cx.global_mut::<crate::settings::Preferences>()
+                .browser_links_asked = true;
+            assert!(!super::asks_where("https://example.org/x", false, cx));
+        });
+    }
 
     #[gpui::test]
     fn a_click_queues_a_local_page_and_hands_the_rest_to_the_system(cx: &mut gpui::TestAppContext) {

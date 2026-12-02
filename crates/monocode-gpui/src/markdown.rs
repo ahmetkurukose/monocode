@@ -757,7 +757,7 @@ pub(crate) fn resolve_file_links(row: &mut MarkdownRow, base: &str) {
 /// `invert`: the click held ⇧, which opens a web link in the other browser.
 fn open_link(url: &str, invert: bool, window: &mut Window, cx: &mut App) {
     if url.starts_with("https://") || url.starts_with("http://") || url.starts_with("mailto:") {
-        crate::shell::browser_links::open_link(url, invert, window, cx);
+        crate::shell::browser_links::open_reply_link(url, invert, window, cx);
     } else if !url.starts_with('#') && (!url.contains("://") || url.starts_with("file://")) {
         window.dispatch_action(Box::new(crate::file_editor::OpenPath(url.into())), cx);
     }

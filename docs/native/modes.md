@@ -308,10 +308,18 @@ without its subdomains). It sends the link to:
 Without a rule, a link clicked in SOCode follows K19 (a local address in
 SOCode, the rest in the system browser; "Open all links in SOCode"
 sends every one to SOCode), and a link from another app opens in the
-Little window. ⇧-click opens what would go to the system browser in
-SOCode, and anything else in the system browser. A link from another app
-never goes back to the system browser (SOCode may be it): there the Little
-window stands in. Links that are not web pages always go to the system.
+Little window. Until that setting has been chosen, the first web link
+clicked in a reply that would go to the system browser only because the
+setting is off asks where web links open: **Open in SOCode** or **Use
+Default Browser** becomes the setting, and Cancel asks again next time.
+Bare `http(s)://` addresses in replies are links too, and so is a code
+span that holds one address and nothing else. An address may hold
+letters of any script, and ends at punctuation that prose sets against
+it, such as a CJK full stop, a curly quote or an em dash. ⇧-click opens
+what would go to the system browser in SOCode, and anything else in the
+system browser. A link from another app never goes back to the system
+browser (SOCode may be it): there the Little window stands in. Links that
+are not web pages always go to the system.
 
 Rules are saved with the preferences (`Preferences::browser_link_routes`).
 Each row has an on/off switch, its target, Move up and Remove; the last row
