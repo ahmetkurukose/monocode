@@ -192,18 +192,40 @@ impl Shell {
             .sessions
             .get(&call.session)
             .map(|v| v.read(cx))
-            .filter(|v| v.settings.operator_enabled)
             .ok_or("Operator is not enabled for this thread.")?;
-        if call
-            .input
-            .get("project")
-            .and_then(Value::as_str)
-            .is_some_and(|p| {
-                monocode_core::files::path_key(p)
-                    != monocode_core::files::path_key(&caller.summary.cwd)
-            })
-        {
-            return Err("Operator can only access this thread's project.".into());
+        if let Some(project) = connected_project(&call.input, caller) {
+            // /connectsession reaches the other project's sessions and no more.
+            if !app::connected_action(&call.action) {
+                return Err(
+                    "A connected project allows only sessions.list, sessions.read and sessions.send."
+                        .into(),
+                );
+            }
+            if !self.workspace.projects.iter().any(|open| {
+                monocode_core::files::path_key(open) == monocode_core::files::path_key(&project)
+            }) {
+                return Err("The connected project is no longer open.".into());
+            }
+            if call.action == "sessions.send" && self.project_asleep(&project) {
+                return Err(
+                    "The connected project is asleep. Ask the user to wake it first.".into(),
+                );
+            }
+        } else {
+            if !caller.settings.operator_enabled {
+                return Err("Operator is not enabled for this thread.".into());
+            }
+            if call
+                .input
+                .get("project")
+                .and_then(Value::as_str)
+                .is_some_and(|p| {
+                    monocode_core::files::path_key(p)
+                        != monocode_core::files::path_key(&caller.summary.cwd)
+                })
+            {
+                return Err("Operator can only access this thread's project.".into());
+            }
         }
         if (caller.app_read_only
             || caller.settings.plan
@@ -361,7 +383,18 @@ impl Shell {
             return;
         }
         let caller = self.sessions[&call.session].read(cx);
-        let project = caller.summary.cwd.clone();
+        // The caller's own project, or the one its /connectsession reaches.
+        let connected = connected_project(&call.input, caller).map(|project| {
+            (
+                project,
+                caller.summary.title.clone(),
+                caller.summary.cwd.clone(),
+            )
+        });
+        let project = connected.as_ref().map_or_else(
+            || caller.summary.cwd.clone(),
+            |(project, ..)| project.clone(),
+        );
         let provider = caller.summary.provider.clone();
         let inherited = caller.settings.clone();
         let input = call.input.clone();
@@ -541,6 +574,26 @@ impl Shell {
                                 match app::prompt(&input) {
                                     Err(e) => Err(e),
                                     Ok(prompt) => {
+                                        // The other project's session is told who
+                                        // writes, and owes that thread its answer.
+                                        let prompt = match &connected {
+                                            Some((_, title, cwd)) => app::connected_message(
+                                                call.session,
+                                                title,
+                                                cwd,
+                                                &prompt,
+                                            ),
+                                            None => prompt,
+                                        };
+                                        if connected.is_some() {
+                                            self.connect_sessions.replies.insert(
+                                                id,
+                                                super::connect_session::ConnectReply {
+                                                    caller: call.session,
+                                                    generation: view.read(cx).submission_generation,
+                                                },
+                                            );
+                                        }
                                         view.update(cx, |v, cx| {
                                             if action == "sessions.draft" {
                                                 v.save_app_draft(prompt, cx)
@@ -683,6 +736,19 @@ impl Shell {
         };
         self.finish_app_call(call, result, cx);
     }
+}
+/// The project a /connectsession grant lets this call reach: the caller's
+/// connected project, when the call names it.
+fn connected_project(input: &Value, caller: &Conversation) -> Option<String> {
+    let asked = input.get("project")?.as_str()?;
+    caller
+        .settings
+        .connected_project
+        .as_ref()
+        .filter(|project| {
+            monocode_core::files::path_key(project) == monocode_core::files::path_key(asked)
+        })
+        .cloned()
 }
 fn mutating(action: &str) -> bool {
     !matches!(

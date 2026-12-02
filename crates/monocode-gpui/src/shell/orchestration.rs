@@ -79,6 +79,7 @@ impl Shell {
         settings.orchestrator = false;
         settings.operator = false;
         settings.operator_enabled = false;
+        settings.connected_project = None;
         settings.handoff = None;
         settings.turns.clear();
         settings.environment.clear();

@@ -25,6 +25,42 @@ can stay visible in history without switching the user's current conversation.
 Retry an uncertain mutation with the same request ID and identical input.
 Unknown fields and invalid options produce errors instead of being ignored.
 
+## Sessions in another project with /connectsession
+
+`/operator` stays inside the thread's own project. To let a thread talk to a
+session of another open project, start a message with
+`/connectsession PROJECT REQUEST`, for example
+`/connectsession frontend ask the "API schema" session which fields the new endpoint needs`.
+`PROJECT` is the folder name of an open project, or its full path in double
+quotes when two open projects share a name. The slash picker also offers the
+command.
+
+SOCode asks before it connects: a dialog names the project's full path, and
+nothing is sent until you choose **Connect**. **Cancel** leaves the message in
+the composer. The question is asked once for a thread and project; later
+messages in the thread reach the same project without the command, and
+connecting to another project asks again and replaces the first connection. A
+session the thread starts does not inherit the connection.
+
+The connected thread's agent gets three actions in that project, each with
+`project` set to the connected project's path:
+
+- `sessions.list` shows its sessions, `sessions.read` returns recent
+  exchanges of one, and `sessions.send` submits a message to an idle one.
+- The session is addressed by its SOCode session ID (**Copy session ID** →
+  **SOCode session ID** in a session's menu), which stays valid while the
+  session's agent process is stopped: SOCode resumes the session to deliver the
+  message. The harness session ID is not an address.
+- The receiving session is told which session and project wrote. When its turn
+  ends, SOCode delivers its reply to the connected thread as a new message, or
+  as a follow-up when that thread is busy or has a message being written. The
+  receiving session needs no connection of its own.
+
+Every other action is refused for the connected project, as is a project that
+was closed since. A sleeping project must be woken before its sessions can be
+messaged. A reply still owed when SOCode quits is not delivered after the
+restart; `sessions.read` shows it.
+
 ## Orchestration workers
 
 Orchestration workers keep their existing scoped `control` workflow and do not receive this app access.

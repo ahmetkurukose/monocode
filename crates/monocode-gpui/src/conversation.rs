@@ -8,6 +8,7 @@ mod commands;
 pub(crate) mod copilot_hero;
 pub(crate) mod composer_features;
 mod composer_shelf;
+mod connect;
 mod edit_last_turn;
 mod follow_up;
 pub(crate) mod git_actions;
@@ -132,6 +133,7 @@ pub(crate) struct MergeWorktree {
     pub(crate) delete: bool,
 }
 pub(crate) struct ChooseFolder(pub(crate) AnchorSlot);
+pub(crate) use connect::ConnectSession;
 /// The review card asked to open the session's recorded changes.
 pub(crate) struct OpenSessionChanges(pub(crate) crate::review::ReviewTab);
 pub(crate) struct Conversation {
@@ -155,6 +157,9 @@ pub(crate) struct Conversation {
     _input_focus: Option<[Subscription; 2]>,
     draft_has_value: bool,
     folder_selected: bool,
+    /// The project the user confirmed for the /connectsession being sent: the
+    /// name the composer gives it, and its path.
+    connect_confirmed: Option<(String, String)>,
     follow_ups: follow_up::FollowUps,
     background: background_tasks::BackgroundTasks,
     subagent_ui: subagent_view::SubagentUi,
@@ -643,6 +648,7 @@ impl Conversation {
             _input_focus: None,
             draft_has_value: false,
             folder_selected: false,
+            connect_confirmed: None,
             follow_ups: Default::default(),
             background: Default::default(),
             subagent_ui: Default::default(),
@@ -980,6 +986,9 @@ impl Conversation {
         if self.input.read(cx).is_composing() {
             return;
         }
+        if self.request_connect_session(cx) {
+            return;
+        }
         let raw = self
             .input
             .update(cx, |i, cx| i.take(cx))
@@ -988,6 +997,7 @@ impl Conversation {
             .map(str::to_owned)
             .unwrap_or(raw);
         self.folder_selected = false;
+        let raw = self.consume_connect_command(raw, cx);
         let prompt = self.consume_mode_command(raw, cx);
         if prompt.trim().is_empty() && self.attachments.is_empty() {
             return;
@@ -1648,6 +1658,7 @@ const WORKTREE_NAMING_TIMEOUT: std::time::Duration = std::time::Duration::from_s
 impl EventEmitter<SessionChanged> for Conversation {}
 impl EventEmitter<MergeWorktree> for Conversation {}
 impl EventEmitter<ChooseFolder> for Conversation {}
+impl EventEmitter<ConnectSession> for Conversation {}
 impl EventEmitter<OpenSessionChanges> for Conversation {}
 impl EventEmitter<Transfer> for Conversation {}
 impl EventEmitter<composer_features::StartOrchestration> for Conversation {}

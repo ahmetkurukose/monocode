@@ -967,3 +967,253 @@ fn operator_merges_and_deletes_worktrees_as_the_ui_does(cx: &mut TestAppContext)
         .unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+const OTHER_PROJECT: &str = "/work/another-project";
+/// The caller as a confirmed /connectsession leaves it: no /operator.
+fn connected(cx: &mut TestAppContext) -> (WindowHandle<Shell>, i64, i64) {
+    let (window, other, caller) = crate::shell::tests::window(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&caller].update(cx, |v, cx| {
+                v.install_transfer(
+                    Settings {
+                        connected_project: Some(OTHER_PROJECT.into()),
+                        ..Default::default()
+                    },
+                    None,
+                    cx,
+                );
+            });
+        })
+        .unwrap();
+    cx.run_until_parked();
+    (window, other, caller)
+}
+
+#[gpui::test]
+fn a_connected_thread_reaches_only_the_other_projects_sessions(cx: &mut TestAppContext) {
+    let (window, other, caller) = connected(cx);
+    let list = call(
+        window,
+        caller,
+        "list",
+        "sessions.list",
+        json!({"project":OTHER_PROJECT}),
+        cx,
+    )
+    .unwrap();
+    assert_eq!(list["cwd"], OTHER_PROJECT);
+    let listed = |id: i64| {
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == id)
+    };
+    assert!(listed(other) && !listed(caller));
+    assert!(
+        call(
+            window,
+            caller,
+            "read",
+            "sessions.read",
+            json!({"project":OTHER_PROJECT,"sessionId":other}),
+            cx
+        )
+        .is_ok()
+    );
+    // The grant is not /operator: the thread's own project stays closed.
+    for (request, input) in [
+        ("own", json!({})),
+        ("own-named", json!({"project":"/work/monocode"})),
+    ] {
+        assert!(
+            call(window, caller, request, "sessions.list", input, cx)
+                .unwrap_err()
+                .contains("Operator is not enabled")
+        );
+    }
+    // Nor does it reach a session of the thread's own project.
+    assert!(
+        call(
+            window,
+            caller,
+            "own-session",
+            "sessions.read",
+            json!({"project":OTHER_PROJECT,"sessionId":caller}),
+            cx
+        )
+        .unwrap_err()
+        .contains("outside this project")
+    );
+    for (request, action, input) in [
+        (
+            "stop",
+            "sessions.stop",
+            json!({"project":OTHER_PROJECT,"sessionId":other}),
+        ),
+        (
+            "delete",
+            "sessions.delete",
+            json!({"project":OTHER_PROJECT,"sessionId":other}),
+        ),
+        (
+            "draft",
+            "sessions.draft",
+            json!({"project":OTHER_PROJECT,"sessionId":other,"prompt":"Hello"}),
+        ),
+        (
+            "start",
+            "sessions.start",
+            json!({"project":OTHER_PROJECT,"prompt":"Hello"}),
+        ),
+        ("api", "api.list", json!({"project":OTHER_PROJECT})),
+        (
+            "worktrees",
+            "worktrees.list",
+            json!({"project":OTHER_PROJECT}),
+        ),
+    ] {
+        assert!(
+            call(window, caller, request, action, input, cx)
+                .unwrap_err()
+                .contains("allows only"),
+            "{action}"
+        );
+    }
+    // A project that was closed since is out of reach.
+    window
+        .update(cx, |shell, _, _| {
+            shell.workspace.projects.retain(|p| p != OTHER_PROJECT)
+        })
+        .unwrap();
+    assert!(
+        call(
+            window,
+            caller,
+            "closed",
+            "sessions.list",
+            json!({"project":OTHER_PROJECT}),
+            cx
+        )
+        .unwrap_err()
+        .contains("no longer open")
+    );
+}
+
+#[gpui::test]
+fn operator_alone_still_cannot_name_another_project(cx: &mut TestAppContext) {
+    let (window, _, caller) = setup(cx);
+    assert!(
+        call(
+            window,
+            caller,
+            "other",
+            "sessions.list",
+            json!({"project":OTHER_PROJECT}),
+            cx
+        )
+        .unwrap_err()
+        .contains("only access this thread's project")
+    );
+}
+
+#[gpui::test]
+fn a_messaged_session_answers_the_connected_thread_once_its_turn_ends(cx: &mut TestAppContext) {
+    let (window, other, caller) = connected(cx);
+    window
+        .update(cx, |shell, _, cx| {
+            shell.sessions[&other].update(cx, |v, cx| v.load(cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    window
+        .update(cx, |shell, _, cx| {
+            // The caller is mid-turn, so the answer queues instead of starting one.
+            shell.sessions[&caller].update(cx, |v, _| v.start_mock_unready_turn());
+            let generation = shell.sessions[&other].read(cx).submission_generation;
+            let owe = |shell: &mut Shell, generation| {
+                shell.connect_sessions.replies.insert(
+                    other,
+                    super::super::connect_session::ConnectReply { caller, generation },
+                );
+            };
+            // A message that never became a turn has no answer to hand over.
+            owe(shell, generation);
+            shell.connect_session_changed(other, cx);
+            assert!(shell.connect_sessions.replies.is_empty());
+            assert!(
+                shell.sessions[&caller]
+                    .read(cx)
+                    .queued_follow_ups()
+                    .is_empty()
+            );
+            // Once its turn is over, the session's last answer goes back once.
+            owe(shell, generation.wrapping_sub(1));
+            shell.connect_session_changed(other, cx);
+            shell.connect_session_changed(other, cx);
+            let queued = shell.sessions[&caller].read(cx).queued_follow_ups();
+            assert_eq!(queued.len(), 1);
+            assert!(queued[0].starts_with(&format!("[Reply from session {other} ")));
+            assert!(queued[0].contains(OTHER_PROJECT));
+            assert!(queued[0].contains("History loaded when the adjacent tab becomes active"));
+        })
+        .unwrap();
+}
+
+#[gpui::test]
+fn connectsession_asks_before_granting_and_only_once_for_a_project(cx: &mut TestAppContext) {
+    let (window, _, caller) = crate::shell::tests::window(cx);
+    let send = |text: &str, cx: &mut TestAppContext| {
+        let text = text.to_owned();
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&caller].update(cx, |v, cx| {
+                    // The turn fails at startup, without launching a provider.
+                    v.summary.provider = "fixture".into();
+                    v.input.update(cx, |i, cx| i.set_text(text, cx));
+                    v.submit_for_test(cx);
+                })
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let granted = |cx: &mut TestAppContext| {
+        window
+            .update(cx, |shell, _, cx| {
+                shell.sessions[&caller]
+                    .read(cx)
+                    .settings
+                    .connected_project
+                    .clone()
+            })
+            .unwrap()
+    };
+    let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+    send("/connectsession another-project Ask for the schema", cx);
+    let (title, detail) = visual.pending_prompt().unwrap();
+    assert_eq!(title, "Connect this session to another project?");
+    assert!(detail.contains(OTHER_PROJECT));
+    visual.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(granted(cx).is_none());
+    window
+        .update(cx, |shell, _, cx| {
+            assert_eq!(
+                shell.sessions[&caller].read(cx).input.read(cx).content,
+                "/connectsession another-project Ask for the schema"
+            );
+        })
+        .unwrap();
+    send("/connectsession another-project Ask for the schema", cx);
+    visual.simulate_prompt_answer("Connect");
+    cx.run_until_parked();
+    assert_eq!(granted(cx).as_deref(), Some(OTHER_PROJECT));
+    // The thread is already connected there: its next message goes on.
+    send("/connectsession another-project And the routes", cx);
+    assert!(!visual.has_pending_prompt());
+    // A project that is not open is refused without a question.
+    send("/connectsession nowhere Hello", cx);
+    assert!(!visual.has_pending_prompt());
+    assert_eq!(granted(cx).as_deref(), Some(OTHER_PROJECT));
+}

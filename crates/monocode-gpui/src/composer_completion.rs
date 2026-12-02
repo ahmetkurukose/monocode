@@ -894,6 +894,11 @@ impl Completion {
                     "Add to folder",
                     "Place this session in an existing or new sidebar folder",
                 ),
+                (
+                    "connectsession",
+                    "Connect session",
+                    "Let this thread message sessions in another open project",
+                ),
                 ("mcp", "MCP server", "Find an MCP server for this message"),
                 ("stage", "Stage", "Stage only this session's changes"),
                 (
@@ -947,7 +952,13 @@ impl Completion {
                             builtin: Some(id),
                             mode: (!matches!(
                                 id,
-                                "compact" | "btw" | "stage" | "commit" | "visualize" | "rc"
+                                "compact"
+                                    | "btw"
+                                    | "stage"
+                                    | "commit"
+                                    | "visualize"
+                                    | "rc"
+                                    | "connectsession"
                             ))
                             .then_some(id),
                             file: false,
@@ -1007,6 +1018,7 @@ impl Completion {
                         | "operator"
                         | "orchestrator"
                         | "add-to-folder"
+                        | "connectsession"
                         | "draft"
                         | "btw"
                         | "mono"
@@ -1500,6 +1512,7 @@ mod tests {
                         "/btw",
                         "/compact",
                         "/add-to-folder",
+                        "/connectsession",
                         "/mcp",
                         "/stage",
                         "/commit",

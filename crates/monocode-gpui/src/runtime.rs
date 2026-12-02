@@ -716,6 +716,14 @@ fn run_turn_using(
                 shlex_quote(&cli.to_string_lossy())
             );
         }
+        if !raw_native_command && let Some(project) = &settings.connected_project {
+            let cli = std::env::current_exe().map_err(|e| e.to_string())?;
+            let project = serde_json::Value::from(project.as_str());
+            prompt = format!(
+                "This thread is connected to another SOCode project. Reach that project's sessions with the CLI: {} app ACTION --json JSON, always passing \"project\":{project}. Supported actions there: sessions.list {{project}}, sessions.read {{project,sessionId}}, sessions.send {{project,sessionId,prompt}}. sessions.send needs an idle session and starts a turn in it; that session's reply arrives in this thread as a new message when its turn ends, so end your turn instead of polling for it. Nothing else in that project can be reached from here. App credentials are in the environment; never print them.\n\n{prompt}",
+                shlex_quote(&cli.to_string_lossy())
+            );
+        }
         // Every foreground session receives an independent visual capability.
         // This happens after configuration was persisted, and Settings' env is
         // transport-only, so credentials never enter saved conversation settings.

@@ -185,7 +185,7 @@ impl Conversation {
         let text = self.input.read(cx).content.trim();
         if text.eq_ignore_ascii_case("/compact")
             || text.eq_ignore_ascii_case("/mcp")
-            || ["btw", "draft", "add-to-folder"]
+            || ["btw", "draft", "add-to-folder", "connectsession"]
                 .iter()
                 .any(|command| monocode_core::composer::consume_command(text, command).is_some())
             || self.draft_active(cx)

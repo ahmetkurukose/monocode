@@ -125,6 +125,7 @@ impl Shell {
         settings.handoff = None;
         settings.turns.clear();
         settings.operator_enabled = false;
+        settings.connected_project = None;
         settings.revision = 0;
         let cwd = current.summary.cwd.clone();
         let store = self.store.clone();

@@ -164,6 +164,9 @@ pub struct Settings {
     pub operator: bool,
     /// A submitted /operator grants this thread access independently of its next draft.
     pub operator_enabled: bool,
+    /// The other project a confirmed /connectsession lets this thread's agent
+    /// list, read and message sessions in.
+    pub connected_project: Option<String>,
     pub orchestrator: bool,
     pub new_worktree: bool,
     pub worktree_base: Option<String>,

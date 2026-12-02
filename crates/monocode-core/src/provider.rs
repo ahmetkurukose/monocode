@@ -709,6 +709,7 @@ impl Protocol {
                             params["sandboxPolicy"] = json!({"type":"readOnly"});
                             if self.request.settings.operator
                                 || self.request.settings.operator_enabled
+                                || self.request.settings.connected_project.is_some()
                                 || self.request.settings.orchestrator
                             {
                                 params["sandboxPolicy"]["networkAccess"] = true.into();

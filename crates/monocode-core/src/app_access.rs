@@ -47,6 +47,88 @@ pub fn validate_operator(action: &str, input: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// The session actions a /connectsession grant covers in the other project.
+pub fn connected_action(action: &str) -> bool {
+    matches!(action, "sessions.list" | "sessions.read" | "sessions.send")
+}
+/// The open project `/connectsession NAME` means: a full path, or a folder
+/// name only one other open project has.
+pub fn connect_target<'a>(
+    name: &str,
+    projects: &'a [String],
+    own: &str,
+) -> Result<&'a String, String> {
+    let key = crate::files::path_key(name);
+    let others: Vec<&String> = projects
+        .iter()
+        .filter(|p| crate::files::path_key(p) != crate::files::path_key(own))
+        .collect();
+    let folder = |p: &str| {
+        std::path::Path::new(p)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let open = || {
+        if others.is_empty() {
+            "No other project is open.".to_owned()
+        } else {
+            format!(
+                "Open projects: {}.",
+                others
+                    .iter()
+                    .map(|p| folder(p))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    };
+    if name.is_empty() {
+        return Err(format!(
+            "Name the project: /connectsession PROJECT REQUEST. {}",
+            open()
+        ));
+    }
+    if key == crate::files::path_key(own) || folder(own).eq_ignore_ascii_case(name) {
+        // Another open project may share this one's folder name.
+        if !others.iter().any(|p| folder(p).eq_ignore_ascii_case(name)) {
+            return Err("This thread already works in that project.".into());
+        }
+    }
+    if let Some(project) = others.iter().find(|p| crate::files::path_key(p) == key) {
+        return Ok(project);
+    }
+    let named: Vec<_> = others
+        .iter()
+        .filter(|p| folder(p).eq_ignore_ascii_case(name))
+        .collect();
+    match named.as_slice() {
+        [project] => Ok(project),
+        [] => Err(format!("No open project is named {name}. {}", open())),
+        _ => Err(format!(
+            "Several open projects are named {name}. Give the full path in double quotes."
+        )),
+    }
+}
+/// What a connected thread's message says to the session receiving it.
+pub fn connected_message(from: i64, title: &str, project: &str, prompt: &str) -> String {
+    format!(
+        "[Message from session {from} \"{title}\" in project {project}, sent with /connectsession. Your reply to this message is delivered back to that session.]\n\n{prompt}"
+    )
+}
+/// What the receiving session answered, as the connected thread is told.
+pub fn connected_reply(from: i64, title: &str, project: &str, reply: &str) -> String {
+    let reply = if reply.trim().is_empty() {
+        "The session ended its turn without a reply."
+    } else {
+        reply
+    };
+    format!(
+        "[Reply from session {from} \"{title}\" in project {project}]\n\n{}",
+        crate::response::limit(reply, 12_000)
+    )
+}
+
 pub fn text(input: &Value, key: &str, max: usize) -> Result<String, String> {
     input
         .get(key)
@@ -258,6 +340,7 @@ pub fn launch_settings(
     settings.mono_sent_at = None;
     settings.operator = false;
     settings.operator_enabled = false;
+    settings.connected_project = None;
     settings.orchestrator = false;
     settings.plan = false;
     settings.environment.clear();

@@ -32,6 +32,7 @@ mod code_shell;
 #[cfg(test)]
 mod code_shell_tests;
 mod command_bar;
+mod connect_session;
 mod database_footer;
 mod database_send;
 mod empty_workspace;
@@ -803,6 +804,7 @@ pub(crate) struct Shell {
     filter_anchor: AnchorSlot,
     folder_picker: Option<session_folders::Open>,
     pending_folder: Option<(i64, AnchorSlot)>,
+    connect_sessions: connect_session::ConnectSessions,
     _session_clock: gpui::Task<()>,
     notes: Option<Entity<Notes>>,
     /// The sidebar's Notes count; `None` until the store has answered.
@@ -1215,6 +1217,7 @@ impl Shell {
             filter_anchor: AnchorSlot::default(),
             folder_picker: None,
             pending_folder: None,
+            connect_sessions: Default::default(),
             _session_clock: session_clock,
             notes: None,
             note_count: None,
@@ -1579,6 +1582,7 @@ impl Shell {
                 this.sync_everywhere_session(id, cx);
                 this.orchestration_session_changed(id, cx);
                 this.automation_session_changed(id, cx);
+                this.connect_session_changed(id, cx);
                 this.sync_review_locks(cx);
                 this.refresh_session_mark(id, cx);
                 this.notification_session_changed(id, cx);
@@ -1623,6 +1627,7 @@ impl Shell {
             }));
         self.observe_orchestration(&view, id, cx);
         self.observe_session_folders(&view, id, cx);
+        self.observe_connect_session(&view, id, cx);
         self.sessions.insert(id, view);
         if !self.order.contains(&id) {
             self.order.push(id);
@@ -7867,6 +7872,12 @@ impl Render for Shell {
             m.update(cx, |m, cx| m.bind_window(window, cx));
         }
         self.render_passes += 1;
+        if self.connect_sessions.asked() {
+            // A prompt opens after this frame, not inside it.
+            cx.defer_in(window, |this, window, cx| {
+                this.confirm_connect_sessions(window, cx)
+            });
+        }
         if let Some((id, tab)) = self.pending_review.take()
             && self.workspace.tab_of(id).is_some()
         {

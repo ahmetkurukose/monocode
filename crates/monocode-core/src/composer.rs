@@ -114,6 +114,17 @@ pub fn consume_command<'a>(text: &'a str, command: &str) -> Option<&'a str> {
         .then(|| text[end..].trim_start())
 }
 
+/// `/connectsession PROJECT REQUEST`: the project named, bare or in double
+/// quotes, and the request after it.
+pub fn connect_session(text: &str) -> Option<(&str, &str)> {
+    let rest = consume_command(text, "connectsession")?;
+    if let Some((name, rest)) = rest.strip_prefix('"').and_then(|q| q.split_once('"')) {
+        return Some((name, rest.trim_start()));
+    }
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    Some((&rest[..end], rest[end..].trim_start()))
+}
+
 /// Prefer leaf and consecutive matches, then a compact fuzzy subsequence.
 pub fn score(query: &str, value: &str) -> Option<i64> {
     let query = query.to_lowercase();
@@ -420,6 +431,24 @@ mod tests {
         assert!(token_at("> /review", 9).is_none());
         assert!(token_at("/tmp/file", 9).is_none());
         assert_eq!(token_at("@src/ma", 7).unwrap().trigger, Trigger::Mention);
+    }
+    #[test]
+    fn connectsession_names_a_project_then_the_request() {
+        assert_eq!(
+            connect_session("/connectsession frontend ask for the schema"),
+            Some(("frontend", "ask for the schema"))
+        );
+        assert_eq!(
+            connect_session("/ConnectSession \"/work/my app\"  hello"),
+            Some(("/work/my app", "hello"))
+        );
+        assert_eq!(
+            connect_session("/connectsession frontend"),
+            Some(("frontend", ""))
+        );
+        assert_eq!(connect_session("/connectsession"), Some(("", "")));
+        assert_eq!(connect_session("/connectsessions frontend"), None);
+        assert_eq!(connect_session("say /connectsession frontend"), None);
     }
     #[test]
     fn replacement_and_commands_have_exact_boundaries() {

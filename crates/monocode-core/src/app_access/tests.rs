@@ -335,3 +335,82 @@ fn launch_identity_and_unsent_prompt_survive_reopen_without_duplicate_sessions()
             .unwrap();
     }
 }
+
+#[test]
+fn connectsession_resolves_one_other_open_project() {
+    let projects = vec![
+        "/work/backend".to_owned(),
+        "/work/frontend".to_owned(),
+        "/clients/frontend".to_owned(),
+        "/work/docs".to_owned(),
+    ];
+    let own = "/work/backend";
+    assert_eq!(
+        connect_target("docs", &projects, own).unwrap(),
+        "/work/docs"
+    );
+    assert_eq!(
+        connect_target("DOCS", &projects, own).unwrap(),
+        "/work/docs"
+    );
+    assert_eq!(
+        connect_target("/clients/frontend/", &projects, own).unwrap(),
+        "/clients/frontend"
+    );
+    assert!(connect_target("frontend", &projects, own)
+        .unwrap_err()
+        .contains("full path"));
+    assert!(connect_target("backend", &projects, own)
+        .unwrap_err()
+        .contains("already works"));
+    assert!(connect_target("/work/backend", &projects, own)
+        .unwrap_err()
+        .contains("already works"));
+    // A project that is not open cannot be reached, and the open ones are named.
+    let missing = connect_target("billing", &projects, own).unwrap_err();
+    assert!(missing.contains("No open project is named billing"));
+    assert!(missing.contains("docs"));
+    assert!(!missing.contains("backend"));
+    assert!(connect_target("", &projects, own)
+        .unwrap_err()
+        .contains("/connectsession PROJECT REQUEST"));
+    assert!(connect_target("docs", &[own.to_owned()], own)
+        .unwrap_err()
+        .contains("No other project is open"));
+}
+
+#[test]
+fn connectsession_covers_only_listing_reading_and_messaging() {
+    for action in ["sessions.list", "sessions.read", "sessions.send"] {
+        assert!(connected_action(action));
+    }
+    for action in [
+        "sessions.start",
+        "sessions.draft",
+        "sessions.stop",
+        "sessions.archive",
+        "sessions.delete",
+        "notes.write",
+        "worktrees.delete",
+        "api.run",
+    ] {
+        assert!(!connected_action(action));
+    }
+}
+
+#[test]
+fn a_launched_session_does_not_inherit_the_connection() {
+    let inherited = Settings {
+        connected_project: Some("/work/frontend".into()),
+        ..Default::default()
+    };
+    let settings = launch_settings(
+        &json!({"prompt":"Review"}),
+        "claude",
+        inherited,
+        Kind::Claude,
+        &[model()],
+    )
+    .unwrap();
+    assert!(settings.connected_project.is_none());
+}
