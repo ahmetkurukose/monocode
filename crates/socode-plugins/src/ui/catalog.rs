@@ -199,6 +199,8 @@ static CATALOG: &[Component] = &[
         Children::Any,
         &[],
         &[
+            ("width", P::Length),
+            ("height", P::Length),
             ("columns", P::Json),
             ("gap", P::Space),
             ("padding", P::Space),
@@ -209,6 +211,8 @@ static CATALOG: &[Component] = &[
         Children::Count(2, 4),
         &[],
         &[
+            ("width", P::Length),
+            ("height", P::Length),
             ("direction", P::Enum(DIRECTION)),
             ("sizes", P::Json),
             ("resizable", P::Bool),
@@ -219,7 +223,12 @@ static CATALOG: &[Component] = &[
         "Tabs",
         Children::Only("Tab"),
         &[],
-        &[("value", P::String), ("onChange", P::Callback)],
+        &[
+            ("width", P::Length),
+            ("height", P::Length),
+            ("value", P::String),
+            ("onChange", P::Callback),
+        ],
     )),
     c(
         "Tab",
@@ -239,6 +248,8 @@ static CATALOG: &[Component] = &[
         Children::Any,
         &[],
         &[
+            ("width", P::Length),
+            ("height", P::Length),
             ("title", P::Label),
             ("subtitle", P::Label),
             ("tone", P::Tone),
@@ -257,6 +268,7 @@ static CATALOG: &[Component] = &[
         Children::Any,
         &[],
         &[
+            ("width", P::Length),
             ("direction", P::Enum(SCROLL_DIRECTION)),
             ("height", P::Length),
             ("stickToBottom", P::Bool),
@@ -267,6 +279,8 @@ static CATALOG: &[Component] = &[
         Children::Any,
         &[],
         &[
+            ("width", P::Length),
+            ("height", P::Length),
             ("title", P::Label),
             ("open", P::Bool),
             ("onToggle", P::Callback),
