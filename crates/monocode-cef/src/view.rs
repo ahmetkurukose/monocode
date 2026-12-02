@@ -557,11 +557,13 @@ use client::PageClient;
 const DEFAULT_ENCODING: &str = "UTF-8";
 
 fn browser_settings(options: &CreateOptions) -> cef::BrowserSettings {
-    let mut settings = cef::BrowserSettings::default();
     // A page that names no charset (a local file, `python -m http.server`)
     // is read as UTF-8, not CEF's ISO-8859-1, which shows each multi-byte
     // letter (U+0131, say) as two Latin-1 ones. Popups inherit these settings.
-    settings.default_encoding = CefString::from(DEFAULT_ENCODING);
+    let mut settings = cef::BrowserSettings {
+        default_encoding: CefString::from(DEFAULT_ENCODING),
+        ..Default::default()
+    };
     if options.clipboard {
         settings.javascript_access_clipboard = cef::State::ENABLED;
     }

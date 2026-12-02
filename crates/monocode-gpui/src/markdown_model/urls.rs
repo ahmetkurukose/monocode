@@ -347,14 +347,15 @@ mod tests {
     #[test]
     fn addresses_in_other_scripts_are_linked_whole() {
         for address in [
-            // Turkish, Russian and Chinese titles, and an emoji.
-            "https://tr.wikipedia.org/wiki/\u{130}stanbul_Bo\u{11f}az\u{131}",
+            // Latin letters outside ASCII, Russian and Chinese titles, and
+            // an emoji.
+            "https://example.com/wiki/\u{130}a_b\u{11f}c\u{131}",
             "https://ru.wikipedia.org/wiki/\u{41c}\u{43e}\u{441}\u{43a}\u{432}\u{430}",
             "https://zh.wikipedia.org/wiki/\u{5317}\u{4eac}",
             "https://example.com/\u{1f389}",
             // A host that is not ASCII, and the same host in Punycode.
-            "https://\u{f6}rnek.com.tr/sayfa",
-            "https://xn--rnek-4qa.com.tr/sayfa",
+            "https://\u{f6}x.example/page",
+            "https://xn--x-0ga.example/page",
             "https://example.com/%C4%B1",
             // An en dash, a Japanese iteration mark and a Persian zero-width
             // non-joiner belong to the title they are in.
@@ -404,8 +405,8 @@ mod tests {
             [link("https://example.com/page"), text("\u{2019}s copy")]
         );
         assert_eq!(
-            runs("https://example.com\u{2019}dan sonra"),
-            [link("https://example.com"), text("\u{2019}dan sonra")]
+            runs("https://example.com\u{2019}xyz next"),
+            [link("https://example.com"), text("\u{2019}xyz next")]
         );
     }
 
