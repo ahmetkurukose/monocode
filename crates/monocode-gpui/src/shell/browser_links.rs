@@ -300,19 +300,44 @@ const USE_DEFAULT_BROWSER: &str = "Use Default Browser";
 /// shell, which saves it and shows it in Settings, or in the preferences
 /// alone where there is none (a floating chat).
 fn remember_all_links(all: bool, window: &mut Window, cx: &mut App) {
-    let answer = move |preferences: &mut crate::settings::Preferences| {
+    change_preferences(window, cx, move |preferences| {
         preferences.browser_all_links = all;
         preferences.browser_links_asked = true;
+    });
+}
+
+/// Changes the preferences from a window's page or prompt: through the
+/// window's shell, or else the main window's (Browser mode's own window
+/// has none), which saves the change and shows it in Settings; in the
+/// preferences alone where there is no shell at all.
+pub(crate) fn change_preferences(
+    window: &mut Window,
+    cx: &mut App,
+    change: impl FnOnce(&mut crate::settings::Preferences),
+) {
+    let mut change = Some(change);
+    let mut apply = |shell: &mut Shell, cx: &mut Context<Shell>| {
+        if let Some(change) = change.take() {
+            change(&mut shell.workspace.preferences);
+        }
+        shell.apply_preferences(cx);
+        shell.sync_settings(cx);
+        shell.persist(cx);
     };
     if let Some(shell) = window.root::<Shell>().flatten() {
-        shell.update(cx, |shell, cx| {
-            answer(&mut shell.workspace.preferences);
-            shell.apply_preferences(cx);
-            shell.sync_settings(cx);
-            shell.persist(cx);
-        });
-    } else if cx.has_global::<crate::settings::Preferences>() {
-        answer(cx.global_mut::<crate::settings::Preferences>());
+        shell.update(cx, |shell, cx| apply(shell, cx));
+        return;
+    }
+    let main = (cx.windows().into_iter()).find_map(|handle| handle.downcast::<Shell>());
+    if let Some(main) = main
+        && main.update(cx, |shell, _, cx| apply(shell, cx)).is_ok()
+    {
+        return;
+    }
+    if let Some(change) = change.take()
+        && cx.has_global::<crate::settings::Preferences>()
+    {
+        change(cx.global_mut::<crate::settings::Preferences>());
     }
 }
 

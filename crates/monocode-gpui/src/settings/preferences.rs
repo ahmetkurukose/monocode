@@ -142,6 +142,13 @@ pub(crate) struct Preferences {
     /// A video playing with sound opens in Picture in Picture when its tab
     /// is left, and comes back when the tab shows again. On by default.
     pub browser_auto_pip: bool,
+    /// Sites that open with WebKit instead of Chromium, for their DRM
+    /// protected media (`browser/webkit.rs`): "spotify.com" and its
+    /// subdomains.
+    pub browser_webkit_sites: Vec<String>,
+    /// Protected media sites whose offer to switch to WebKit was turned
+    /// down: it does not come back.
+    pub browser_webkit_declined: Vec<String>,
     /// Experimental: report SOCode instead of `sdk-cli` as Claude's entrypoint.
     pub claude_entrypoint: bool,
     pub binary_paths: HashMap<String, String>,
@@ -262,6 +269,8 @@ impl Default for Preferences {
             browser_memory_saver: crate::browser::lifecycle::DEFAULT_DISCARD_MINUTES,
             browser_offer_passwords: true,
             browser_auto_pip: true,
+            browser_webkit_sites: Vec::new(),
+            browser_webkit_declined: Vec::new(),
             claude_entrypoint: false,
             binary_paths: HashMap::new(),
             disabled_skill_paths: Vec::new(),

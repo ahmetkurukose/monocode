@@ -59,6 +59,8 @@ pub(crate) mod import;
 pub(crate) mod new_tab;
 pub(crate) mod passwords;
 mod suggest;
+/// Protected media sites in WebKit instead of Chromium.
+pub(crate) mod webkit;
 
 use crate::{
     input::{self, Input},
@@ -684,6 +686,13 @@ pub(crate) struct BrowserPage {
     /// The site a Browser mode pinned tab keeps to: clicks elsewhere open
     /// in Peek ([`Self::set_peek_host`]).
     peek_host: Option<String>,
+    /// The page shows in WebKit instead of Chromium (`browser/webkit.rs`);
+    /// [`Self::host`] then has no view.
+    webkit: Option<Rc<Host<webkit::WebKitView>>>,
+    /// Reads the WebKit page's state while it lives.
+    webkit_watch: Option<gpui::Task<()>>,
+    /// The protected media site the page offers to open in WebKit.
+    webkit_offer: Option<&'static str>,
 }
 
 impl EventEmitter<PageChanged> for BrowserPage {}
@@ -726,6 +735,9 @@ impl BrowserPage {
                 page.sites_released();
                 page.passwords_released();
                 page.host.release(cx);
+                if let Some(webkit) = &page.webkit {
+                    webkit.release(cx);
+                }
                 if let Some(docked) = &page.devtools {
                     docked.host.release(cx);
                 }
@@ -789,6 +801,9 @@ impl BrowserPage {
             site_controls: Default::default(),
             capture: None,
             peek_host: None,
+            webkit: None,
+            webkit_watch: None,
+            webkit_offer: None,
         }
         .watch_presence(cx)
         .listen_passwords(cx)
@@ -805,6 +820,7 @@ impl BrowserPage {
         if self.can_go_back {
             self.next_transition(history::Transition::BackForward);
             self.host.with_view(|view| view.go_back());
+            self.with_webkit(|view| view.go_back());
         }
     }
 
@@ -812,6 +828,7 @@ impl BrowserPage {
         if self.can_go_forward {
             self.next_transition(history::Transition::BackForward);
             self.host.with_view(|view| view.go_forward());
+            self.with_webkit(|view| view.go_forward());
         }
     }
 
@@ -835,6 +852,7 @@ impl BrowserPage {
     pub(crate) fn reload_or_stop(&mut self) {
         if self.loading {
             self.host.with_view(|view| view.stop());
+            self.with_webkit(|view| view.stop());
         } else {
             self.reload(false);
         }
@@ -858,6 +876,7 @@ impl BrowserPage {
         } else {
             window.focus(&self.focus, cx);
             self.host.with_view(|view| view.set_focus(true));
+            self.with_webkit(|view| view.focus());
         }
     }
 
@@ -904,6 +923,10 @@ impl BrowserPage {
         self.url = url.clone();
         self.url_from_app = true;
         self.failure = None;
+        if self.route_load(&url, cx) {
+            cx.emit(PageChanged);
+            return;
+        }
         extensions::app_loads(&url);
         if !self.host.with_view(|view| view.load_url(&url)) {
             cx.notify();
@@ -913,6 +936,11 @@ impl BrowserPage {
 
     fn on_event(&mut self, event: monocode_cef::BrowserEvent, cx: &mut Context<Self>) {
         use monocode_cef::BrowserEvent;
+        if let BrowserEvent::Address(url) = &event
+            && self.follow_webkit_sites(url, cx)
+        {
+            return;
+        }
         match event {
             BrowserEvent::Address(url) => {
                 // A page made again (after a discard) learns its Peek site.
@@ -1077,10 +1105,9 @@ impl BrowserPage {
         }
         self.zoom = percent;
         // Before the page exists, its first address takes it.
-        if !self
-            .host
-            .with_view(|view| view.set_zoom_level(zoom_level(percent)))
-        {
+        let applied = self.with_webkit(|view| view.set_zoom(percent))
+            || (self.host).with_view(|view| view.set_zoom_level(zoom_level(percent)));
+        if !applied {
             self.zoom_pending = true;
         }
         cx.emit(PageChanged);
@@ -1108,6 +1135,7 @@ impl BrowserPage {
     fn edit(&self, command: monocode_cef::EditCommand, devtools: bool) {
         match (devtools, &self.devtools) {
             (true, Some(docked)) => docked.host.with_view(|view| view.edit(command)),
+            _ if self.webkit.is_some() => self.with_webkit(|view| view.edit(command)),
             _ => self.host.with_view(|view| view.edit(command)),
         };
     }
@@ -1127,6 +1155,7 @@ impl BrowserPage {
         if self.url_from_app {
             extensions::app_loads(&self.url);
         }
+        self.with_webkit(|view| view.reload(ignore_cache));
         self.host.with_view(|view| {
             if ignore_cache {
                 view.reload_ignore_cache();
@@ -1154,6 +1183,9 @@ impl BrowserPage {
             if host.release_keyboard() {
                 host.with_view(|view| view.set_focus(false));
             }
+        }
+        if let Some(webkit) = &self.webkit {
+            webkit.release_keyboard();
         }
     }
 
@@ -2268,13 +2300,18 @@ impl Render for BrowserPage {
         }
         // A blank tab is GPUI's new tab page: Chromium waits for a navigation.
         let new_tab = self.showing_new_tab();
-        if !new_tab && self.engine.read(cx).state == EngineState::Idle {
+        if !new_tab {
+            self.choose_engine(cx);
+        }
+        let webkit = self.webkit.is_some();
+        if !new_tab && !webkit && self.engine.read(cx).state == EngineState::Idle {
             self.start_engine(cx);
         }
         self.focus_prompt_now(window, cx);
         self.restore_dev_tools_now(cx);
         let (body, docked) = match self.status(cx) {
             _ if new_tab => (self.new_tab_page(cx), false),
+            _ if webkit => (self.webkit_surface(cx), false),
             Some(status) => (status, false),
             // Instead of the page, which is not drawn meanwhile (K62).
             None => match self.cert_interstitial(cx) {
@@ -2327,6 +2364,7 @@ impl Render for BrowserPage {
             .children(self.developer_bar(cx))
             .children(self.find_bar(cx))
             .children(self.permission_bar(cx))
+            .children(self.webkit_bar(cx))
             .children(self.password_bar(cx))
             .children(self.passkey_bar(cx))
             .when_some(self.failure.clone(), |d, failure| {

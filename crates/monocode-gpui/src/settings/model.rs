@@ -323,6 +323,12 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "browser link routing rules air traffic control little window site domain project system default open links",
     ),
     (
+        "browser-webkit-sites",
+        Section::Browser,
+        "Protected media",
+        "browser webkit safari drm protected media fairplay widevine spotify netflix music video streaming sites",
+    ),
+    (
         "browser-external-cdp",
         Section::Browser,
         "Allow external CDP connections",

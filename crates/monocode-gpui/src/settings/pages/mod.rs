@@ -17,6 +17,7 @@ mod providers;
 mod site_permissions;
 mod skills;
 mod terminal;
+mod webkit_sites;
 mod worktrees;
 
 pub(super) use appearance::parse_hex;

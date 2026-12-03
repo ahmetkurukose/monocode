@@ -12,6 +12,7 @@ impl SettingsView {
             let browsing = self.browsing_rows(cx);
             page.push(self.group(None, true, "Browsing", None, None, browsing));
             page.push(self.link_routing_group(cx));
+            page.push(self.webkit_sites_group(cx));
             let mut data = self.site_permission_rows(true, cx);
             let first = data.is_empty();
             data.extend(self.browser_import_rows(first, cx));
