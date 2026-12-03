@@ -211,6 +211,14 @@ pub(crate) struct LineDecoration {
     pub arrow: bool,
 }
 
+/// A stretch of rows tinted from outside, such as a chunk of a merge. An
+/// empty stretch is drawn as a line above `rows.start`: where lines would go.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RowBand {
+    pub rows: Range<usize>,
+    pub color: gpui::Hsla,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoteTone {
     Dim,
@@ -294,6 +302,8 @@ pub(crate) struct Decor {
     /// Whether a provider owns the column, which gives it width when empty.
     pub slots: [bool; 2],
     pub lines: Vec<LineDecoration>,
+    /// Tinted stretches of rows, in no order.
+    pub bands: Vec<RowBand>,
     pub notes: Vec<InlineNote>,
     /// The identifier underlined as a link while the modifier is held.
     pub link: Option<Range<usize>>,
@@ -358,6 +368,7 @@ impl Decor {
             && self.marks.iter().all(Vec::is_empty)
             && !self.slots.iter().any(|on| *on)
             && self.lines.is_empty()
+            && self.bands.is_empty()
             && self.notes.is_empty()
             && self.link.is_none()
             && self.annotations.is_none()

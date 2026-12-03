@@ -43,7 +43,7 @@ pub(crate) use gutter::{
     ANNOTATION_PAD, ANNOTATION_TEXT, Annotation, AnnotationClick, AnnotationColumn,
     AnnotationProvider, Annotations, Breakpoint, Decor, GutterButton, GutterClick, GutterMark,
     GutterMarkKind, GutterMenu, GutterProvider, GutterSlot, InlineNote, LineAnnotation,
-    LineDecoration, LineStyle, NoteTone, RowShift, SLOT_WIDTH,
+    LineDecoration, LineStyle, NoteTone, RowBand, RowShift, SLOT_WIDTH,
 };
 pub(crate) use header::{Crumb, HeaderAction, HeaderClick, HeaderProvider};
 pub(crate) use history::History;

@@ -7,6 +7,7 @@ use crate::{
     branch_popup::{BranchPopup, PopupEvent},
     commit_dialog::{CommitDialog, CommitDialogEvent},
     commit_form::{CommitForm, CommitFormEvent, Surface},
+    conflict_dialog::{ConflictDialog, ConflictDialogEvent},
     cross_changes::{CrossChanges, CrossChangesEvent},
     git_status::{GitChanged, ProjectGit},
     merge_dialog::{MergeDialog, MergeDialogEvent},
@@ -130,6 +131,7 @@ pub(crate) struct Changes {
     update_dialog: Option<(Entity<UpdateDialog>, Subscription)>,
     merge_dialog: Option<(Entity<MergeDialog>, Subscription)>,
     stash_dialog: Option<(Entity<StashDialog>, Subscription)>,
+    conflict_dialog: Option<(Entity<ConflictDialog>, Subscription)>,
     pr_dialog: Option<(Entity<PrDialog>, Subscription)>,
     /// What the New Pull Request dialog held when it was cancelled, for the
     /// same head branch next time.
@@ -213,6 +215,7 @@ impl Changes {
             update_dialog: None,
             merge_dialog: None,
             stash_dialog: None,
+            conflict_dialog: None,
             pr_dialog: None,
             pr_draft: None,
             branch_picker: None,
@@ -644,25 +647,31 @@ impl Changes {
         let git = self.git.clone();
         let cwd = self.cwd.clone();
         let dialog = cx.new(|cx| UpdateDialog::new(git, cwd, source, window, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event: &UpdateDialogEvent, cx| {
-            this.update_dialog = None;
-            match event {
-                UpdateDialogEvent::Close => {}
-                UpdateDialogEvent::Pushed => this.set_status("Pushed", cx),
-                UpdateDialogEvent::Uncommitted { branch, message } => {
-                    // The merge is the user's to review and commit: offer
-                    // git's message unless one is being written already.
-                    let message = message.clone();
-                    this.form
-                        .update(cx, |form, cx| form.offer_message(message, cx));
-                    this.set_status(&format!("Merged {branch}: review and commit"), cx);
-                    cx.emit(ChangesEvent::Reveal);
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &UpdateDialogEvent, window, cx| {
+                this.update_dialog = None;
+                match event {
+                    UpdateDialogEvent::Close => {}
+                    UpdateDialogEvent::Pushed => this.set_status("Pushed", cx),
+                    // The files that conflict are resolved in their own window.
+                    UpdateDialogEvent::Conflicts => this.open_conflict_dialog(window, cx),
+                    UpdateDialogEvent::Uncommitted { branch, message } => {
+                        // The merge is the user's to review and commit: offer
+                        // git's message unless one is being written already.
+                        let message = message.clone();
+                        this.form
+                            .update(cx, |form, cx| form.offer_message(message, cx));
+                        this.set_status(&format!("Merged {branch}: review and commit"), cx);
+                        cx.emit(ChangesEvent::Reveal);
+                    }
                 }
-            }
-            this.mutated(cx);
-            cx.emit(ChangesEvent::Overlays);
-            cx.notify();
-        });
+                this.mutated(cx);
+                cx.emit(ChangesEvent::Overlays);
+                cx.notify();
+            },
+        );
         self.update_dialog = Some((dialog, subscription));
         cx.emit(ChangesEvent::Overlays);
         cx.notify();
@@ -752,21 +761,55 @@ impl Changes {
         let git = self.git.clone();
         let cwd = self.cwd.clone();
         let dialog = cx.new(|cx| StashDialog::new(git, cwd, intent, window, cx));
-        let subscription = cx.subscribe(&dialog, |this, _, event: &StashDialogEvent, cx| {
-            match event {
-                StashDialogEvent::Changed(what) => {
-                    this.mutated(cx);
-                    this.set_status(what, cx);
+        let subscription = cx.subscribe_in(
+            &dialog,
+            window,
+            |this, _, event: &StashDialogEvent, window, cx| {
+                match event {
+                    StashDialogEvent::Changed(what) => {
+                        this.mutated(cx);
+                        this.set_status(what, cx);
+                    }
+                    StashDialogEvent::Close => {
+                        this.stash_dialog = None;
+                        this.mutated(cx);
+                        cx.emit(ChangesEvent::Overlays);
+                    }
+                    // The stash is kept; its conflicts get their own window.
+                    StashDialogEvent::Conflicts => {
+                        this.stash_dialog = None;
+                        this.mutated(cx);
+                        this.open_conflict_dialog(window, cx);
+                    }
                 }
-                StashDialogEvent::Close => {
-                    this.stash_dialog = None;
-                    this.mutated(cx);
-                    cx.emit(ChangesEvent::Overlays);
-                }
+                cx.notify();
+            },
+        );
+        self.stash_dialog = Some((dialog, subscription));
+        cx.emit(ChangesEvent::Overlays);
+        cx.notify();
+    }
+
+    /// Conflicts: the files a merge, rebase or stash left unmerged, each to
+    /// be resolved with one side or in the three-way merge.
+    pub(crate) fn open_conflict_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict_dialog.is_some() || self.cwd.is_empty() {
+            return;
+        }
+        self.menu = None;
+        let git = self.git.clone();
+        let cwd = self.cwd.clone();
+        let dialog = cx.new(|cx| ConflictDialog::new(git, cwd, window, cx));
+        let subscription = cx.subscribe(&dialog, |this, _, event: &ConflictDialogEvent, cx| {
+            this.conflict_dialog = None;
+            if let ConflictDialogEvent::Finished(what) = event {
+                this.set_status(what, cx);
             }
+            this.mutated(cx);
+            cx.emit(ChangesEvent::Overlays);
             cx.notify();
         });
-        self.stash_dialog = Some((dialog, subscription));
+        self.conflict_dialog = Some((dialog, subscription));
         cx.emit(ChangesEvent::Overlays);
         cx.notify();
     }
@@ -1048,6 +1091,9 @@ impl Changes {
                         .icon("git-merge")
                         .disabled(self.busy.is_some() || merging)
                         .into(),
+                    MenuAction::new("conflicts", "Resolve Conflicts…")
+                        .disabled(self.busy.is_some())
+                        .into(),
                     MenuItem::Separator,
                     MenuAction::new("stash", "Stash Changes…")
                         .disabled(self.busy.is_some())
@@ -1058,7 +1104,7 @@ impl Changes {
                 ];
                 if merging {
                     // Right under Merge…, which is off until this one ends.
-                    let at = items.len() - 3;
+                    let at = items.len() - 4;
                     items.insert(
                         at,
                         MenuAction::new("abort-merge", "Abort Merge")
@@ -1113,6 +1159,7 @@ impl Changes {
                         "dialog" => this.open_commit_dialog(window, cx),
                         "merge" => this.open_merge_dialog(None, window, cx),
                         "abort-merge" => this.abort_merge(window, cx),
+                        "conflicts" => this.open_conflict_dialog(window, cx),
                         "stash" => this.open_stash_dialog(StashIntent::Stash, window, cx),
                         "unstash" => this.open_stash_dialog(StashIntent::Manage, window, cx),
                         "push" => this.commit(true, false, window, cx),
@@ -1840,6 +1887,9 @@ impl Changes {
             out.push(crate::modal::window_overlay(window, dialog.clone()).into_any_element());
         }
         if let Some((dialog, _)) = &self.stash_dialog {
+            out.push(crate::modal::window_overlay(window, dialog.clone()).into_any_element());
+        }
+        if let Some((dialog, _)) = &self.conflict_dialog {
             out.push(crate::modal::window_overlay(window, dialog.clone()).into_any_element());
         }
         if let Some((dialog, _)) = &self.pr_dialog {

@@ -72,6 +72,9 @@ pub struct Prefs {
     /// `None` = [`super::layout::default_root`].
     pub root: Option<PathBuf>,
     pub branch_prefix: BranchPrefix,
+    /// Resolve a pull request's conflicts in a worktree of its own instead
+    /// of switching the project's checkout to the pull request's branch.
+    pub resolve_pr_conflicts_in_worktree: bool,
 }
 impl Prefs {
     pub fn root_or_default(&self) -> PathBuf {
@@ -204,6 +207,7 @@ mod tests {
         let p = Prefs {
             root: Some("/w".into()),
             branch_prefix: BranchPrefix::Custom("me".into()),
+            ..Default::default()
         };
         save_prefs(&store, &p).unwrap();
         assert_eq!(prefs(&store).unwrap(), p);

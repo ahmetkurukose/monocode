@@ -22,6 +22,7 @@ pub mod harness_updates;
 pub mod inbox;
 pub mod integrations;
 pub mod kanban;
+pub mod merge3;
 pub mod monday_note;
 pub mod mono;
 pub mod notes;

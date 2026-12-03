@@ -363,6 +363,7 @@ mod tests {
             &worktree::Prefs {
                 root: Some(base.join("workspaces")),
                 branch_prefix: BranchPrefix::Custom("me".into()),
+                ..Default::default()
             },
         )
         .unwrap();

@@ -45,6 +45,11 @@ pub struct GitHubWorkItemDetails {
     pub base_ref_name: String,
     pub head_ref_name: String,
     pub review_decision: String,
+    /// GitHub's `mergeable`: `MERGEABLE`, `CONFLICTING`, or `UNKNOWN` while
+    /// GitHub is still working it out. Empty for an issue.
+    pub mergeable: String,
+    /// GitHub's `mergeStateStatus` (`CLEAN`, `DIRTY`, `BLOCKED`, …).
+    pub merge_state_status: String,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -311,7 +316,9 @@ pub(super) fn git_github_work_item_details_for(
     let repo = format!("{owner}/{name}");
     let number = number.to_string();
     let fields = if kind == "pr" {
-        "body,author,baseRefName,headRefName,reviewDecision"
+        // The same request that already runs when a pull request is opened:
+        // asking for mergeability here costs no extra call.
+        "body,author,baseRefName,headRefName,reviewDecision,mergeable,mergeStateStatus"
     } else {
         "body,author"
     };
@@ -341,6 +348,10 @@ fn parse_github_work_item_details(json: &str) -> Result<GitHubWorkItemDetails, S
         head_ref_name: String,
         #[serde(default)]
         review_decision: Option<String>,
+        #[serde(default)]
+        mergeable: Option<String>,
+        #[serde(default)]
+        merge_state_status: Option<String>,
     }
     let row: Row = serde_json::from_str(json).map_err(|error| error.to_string())?;
     let author = row.author.map(|author| author.login).unwrap_or_default();
@@ -352,6 +363,8 @@ fn parse_github_work_item_details(json: &str) -> Result<GitHubWorkItemDetails, S
         base_ref_name: row.base_ref_name,
         head_ref_name: row.head_ref_name,
         review_decision: row.review_decision.unwrap_or_default(),
+        mergeable: row.mergeable.unwrap_or_default(),
+        merge_state_status: row.merge_state_status.unwrap_or_default(),
     })
 }
 
@@ -1386,7 +1399,22 @@ fn git_diff_full_context(root: &Path, base: &str, head: &str) -> Result<(String,
 
 #[cfg(test)]
 mod tests {
-    use super::issues_disabled;
+    use super::{issues_disabled, parse_github_work_item_details};
+
+    #[test]
+    fn pull_request_details_carry_whether_github_can_merge() {
+        let details = parse_github_work_item_details(
+            r#"{"body":"b","author":{"login":"octocat"},"baseRefName":"main",
+                "headRefName":"topic","reviewDecision":"","mergeable":"CONFLICTING",
+                "mergeStateStatus":"DIRTY"}"#,
+        )
+        .unwrap();
+        assert_eq!(details.mergeable, "CONFLICTING");
+        assert_eq!(details.merge_state_status, "DIRTY");
+        // An issue has neither field.
+        let issue = parse_github_work_item_details(r#"{"body":"b","author":null}"#).unwrap();
+        assert_eq!(issue.mergeable, "");
+    }
 
     #[test]
     fn a_repository_without_issues_is_told_from_other_failures() {

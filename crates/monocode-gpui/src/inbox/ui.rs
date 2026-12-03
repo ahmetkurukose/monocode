@@ -1114,12 +1114,53 @@ impl Inbox {
             "rebase" => "Rebase and merge",
             _ => "Merge pull request",
         };
+        // GitHub refuses to merge a pull request whose branch conflicts with
+        // its base: offer to resolve the conflicts in its place.
+        let conflicting = open
+            && item.provider == "github"
+            && self.details.as_ref().is_some_and(|d| d.conflicting());
+        let base = (self.details.as_ref())
+            .map(|d| d.base_ref_name.clone())
+            .unwrap_or_default();
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(8.))
-            .when(open && !item.draft, |d| {
+            .when(conflicting && !item.draft, |d| {
+                let busy = self.resolving;
+                let local = !item.project_path.is_empty();
+                let target = item.clone();
+                let onto = base.clone();
+                d.child(
+                    icon_action_ink(
+                        "inbox-pr-resolve",
+                        if busy {
+                            "Preparing…"
+                        } else {
+                            "Resolve conflicts"
+                        },
+                        "git-merge",
+                        shell_fill(),
+                    )
+                    .debug_selector(|| "inbox-pr-resolve".into())
+                    .rounded(px(6.))
+                    .bg(content(1.))
+                    .px(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(shell_fill())
+                    .when(busy || !local, |d| d.opacity(0.4))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.resolving && local {
+                            cx.emit(Event::ResolveConflicts {
+                                item: Box::new(target.clone()),
+                                base: onto.clone(),
+                            });
+                        }
+                    })),
+                )
+            })
+            .when(open && !item.draft && !conflicting, |d| {
                 d.child(
                     div()
                         .relative()
@@ -1247,6 +1288,26 @@ impl Inbox {
                     }))
                 }),
             )
+            .when(conflicting, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "inbox-pr-conflicts".into())
+                        .w_full()
+                        .text_size(px(11.))
+                        .text_color(rgb(0xfbbf24))
+                        .child(if item.project_path.is_empty() {
+                            format!(
+                                "This branch has conflicts with {base}. Open the repository \
+                                 as a project to resolve them here."
+                            )
+                        } else {
+                            format!(
+                                "This branch has conflicts with {base} that must be resolved \
+                                 before it can be merged."
+                            )
+                        }),
+                )
+            })
             .when_some(self.action_notice.clone(), |d, notice| {
                 d.child(
                     div()
@@ -3431,6 +3492,54 @@ mod tests {
         window.update(cx, |_, _, cx| cx.notify()).unwrap();
         cx.refresh().unwrap();
         cx.run_until_parked();
+    }
+    #[gpui::test]
+    fn a_conflicting_pull_request_offers_to_resolve_instead_of_merging(cx: &mut TestAppContext) {
+        use gpui::VisualTestContext;
+        let window = fixture(cx);
+        let inbox = window
+            .update(cx, |fixture, _, _| fixture.inbox.clone())
+            .unwrap();
+        let visual = &mut VisualTestContext::from_window(window.into(), cx);
+        assert!(visual.debug_bounds("inbox-pr-resolve").is_none());
+        assert!(visual.debug_bounds("inbox-pr-conflicts").is_none());
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let seen = asked.clone();
+        let _subscription = visual.update(|_, cx| {
+            cx.subscribe(&inbox, move |_, event: &Event, _| {
+                if let Event::ResolveConflicts { item, base } = event {
+                    *seen.borrow_mut() = Some((item.number, base.clone()));
+                }
+            })
+        });
+        window
+            .update(visual, |fixture, _, cx| {
+                fixture.item.project_path = "/work/app".into();
+                fixture.inbox.update(cx, |inbox, _| {
+                    inbox.details = Some(Details {
+                        base_ref_name: "main".into(),
+                        mergeable: "CONFLICTING".into(),
+                        ..Default::default()
+                    });
+                });
+                cx.notify();
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert!(visual.debug_bounds("inbox-pr-conflicts").is_some());
+        let button = visual.debug_bounds("inbox-pr-resolve").expect("the button");
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(*asked.borrow(), Some((7, "main".to_string())));
+        // While the merge is prepared a second press asks for nothing.
+        *asked.borrow_mut() = None;
+        inbox.update(visual, |inbox, cx| inbox.begin_resolving(cx));
+        window.update(visual, |_, _, cx| cx.notify()).unwrap();
+        visual.run_until_parked();
+        let button = visual.debug_bounds("inbox-pr-resolve").unwrap();
+        visual.simulate_click(button.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(*asked.borrow(), None);
     }
     #[gpui::test]
     fn only_the_projects_the_filter_lists_are_fetched(cx: &mut TestAppContext) {

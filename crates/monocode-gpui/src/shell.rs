@@ -64,6 +64,7 @@ mod project_rail;
 mod project_rail_subagents;
 mod project_rail_tree;
 mod project_rail_worktrees;
+mod pr_conflicts;
 mod project_removal;
 mod project_settings;
 mod project_sleep;
@@ -810,6 +811,8 @@ pub(crate) struct Shell {
     /// The sidebar's Notes count; `None` until the store has answered.
     note_count: Option<usize>,
     inbox: Option<Entity<crate::inbox::Inbox>>,
+    /// The pull request whose conflicts are being resolved from the Inbox.
+    pr_conflicts: Option<pr_conflicts::PrConflicts>,
     automations: Option<Entity<crate::automations::Automations>>,
     database: Option<Entity<crate::database::DatabaseView>>,
     api: Option<Entity<crate::api::ApiView>>,
@@ -1222,6 +1225,7 @@ impl Shell {
             notes: None,
             note_count: None,
             inbox: None,
+            pr_conflicts: None,
             automations: None,
             database: None,
             api: None,
@@ -8735,6 +8739,7 @@ impl Render for Shell {
             .children(self.palette_modal(window, cx))
             .children(self.browser_history_modal(window, cx))
             .children(self.git_overlays(window, cx))
+            .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))
             .children(self.close_session_modal(window, cx))
             .children(self.worktree_modals(window, cx))

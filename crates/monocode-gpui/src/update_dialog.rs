@@ -29,6 +29,8 @@ pub(crate) enum UpdateDialogEvent {
     Close,
     /// The push went through.
     Pushed,
+    /// The update stopped on conflicts, which are still in the working tree.
+    Conflicts,
     /// The merge is in the working tree, not committed: the Changes panel
     /// shows it from here. `message` is what git would call the commit.
     Uncommitted {
@@ -171,6 +173,10 @@ impl UpdateDialog {
                             branch: report.upstream.clone(),
                             message: report.merge_message.clone(),
                         });
+                        this.phase = Phase::Done(Box::new(report));
+                    }
+                    Ok(report) if !report.conflicts.is_empty() => {
+                        cx.emit(UpdateDialogEvent::Conflicts);
                         this.phase = Phase::Done(Box::new(report));
                     }
                     Ok(report) => {
@@ -600,13 +606,10 @@ impl Render for UpdateDialog {
                         .mb_2()
                         .text_size(px(13.))
                         .text_color(content(0.8))
-                        .child(if report.rebase {
-                            "These files conflict. Resolve them in your editor and finish the \
-                             rebase from a terminal, or abort to restore the branch."
-                        } else {
-                            "These files conflict. Resolve them in your editor and commit the \
-                             merge from the Changes panel, or abort to restore the branch."
-                        }),
+                        .child(
+                            "These files conflict. Resolve them from Resolve Conflicts… in the \
+                             branch menu, or abort to restore the branch.",
+                        ),
                 )
                 .children(report.conflicts.iter().map(|path| {
                     div()

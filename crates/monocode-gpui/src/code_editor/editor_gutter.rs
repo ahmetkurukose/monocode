@@ -466,6 +466,15 @@ pub(super) fn paint_row(
     lh: Pixels,
     w: &mut Window,
 ) {
+    for band in &decor.bands {
+        if band.rows.contains(&row) {
+            w.paint_quad(fill(bounds, band.color));
+        } else if band.rows.is_empty() && band.rows.start == row {
+            let mut edge = bounds;
+            edge.size.height = px(2.);
+            w.paint_quad(fill(edge, band.color.opacity(1.)));
+        }
+    }
     let line = decor.line(row);
     if let Some(line) = line {
         w.paint_quad(fill(

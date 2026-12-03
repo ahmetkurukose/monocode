@@ -23,6 +23,7 @@ mod code_shell;
 mod command_palette;
 mod commit_dialog;
 mod commit_form;
+mod conflict_dialog;
 mod composer_completion;
 mod composer_motion;
 mod composer_runner;
@@ -128,6 +129,7 @@ mod traffic_lights;
 mod transcript;
 mod update_dialog;
 mod merge_dialog;
+mod merge_view;
 mod usage_footer;
 mod visuals;
 #[cfg(test)]

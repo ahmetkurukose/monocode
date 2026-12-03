@@ -307,6 +307,46 @@ impl Input {
             cx.notify();
         }
     }
+    /// Tints stretches of rows; see [`RowBand`].
+    pub(crate) fn set_row_bands(
+        &mut self,
+        bands: Vec<crate::code_editor::RowBand>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(code) = &mut self.code
+            && (code.decor.is_some() || !bands.is_empty())
+        {
+            code.decor_mut().bands = bands;
+            cx.notify();
+        }
+    }
+    /// How far the text is scrolled down, in pixels.
+    pub(crate) fn scroll_top(&self) -> f32 {
+        self.scroll_y.as_f32()
+    }
+    /// Scrolls the text without moving the caret.
+    pub(crate) fn set_scroll_top(&mut self, top: f32, cx: &mut Context<Self>) {
+        let max = self.code_max_scroll_y().as_f32();
+        let top = px(top.clamp(0., max.max(0.)));
+        if top != self.scroll_y {
+            self.scroll_y = top;
+            if let Some(code) = &mut self.code {
+                code.reveal = false;
+            }
+            cx.notify();
+        }
+    }
+    /// Where a zero-based row starts, from the top of the text.
+    pub(crate) fn row_top(&self, row: usize) -> f32 {
+        match &self.code {
+            Some(code) => code.top(row.min(code.offsets.len()), self.line_height),
+            None => 0.,
+        }
+    }
+    /// Height of the part of the editor that shows text, once it was drawn.
+    pub(crate) fn viewport_height(&self) -> f32 {
+        self.bounds.map_or(0., |bounds| bounds.size.height.as_f32())
+    }
     pub(crate) fn set_inline_notes(&mut self, notes: Vec<InlineNote>, cx: &mut Context<Self>) {
         if let Some(code) = &mut self.code
             && (code.decor.is_some() || !notes.is_empty())

@@ -31,6 +31,8 @@ pub(crate) enum StashDialogEvent {
     Close,
     /// Something changed in the repository; the text says what.
     Changed(String),
+    /// Bringing an entry back left files unmerged.
+    Conflicts,
 }
 
 /// What the window puts first when it opens.
@@ -410,10 +412,11 @@ impl StashDialog {
                         plural(outcome.conflicts.len(), "conflict", "conflicts")
                     )));
                     this.error = Some(format!(
-                        "These files conflict, and the stash was kept: {}. Resolve them in your editor.",
+                        "These files conflict, and the stash was kept: {}.",
                         outcome.conflicts.join(", ")
                     ));
                     this.refresh(cx);
+                    cx.emit(StashDialogEvent::Conflicts);
                 }
                 Err(error) => this.error = Some(error),
             },
@@ -1078,6 +1081,7 @@ mod tests {
                     log.borrow_mut().push(match event {
                         StashDialogEvent::Close => "close".to_owned(),
                         StashDialogEvent::Changed(what) => what.clone(),
+                        StashDialogEvent::Conflicts => "conflicts".to_owned(),
                     });
                 });
                 std::mem::forget(subscription);

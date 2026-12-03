@@ -317,6 +317,29 @@ impl SettingsView {
             Some("List worktrees made outside SOCode with this project's.".into()),
             vec![toggle],
         ));
+        let toggle = self.toggle(
+            "worktree-pr-conflicts",
+            "Resolve pull request conflicts in a worktree",
+            prefs.resolve_pr_conflicts_in_worktree,
+            false,
+            cx,
+            |this, on, cx| {
+                this.save_worktree_prefs(|p| p.resolve_pr_conflicts_in_worktree = on, cx)
+            },
+        );
+        rows.push(
+            self.row(
+                Some("worktree-pr-conflicts"),
+                false,
+                "Resolve pull request conflicts in a worktree",
+                Some(
+                    "Inbox › Resolve conflicts merges in a worktree of its own instead of \
+                 switching this checkout to the pull request's branch."
+                        .into(),
+                ),
+                vec![toggle],
+            ),
+        );
         Some(self.group(
             Some("worktree-preferences"),
             false,

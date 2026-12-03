@@ -2450,3 +2450,119 @@ fn a_commit_says_how_it_reached_the_main_branch_and_a_merge_lists_what_it_brough
         ]
     );
 }
+
+/// A repository where `topic` and `main` both changed `same.txt`, and
+/// `topic` also deleted `gone.txt`, which `main` edited.
+fn conflicting_repo() -> tempfile::TempDir {
+    let dir = tmp();
+    let root = dir.path();
+    assert!(init_git_commit(
+        root,
+        &[("same.txt", "one\ntwo\nthree\n"), ("gone.txt", "keep\n")]
+    ));
+    assert!(git(root, &["checkout", "-q", "-b", "topic"]));
+    std::fs::write(root.join("same.txt"), "one\ntopic\nthree\n").unwrap();
+    assert!(git(root, &["rm", "-q", "gone.txt"]));
+    assert!(git(root, &["commit", "-qam", "topic change"]));
+    assert!(git(root, &["checkout", "-q", "main"]));
+    std::fs::write(root.join("same.txt"), "one\nmain\nthree\n").unwrap();
+    std::fs::write(root.join("gone.txt"), "keep\nmore\n").unwrap();
+    assert!(git(root, &["commit", "-qam", "main change"]));
+    dir
+}
+
+#[test]
+fn a_merge_conflict_is_read_resolved_and_committed() {
+    use crate::merge3::Side;
+    let dir = conflicting_repo();
+    let root = dir.path();
+    let report = merge_branch(root, "topic", &MergeOptions::default()).unwrap();
+    assert_eq!(report.conflicts.len(), 2);
+    let found = conflicts(root).unwrap();
+    assert_eq!(found.operation, ConflictOperation::Merge);
+    assert_eq!(found.ours_label, "main");
+    assert_eq!(found.theirs_label, "topic");
+    let names: Vec<(&str, &str)> = (found.files.iter())
+        .map(|file| (file.path.as_str(), file.summary()))
+        .collect();
+    assert_eq!(
+        names,
+        [("gone.txt", "Deleted by them"), ("same.txt", "Both modified")]
+    );
+    let sides = conflict_sides(root, "same.txt").unwrap();
+    assert_eq!(sides.base, "one\ntwo\nthree\n");
+    assert_eq!(sides.ours, "one\nmain\nthree\n");
+    assert_eq!(sides.theirs, "one\ntopic\nthree\n");
+    assert!(!sides.opaque);
+    assert!(continue_after_conflicts(root).is_err(), "files still conflict");
+    resolve_conflict_content(root, "same.txt", "one\nmain and topic\nthree\n").unwrap();
+    // Their side deleted the file: taking theirs removes it.
+    resolve_conflict_with(root, "gone.txt", Side::Theirs).unwrap();
+    assert!(!root.join("gone.txt").exists());
+    assert!(conflicts(root).unwrap().files.is_empty());
+    assert_eq!(continue_after_conflicts(root).unwrap(), Continued::Done);
+    assert!(!merge_in_progress(root));
+    assert_eq!(
+        std::fs::read_to_string(root.join("same.txt")).unwrap(),
+        "one\nmain and topic\nthree\n"
+    );
+    assert_eq!(conflicts(root).unwrap().operation, ConflictOperation::None);
+}
+
+#[test]
+fn a_whole_side_resolves_a_file_and_abort_restores_the_branch() {
+    use crate::merge3::Side;
+    let dir = conflicting_repo();
+    let root = dir.path();
+    merge_branch(root, "topic", &MergeOptions::default()).unwrap();
+    resolve_conflict_with(root, "same.txt", Side::Theirs).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("same.txt")).unwrap(),
+        "one\ntopic\nthree\n"
+    );
+    // Our side still has the file their side deleted.
+    resolve_conflict_with(root, "gone.txt", Side::Ours).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("gone.txt")).unwrap(),
+        "keep\nmore\n"
+    );
+    assert!(conflicts(root).unwrap().files.is_empty());
+    abort_conflicts(root).unwrap();
+    assert!(!merge_in_progress(root));
+    assert_eq!(
+        std::fs::read_to_string(root.join("same.txt")).unwrap(),
+        "one\nmain\nthree\n"
+    );
+    assert!(abort_conflicts(root).is_err(), "nothing left to abort");
+}
+
+#[test]
+fn a_rebase_names_its_sides_and_goes_on_after_each_resolution() {
+    let dir = conflicting_repo();
+    let root = dir.path();
+    assert!(git(root, &["checkout", "-q", "topic"]));
+    std::fs::write(root.join("same.txt"), "one\ntopic again\nthree\n").unwrap();
+    assert!(git(root, &["commit", "-qam", "second topic change"]));
+    let report = rebase_branch(root, "main").unwrap();
+    assert!(!report.conflicts.is_empty());
+    let found = conflicts(root).unwrap();
+    assert_eq!(found.operation, ConflictOperation::Rebase);
+    // The commits land on main, so main is "ours" while rebasing.
+    assert_eq!(found.ours_label, "main");
+    assert_eq!(found.theirs_label, "topic");
+    for file in &found.files {
+        resolve_conflict_content(root, &file.path, "one\nfirst\nthree\n").unwrap();
+    }
+    // The second commit conflicts with the first resolution.
+    let Continued::Conflicts(next) = continue_after_conflicts(root).unwrap() else {
+        panic!("the rebase should stop on its second commit");
+    };
+    assert_eq!(next.files.len(), 1);
+    resolve_conflict_content(root, "same.txt", "one\nsecond\nthree\n").unwrap();
+    assert_eq!(continue_after_conflicts(root).unwrap(), Continued::Done);
+    assert_eq!(conflicts(root).unwrap().operation, ConflictOperation::None);
+    assert_eq!(
+        std::fs::read_to_string(root.join("same.txt")).unwrap(),
+        "one\nsecond\nthree\n"
+    );
+}

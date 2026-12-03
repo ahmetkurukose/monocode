@@ -547,6 +547,7 @@ mod tests {
                 &meta::Prefs {
                     root: Some(root.clone()),
                     branch_prefix: BranchPrefix::Custom("me".into()),
+                    ..Default::default()
                 },
             )
             .unwrap();

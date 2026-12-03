@@ -292,6 +292,9 @@ impl Shell {
                     inbox::Event::CheckoutPr(item) => {
                         this.checkout_pr(item.as_ref().clone(), cx);
                     }
+                    inbox::Event::ResolveConflicts { item, base } => {
+                        this.resolve_pr_conflicts(item.as_ref().clone(), base.clone(), window, cx);
+                    }
                     inbox::Event::ItemsChanged(items) => {
                         this.inbox_automation_events(items.clone(), cx)
                     }

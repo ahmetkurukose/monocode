@@ -39,6 +39,12 @@ pub(crate) enum Event {
     /// Check out the pull request's branch in its project; the shell answers
     /// through `finish_checkout`.
     CheckoutPr(Box<Item>),
+    /// Merge the pull request's base into its branch and resolve what
+    /// conflicts; the shell answers through `finish_resolving`.
+    ResolveConflicts {
+        item: Box<Item>,
+        base: String,
+    },
     ItemsChanged(Vec<Item>),
 }
 
@@ -136,6 +142,12 @@ pub(crate) struct Inbox {
     commit_menu: bool,
     commit_anchor: AnchorSlot,
     checking_out: bool,
+    /// The shell is preparing the merge whose conflicts are to be resolved.
+    resolving: bool,
+    /// Times the open pull request was asked again because GitHub had not
+    /// worked out yet whether it can be merged.
+    mergeable_retries: u8,
+    _mergeable_retry: Option<gpui::Task<()>>,
     action_menu: bool,
     action_anchor: AnchorSlot,
     pr_action_anchors: [AnchorSlot; 4],
@@ -228,6 +240,34 @@ impl Inbox {
         self.checking_out = false;
         match result {
             Ok(branch) => self.action_notice = Some(format!("Checked out {branch}")),
+            Err(error) => self.action_error = Some(error),
+        }
+        cx.notify();
+    }
+    /// The shell has started merging the pull request's base into it.
+    pub(crate) fn begin_resolving(&mut self, cx: &mut Context<Self>) {
+        self.resolving = true;
+        self.action_error = None;
+        self.action_notice = None;
+        cx.notify();
+    }
+    /// The merge is ready and its conflicts are on screen, or why not; and,
+    /// later, what resolving them came to.
+    pub(crate) fn finish_resolving(
+        &mut self,
+        result: Result<Option<String>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.resolving = false;
+        match result {
+            Ok(None) => {}
+            Ok(Some(notice)) => {
+                self.action_notice = Some(notice);
+                // GitHub works out again whether the pull request can merge.
+                self.mergeable_retries = 0;
+                self.load_detail(false, cx);
+                self.refresh(cx);
+            }
             Err(error) => self.action_error = Some(error),
         }
         cx.notify();
@@ -608,6 +648,9 @@ impl Inbox {
             commit_menu: false,
             commit_anchor: AnchorSlot::default(),
             checking_out: false,
+            resolving: false,
+            mergeable_retries: 0,
+            _mergeable_retry: None,
             action_menu: false,
             action_anchor: AnchorSlot::default(),
             pr_action_anchors: std::array::from_fn(|_| AnchorSlot::default()),
@@ -1011,7 +1054,9 @@ impl Inbox {
         if clear {
             self.document = None;
             self.comments.clear();
+            self.mergeable_retries = 0;
         }
+        self._mergeable_retry = None;
         let service = self.service.clone();
         let task = cx.background_executor().spawn(async move {
             // Two calls to the provider: make them at the same time.
@@ -1044,6 +1089,19 @@ impl Inbox {
                                     this.document_cwd(),
                                     cx,
                                 )
+                            }));
+                        }
+                        // GitHub answers UNKNOWN while it computes whether
+                        // the branches merge: ask again shortly, a few times.
+                        if details.mergeable_unknown() && this.mergeable_retries < 3 {
+                            this.mergeable_retries += 1;
+                            this._mergeable_retry = Some(cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(Duration::from_secs(2)).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    if this.detail_generation == generation {
+                                        this.load_detail(false, cx);
+                                    }
+                                });
                             }));
                         }
                         this.details = Some(details);

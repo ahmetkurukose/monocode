@@ -6,7 +6,7 @@ pub use media::png as media_png;
 pub mod azure_devops;
 pub use avatar::png as avatar_png;
 mod commits;
-pub use commits::{pr_checkout, PrCommit};
+pub use commits::{pr_checkout, pr_merge_base, pr_merge_cleanup, PrCommit, PrMerge};
 mod github;
 pub mod gitlab;
 pub mod jira;
@@ -221,6 +221,19 @@ pub struct Details {
     pub base_ref_name: String,
     pub head_ref_name: String,
     pub review_decision: String,
+    /// GitHub pull requests: `MERGEABLE`, `CONFLICTING` or `UNKNOWN`.
+    pub mergeable: String,
+    pub merge_state_status: String,
+}
+impl Details {
+    /// The pull request cannot be merged until its conflicts are resolved.
+    pub fn conflicting(&self) -> bool {
+        self.mergeable.eq_ignore_ascii_case("CONFLICTING")
+    }
+    /// GitHub has not worked out yet whether it can be merged.
+    pub fn mergeable_unknown(&self) -> bool {
+        self.mergeable.eq_ignore_ascii_case("UNKNOWN")
+    }
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
