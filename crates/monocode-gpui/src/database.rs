@@ -1335,6 +1335,8 @@ impl DatabaseView {
                 analysis.hints.retain(|h| ends.contains(&h.pos));
             }
             input.set_editor_analysis(analysis, cx);
+            // The list follows the typing; nothing has to ask for it.
+            input.schedule_completion(false, cx);
         });
         let store = self.console_store.clone();
         let key = (source.to_owned(), id);

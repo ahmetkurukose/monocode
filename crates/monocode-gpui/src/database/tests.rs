@@ -531,6 +531,50 @@ fn typing_offers_tables_and_columns_from_the_catalog(cx: &mut TestAppContext) {
         .unwrap();
 }
 
+#[gpui::test]
+fn the_list_follows_typing_without_being_asked_for(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let window = open(cx, dir.path());
+    let entry = |table: &str| monocode_core::db::CatalogEntry {
+        schema: "public".into(),
+        table: table.into(),
+        kind: TableKind::Table,
+        column: "id".into(),
+        type_name: "integer".into(),
+    };
+    window
+        .update(cx, |view, _, cx| {
+            view.save_source(local_source("a"), None, cx);
+            let source = view.selected.clone().unwrap();
+            *view.catalog_for(&source).write().unwrap() =
+                sql::Catalog::from_entries(vec![entry("orders"), entry("offers")]);
+            view.consoles[0]
+                .editor
+                .update(cx, |i, cx| i.set_text("select * from ".into(), cx));
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let type_text = |cx: &mut TestAppContext, text: &str| {
+        window
+            .update(cx, |view, window, cx| {
+                view.consoles[0].editor.update(cx, |i, cx| {
+                    gpui::EntityInputHandler::replace_text_in_range(i, None, text, window, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |view, _, cx| {
+                view.consoles[0].editor.read(cx).completion_labels()
+            })
+            .unwrap()
+    };
+    assert_eq!(type_text(cx, "o"), ["offers", "orders"]);
+    assert_eq!(type_text(cx, "r"), ["orders"]);
+    // Another word, another list.
+    assert_eq!(type_text(cx, "ders wh"), ["when", "where"]);
+}
+
 #[test]
 fn table_pages_and_sorting_build_the_expected_sql() {
     let mut paging = Paging {

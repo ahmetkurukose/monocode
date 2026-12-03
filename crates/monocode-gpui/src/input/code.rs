@@ -414,6 +414,7 @@ impl Input {
         let source = self.content.clone();
         let path = code.path.clone();
         let completer = code.completer.clone();
+        let own = completer.is_some();
         // What the file itself offers is there at once. A completer of the
         // editor's own (a SQL console's) knows better than the words around.
         let local = match completer.is_none() && !code.in_prose(at) {
@@ -442,13 +443,16 @@ impl Input {
         let Some(code) = &mut self.code else {
             return;
         };
-        if asked.is_none() && provided {
+        // The editor's own completer is asked on every letter: where the
+        // caret is decides what it offers. Its last list, narrowed, is up
+        // meanwhile.
+        if asked.is_none() && provided && !own {
             code.completion_task = None;
             return;
         }
         code.completion_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(if explicit {
+                .timer(std::time::Duration::from_millis(if explicit || own {
                     0
                 } else {
                     100
@@ -490,6 +494,12 @@ impl Input {
                 {
                     if let Some(answer) = &answer {
                         code.cache_completions(&source, at, answer);
+                    } else if own {
+                        let answer = crate::code_editor::Completions {
+                            items: items.clone(),
+                            incomplete: true,
+                        };
+                        code.cache_completions(&source, at, &answer);
                     }
                     // Nobody knew the object's members: the file's guesses.
                     let here = match local.member && !items.is_empty() {
