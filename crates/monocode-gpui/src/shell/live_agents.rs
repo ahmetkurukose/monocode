@@ -91,7 +91,7 @@ impl Shell {
 
     pub(super) fn live_agents_preview(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let agents = if self.workspace.preferences.working_agents
-            && self.workspace.sidebar_activity_visible
+            && self.workspace.preferences.sidebar_activity
         {
             self.live_agents(cx)
         } else {

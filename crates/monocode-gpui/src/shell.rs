@@ -5724,10 +5724,8 @@ impl Shell {
                         .as_ref()
                         .filter(|m| m.target == MenuTarget::SidebarOptions)
                 {
-                    let menu = open.menu.clone();
-                    this.change_sidebar_option(id, cx);
-                    let items = this.sidebar_options_menu_items();
-                    menu.update(cx, |menu, cx| menu.replace_items(items, cx));
+                    let _ = open;
+                    this.pick_sidebar_option(&id.clone(), window, cx);
                     return;
                 }
                 // Ticking a found connection keeps the import menu open.
@@ -6205,7 +6203,7 @@ impl Shell {
                 self.set_dock_side(side, cx);
             }
             MenuTarget::SessionFilter => self.change_session_filter(action, cx),
-            MenuTarget::SidebarOptions => self.change_sidebar_option(action, cx),
+            MenuTarget::SidebarOptions => self.pick_sidebar_option(action, window, cx),
             MenuTarget::Session(id) => self.run_session_menu(id, action, window, cx),
             MenuTarget::Folder(folder) => self.run_folder_menu(folder, action, window, cx),
             MenuTarget::ProjectRailAdd => match action {
@@ -6502,7 +6500,7 @@ impl Shell {
                 .any(|c| self.selected_sessions.contains(c) || self.workspace.active == Some(*c)),
             _ => false,
         };
-        let compact = nested || self.workspace.compact_session_cards;
+        let compact = nested || self.workspace.preferences.compact_session_cards;
         let side = if nested || !compact { 14. } else { 16. };
         if let Some(mark) = self.session_marks.get(&id) {
             mark.update(cx, |mark, cx| mark.set_size(side, cx));
@@ -7258,7 +7256,7 @@ impl Shell {
                                             })),
                                     ),
                                 )
-                                .when(self.workspace.sidebar_search_visible, |d| {
+                                .when(self.workspace.preferences.sidebar_search, |d| {
                                     d.child(
                                         icon_button("sidebar-search", "Search", "search")
                                             .debug_selector(|| "sidebar-search-button".into())

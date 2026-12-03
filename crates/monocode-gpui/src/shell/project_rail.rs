@@ -826,6 +826,32 @@ impl Shell {
                         })),
                 )
             })
+            // The rail's way to the Sidebar options menu, which otherwise
+            // lives only in the Focused layout's session sidebar header.
+            .when(label == "Projects", |d| {
+                let anchor = AnchorSlot::default();
+                let open = self.menu_open(&MenuTarget::SidebarOptions);
+                d.child(
+                    icon_button("rail-sidebar-options", "Sidebar options", "more-horizontal")
+                        .debug_selector(|| "rail-sidebar-options".into())
+                        .child(anchor.probe())
+                        .aria_expanded(open)
+                        .size(px(20.))
+                        .when(open, |d| d.bg(content(0.08)).text_color(content(1.)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.menu_open(&MenuTarget::SidebarOptions) {
+                                this.close_menu(cx);
+                            } else {
+                                this.open_menu(
+                                    MenuTarget::SidebarOptions,
+                                    Anchor::Slot(anchor.clone()),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        })),
+                )
+            })
             .into_any()
     }
     fn project_rail_footer(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -847,7 +873,7 @@ impl Shell {
             .flex()
             .flex_col()
             .gap_px()
-            .when(self.workspace.sidebar_search_visible, |d| {
+            .when(self.workspace.preferences.sidebar_search, |d| {
                 d.child(
                     div()
                         .id("rail-search")
@@ -893,75 +919,61 @@ impl Shell {
                 )
             })
             .children(
-                [
-                    ("Inbox", "inbox"),
-                    ("Notes", "file"),
-                    ("Automations", "zap"),
-                    ("Database", "database"),
-                    ("API", "api"),
-                    ("Redis", "redis"),
-                ]
-                .into_iter()
-                // With the tree each project carries these apps on its row.
-                .filter(|(label, _)| {
-                    !(self.project_rail_tree_on()
-                        && (self.workspace.preferences).project_app_shown(&label.to_lowercase()))
-                })
-                .filter(|(label, _)| match *label {
-                    "Inbox" => self.workspace.sidebar_inbox_visible,
-                    "Notes" => {
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
-                    }
-                    "Automations" => self.workspace.sidebar_automations_visible,
-                    "Database" => self.workspace.sidebar_database_visible,
-                    "API" => self.workspace.sidebar_api_visible,
-                    "Redis" => self.workspace.sidebar_redis_visible,
-                    _ => true,
-                })
-                .map(|(label, glyph)| {
-                    let selected = self.app_view_label() == Some(label);
-                    let unread = label == "Inbox"
-                        && self
-                            .inbox
-                            .as_ref()
-                            .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
-                    div()
-                        .id(label)
-                        .debug_selector(move || format!("sidebar-navigation-{label}"))
-                        .role(Role::Button)
-                        .aria_label(if unread { "Inbox, new items" } else { label })
-                        .aria_selected(selected)
-                        .cursor_pointer()
-                        .h(px(32.))
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(if selected { 1. } else { 0.5 }))
-                        .when(selected, |d| d.bg(content(0.1)))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(glyph, 16.).text_color(content(if selected {
-                            0.7
-                        } else {
-                            0.35
-                        })))
-                        .child(div().flex_1().child(label))
-                        .when(unread, |d| {
-                            d.child(div().size(px(8.)).rounded_full().bg(accent_color()))
-                        })
-                        .on_click(cx.listener(move |this, _, w, cx| match label {
-                            "Inbox" => this.open_inbox(w, cx),
-                            "Notes" => this.open_notes(w, cx),
-                            "Automations" => this.open_automations(w, cx),
-                            "Database" => this.open_database(w, cx),
-                            "API" => this.open_api(w, cx),
-                            "Redis" => this.open_redis(w, cx),
-                            _ => (),
-                        }))
-                }),
+                // Settings → Appearance → Sidebar puts each app at the top,
+                // on every project's row, or in the More menu.
+                (self.workspace.preferences)
+                    .sidebar_apps_in(crate::settings::SidebarPlace::Top)
+                    .into_iter()
+                    .filter_map(|app| {
+                        crate::settings::SIDEBAR_APPS
+                            .iter()
+                            .find(|(id, ..)| *id == app)
+                    })
+                    .map(|&(_, label, glyph, _)| (label, glyph))
+                    .map(|(label, glyph)| {
+                        let selected = self.app_view_label() == Some(label);
+                        let unread = label == "Inbox"
+                            && self
+                                .inbox
+                                .as_ref()
+                                .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
+                        div()
+                            .id(label)
+                            .debug_selector(move || format!("sidebar-navigation-{label}"))
+                            .role(Role::Button)
+                            .aria_label(if unread { "Inbox, new items" } else { label })
+                            .aria_selected(selected)
+                            .cursor_pointer()
+                            .h(px(32.))
+                            .px_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(if selected { 1. } else { 0.5 }))
+                            .when(selected, |d| d.bg(content(0.1)))
+                            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                            .child(icon(glyph, 16.).text_color(content(if selected {
+                                0.7
+                            } else {
+                                0.35
+                            })))
+                            .child(div().flex_1().child(label))
+                            .when(unread, |d| {
+                                d.child(div().size(px(8.)).rounded_full().bg(accent_color()))
+                            })
+                            .on_click(cx.listener(move |this, _, w, cx| match label {
+                                "Inbox" => this.open_inbox(w, cx),
+                                "Notes" => this.open_notes(w, cx),
+                                "Automations" => this.open_automations(w, cx),
+                                "Database" => this.open_database(w, cx),
+                                "API" => this.open_api(w, cx),
+                                "Redis" => this.open_redis(w, cx),
+                                _ => (),
+                            }))
+                    }),
             )
             .into_any()
     }
@@ -1152,72 +1164,50 @@ impl Shell {
                     })),
             )
             .children(
-                [
-                    (
-                        workspace::AppView::Inbox,
-                        self.workspace.sidebar_inbox_visible,
-                    ),
-                    (
-                        workspace::AppView::Notes,
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible,
-                    ),
-                    (
-                        workspace::AppView::Automations,
-                        self.workspace.sidebar_automations_visible,
-                    ),
-                    (
-                        workspace::AppView::Database,
-                        self.workspace.sidebar_database_visible,
-                    ),
-                    (workspace::AppView::Api, self.workspace.sidebar_api_visible),
-                    (
-                        workspace::AppView::Redis,
-                        self.workspace.sidebar_redis_visible,
-                    ),
-                ]
-                .into_iter()
-                .filter(|(_, v)| *v)
-                .map(|(view, _)| {
-                    let selected = self.app_view_label() == Some(view.label());
-                    let glyph = if view == workspace::AppView::Notes {
-                        "sticky-note"
-                    } else {
-                        view.icon()
-                    };
-                    icon_button(
-                        match view {
-                            workspace::AppView::Inbox => "rail-inbox",
-                            workspace::AppView::Notes => "rail-notes",
-                            workspace::AppView::Automations => "rail-automations",
-                            workspace::AppView::Database => "rail-database",
-                            workspace::AppView::Api => "rail-api",
-                            workspace::AppView::Redis => "rail-redis",
-                        },
-                        view.label(),
-                        glyph,
-                    )
-                    .size(px(32.))
-                    .relative()
-                    .when(selected, |d| d.bg(content(0.1)))
-                    .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .right(px(6.))
-                                .top(px(6.))
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(accent_color()),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.active_app_view() == Some(view) {
-                            this.close_app_view(w, cx);
+                self.shown_sidebar_apps()
+                    .into_iter()
+                    .filter_map(workspace::AppView::from_app_id)
+                    .map(|view| {
+                        let selected = self.app_view_label() == Some(view.label());
+                        let glyph = if view == workspace::AppView::Notes {
+                            "sticky-note"
                         } else {
-                            this.open_app(view, w, cx);
-                        }
-                    }))
-                }),
+                            view.icon()
+                        };
+                        icon_button(
+                            match view {
+                                workspace::AppView::Inbox => "rail-inbox",
+                                workspace::AppView::Notes => "rail-notes",
+                                workspace::AppView::Automations => "rail-automations",
+                                workspace::AppView::Database => "rail-database",
+                                workspace::AppView::Api => "rail-api",
+                                workspace::AppView::Redis => "rail-redis",
+                            },
+                            view.label(),
+                            glyph,
+                        )
+                        .size(px(32.))
+                        .relative()
+                        .when(selected, |d| d.bg(content(0.1)))
+                        .when(view == workspace::AppView::Inbox && inbox_unread, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .right(px(6.))
+                                    .top(px(6.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(accent_color()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this.active_app_view() == Some(view) {
+                                this.close_app_view(w, cx);
+                            } else {
+                                this.open_app(view, w, cx);
+                            }
+                        }))
+                    }),
             )
             .into_any()
     }

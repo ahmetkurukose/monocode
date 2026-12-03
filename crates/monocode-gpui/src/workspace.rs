@@ -26,6 +26,18 @@ impl AppView {
             Self::Redis => "Redis",
         }
     }
+    /// The app's id in `Preferences::sidebar_apps`.
+    pub fn from_app_id(id: &str) -> Option<Self> {
+        Some(match id {
+            "inbox" => Self::Inbox,
+            "notes" => Self::Notes,
+            "automations" => Self::Automations,
+            "database" => Self::Database,
+            "api" => Self::Api,
+            "redis" => Self::Redis,
+            _ => return None,
+        })
+    }
     pub fn icon(self) -> &'static str {
         match self {
             Self::Inbox => "inbox",
@@ -166,6 +178,8 @@ pub(crate) struct Workspace {
     pub collapsed: HashSet<String>,
     pub sidebar_visible: bool,
     pub sidebar_width: f32,
+    // The sidebar switches before `Preferences::sidebar_apps`: read once to
+    // build it, and otherwise left as they were for older builds.
     pub compact_session_cards: bool,
     /// The Search field heading the sidebar; ⌘K opens search either way.
     pub sidebar_search_visible: bool,
@@ -960,7 +974,24 @@ impl Workspace {
                 .insert(project.clone(), state.active.unwrap());
         }
         state.add_project(&state.project.clone());
-        state.preferences.migrate();
+        let legacy = crate::settings::LegacySidebar {
+            hidden_top: [
+                ("inbox", state.sidebar_inbox_visible),
+                ("notes", state.sidebar_notes_visible),
+                ("automations", state.sidebar_automations_visible),
+                ("database", state.sidebar_database_visible),
+                ("api", state.sidebar_api_visible),
+                ("redis", state.sidebar_redis_visible),
+            ]
+            .into_iter()
+            .filter(|(_, shown)| !shown)
+            .map(|(app, _)| app)
+            .collect(),
+            search: state.sidebar_search_visible,
+            activity: state.sidebar_activity_visible,
+            compact: state.compact_session_cards,
+        };
+        state.preferences.migrate_with(&legacy);
         // Folders on other machines, which an earlier build could open, are
         // left out: nothing here can reach them.
         state

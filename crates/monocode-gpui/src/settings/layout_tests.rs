@@ -36,24 +36,38 @@ fn window(section: Section, cx: &mut TestAppContext) -> WindowHandle<SettingsVie
 }
 
 #[gpui::test]
-fn project_apps_switch_one_by_one_and_the_layout_is_not_a_choice(cx: &mut TestAppContext) {
+fn sidebar_apps_have_one_place_each_and_the_layout_is_not_a_choice(cx: &mut TestAppContext) {
+    use crate::settings::SidebarPlace;
     let mut prefs = Preferences::default();
     assert!(prefs.project_app_shown("inbox") && prefs.project_app_shown("database"));
     assert!(prefs.project_app_shown("api"));
+    assert_eq!(prefs.sidebar_place("automations"), SidebarPlace::Top);
     prefs.set_project_app_shown("notes", false);
-    assert_eq!(prefs.project_apps, ["inbox", "database", "api", "redis"]);
+    assert_eq!(
+        prefs.sidebar_apps_in(SidebarPlace::Projects),
+        ["inbox", "database", "api", "redis"]
+    );
+    assert_eq!(prefs.sidebar_apps_in(SidebarPlace::Menu), ["notes"]);
     prefs.set_project_app_shown("notes", true);
     assert_eq!(
-        prefs.project_apps,
+        prefs.sidebar_apps_in(SidebarPlace::Projects),
         ["inbox", "notes", "database", "api", "redis"],
         "one order"
+    );
+    // Automations belongs to no project: it goes to the top instead.
+    prefs.set_sidebar_place("automations", SidebarPlace::Projects);
+    assert_eq!(prefs.sidebar_place("automations"), SidebarPlace::Top);
+    prefs.move_sidebar_app("redis", -1);
+    assert_eq!(
+        prefs.sidebar_apps_in(SidebarPlace::Projects),
+        ["inbox", "notes", "database", "redis", "api"]
     );
     let window = window(Section::Appearance, cx);
     let visual = &mut VisualTestContext::from_window(window.into(), cx);
     visual.run_until_parked();
     assert!(
         visual
-            .debug_bounds("settings-toggle-project-app-notes")
+            .debug_bounds("settings-sidebar-app-notes-projects")
             .is_some()
     );
     // The layout, project list and terminal placement are no longer choices.

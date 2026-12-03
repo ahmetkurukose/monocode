@@ -63,6 +63,21 @@ pub(crate) struct Preferences {
     /// offered once to saved preferences and then left to the user.
     #[serde(default)]
     pub project_apps_rev: u32,
+    /// Where each sidebar app sits, in the order the rail shows them: on
+    /// every project's row, at the top of the sidebar, or in the rail's
+    /// More menu. Replaces `project_apps` and the workspace's per-app
+    /// switches, which pulled against each other.
+    pub sidebar_apps: Vec<SidebarApp>,
+    /// 1: `sidebar_apps` was built from `project_apps` and the workspace's
+    /// switches.
+    #[serde(default)]
+    pub sidebar_layout_rev: u32,
+    /// The search field at the top of the sidebar.
+    pub sidebar_search: bool,
+    /// The live agents preview under the sidebar.
+    pub sidebar_activity: bool,
+    /// Single-line session cards in the Focused layout's session list.
+    pub compact_session_cards: bool,
     pub ui_scale: u32,
     pub show_excluded_files: bool,
     /// Which default `show_excluded_files` was last migrated to, so the switch
@@ -211,6 +226,11 @@ impl Default for Preferences {
                 "redis".into(),
             ],
             project_apps_rev: PROJECT_APPS_REV,
+            sidebar_apps: SidebarApp::defaults(),
+            sidebar_layout_rev: 0,
+            sidebar_search: true,
+            sidebar_activity: true,
+            compact_session_cards: true,
             ui_scale: 100,
             show_excluded_files: true,
             show_excluded_files_rev: SHOW_EXCLUDED_FILES_REV,
@@ -274,6 +294,91 @@ const PROJECT_APPS_REV: u32 = 2;
 const SHOW_EXCLUDED_FILES_REV: u32 = 1;
 /// 1: external CDP connections became on by default.
 const BROWSER_EXTERNAL_CDP_REV: u32 = 1;
+/// 1: one place per sidebar app.
+const SIDEBAR_LAYOUT_REV: u32 = 1;
+
+/// Where a sidebar app sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum SidebarPlace {
+    /// An icon on every project's row; opens as that project's tab.
+    Projects,
+    /// A row at the top of the sidebar.
+    Top,
+    /// Only in the rail's More menu (⋯ beside Projects).
+    Menu,
+}
+
+impl SidebarPlace {
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Projects => "projects",
+            Self::Top => "top",
+            Self::Menu => "menu",
+        }
+    }
+    pub(crate) fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "projects" => Some(Self::Projects),
+            "top" => Some(Self::Top),
+            "menu" => Some(Self::Menu),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SidebarApp {
+    pub app: String,
+    pub place: SidebarPlace,
+}
+
+/// Every sidebar app: id, label, icon, and whether it belongs to a project.
+pub(crate) const SIDEBAR_APPS: [(&str, &str, &str, bool); 6] = [
+    ("inbox", "Inbox", "inbox", true),
+    ("notes", "Notes", "file", true),
+    ("automations", "Automations", "zap", false),
+    ("database", "Database", "database", true),
+    ("api", "API", "api", true),
+    ("redis", "Redis", "redis", true),
+];
+
+impl SidebarApp {
+    fn defaults() -> Vec<Self> {
+        SIDEBAR_APPS
+            .iter()
+            .map(|&(app, _, _, project)| Self {
+                app: app.into(),
+                place: if project {
+                    SidebarPlace::Projects
+                } else {
+                    SidebarPlace::Top
+                },
+            })
+            .collect()
+    }
+}
+
+/// The sidebar switches an earlier build kept in the workspace, read once
+/// to build `sidebar_apps`.
+pub(crate) struct LegacySidebar {
+    /// Apps whose row at the top was switched off.
+    pub hidden_top: Vec<&'static str>,
+    pub search: bool,
+    pub activity: bool,
+    pub compact: bool,
+}
+
+impl Default for LegacySidebar {
+    fn default() -> Self {
+        Self {
+            hidden_top: Vec::new(),
+            search: true,
+            activity: true,
+            compact: true,
+        }
+    }
+}
 
 impl Preferences {
     /// What a fresh install starts with, and what Restore defaults returns
@@ -293,20 +398,58 @@ impl Preferences {
             show_excluded_files: true,
             monos: false,
             mono_menu_bar_icon: false,
+            // A fresh install keeps Automations in the More menu, as its
+            // workspace once switched the row off.
+            sidebar_apps: SidebarApp::defaults()
+                .into_iter()
+                .map(|mut a| {
+                    if a.app == "automations" {
+                        a.place = SidebarPlace::Menu;
+                    }
+                    a
+                })
+                .collect(),
+            sidebar_layout_rev: SIDEBAR_LAYOUT_REV,
             ..Self::default()
         }
     }
 
     /// Offers apps added since these preferences were saved. Runs once per
     /// revision, so switching one off afterwards sticks.
+    #[cfg(test)]
     pub(crate) fn migrate(&mut self) {
+        self.migrate_with(&LegacySidebar::default());
+    }
+
+    /// `migrate`, with the sidebar switches the workspace saved.
+    pub(crate) fn migrate_with(&mut self, legacy: &LegacySidebar) {
         if self.project_apps_rev < 1 {
-            self.set_project_app_shown("api", true);
+            self.legacy_project_app("api");
         }
         if self.project_apps_rev < 2 {
-            self.set_project_app_shown("redis", true);
+            self.legacy_project_app("redis");
         }
         self.project_apps_rev = PROJECT_APPS_REV;
+        if self.sidebar_layout_rev < 1 {
+            self.sidebar_apps = SIDEBAR_APPS
+                .iter()
+                .map(|&(app, _, _, project)| SidebarApp {
+                    app: app.into(),
+                    place: if project && self.project_apps.iter().any(|a| a == app) {
+                        SidebarPlace::Projects
+                    } else if legacy.hidden_top.contains(&app) {
+                        SidebarPlace::Menu
+                    } else {
+                        SidebarPlace::Top
+                    },
+                })
+                .collect();
+            self.sidebar_search = legacy.search;
+            self.sidebar_activity = legacy.activity;
+            self.compact_session_cards = legacy.compact;
+        }
+        self.sidebar_layout_rev = SIDEBAR_LAYOUT_REV;
+        self.normalize_sidebar_apps();
         if self.show_excluded_files_rev < 1 {
             self.show_excluded_files = true;
         }
@@ -318,15 +461,91 @@ impl Preferences {
     }
 
     /// Whether the tree offers this app ("inbox", "notes", "database") under each project.
+    #[cfg(test)]
     pub(crate) fn project_app_shown(&self, app: &str) -> bool {
-        self.project_apps.iter().any(|a| a == app)
+        self.sidebar_place(app) == SidebarPlace::Projects
     }
 
+    /// Puts the app on every project's row, or (off) in the More menu.
+    #[cfg(test)]
     pub(crate) fn set_project_app_shown(&mut self, app: &str, on: bool) {
-        self.project_apps.retain(|a| a != app);
         if on {
-            self.project_apps.push(app.to_owned());
+            self.set_sidebar_place(app, SidebarPlace::Projects);
+        } else if self.project_app_shown(app) {
+            self.set_sidebar_place(app, SidebarPlace::Menu);
         }
+    }
+
+    /// Where the app sits; an app the list lacks sits in the More menu.
+    pub(crate) fn sidebar_place(&self, app: &str) -> SidebarPlace {
+        self.sidebar_apps
+            .iter()
+            .find(|a| a.app == app)
+            .map_or(SidebarPlace::Menu, |a| a.place)
+    }
+
+    /// Moves the app; one that belongs to no project goes to the top instead
+    /// of onto project rows.
+    pub(crate) fn set_sidebar_place(&mut self, app: &str, place: SidebarPlace) {
+        let project = SIDEBAR_APPS.iter().any(|&(a, _, _, p)| a == app && p);
+        let place = if place == SidebarPlace::Projects && !project {
+            SidebarPlace::Top
+        } else {
+            place
+        };
+        match self.sidebar_apps.iter_mut().find(|a| a.app == app) {
+            Some(slot) => slot.place = place,
+            None => self.sidebar_apps.push(SidebarApp {
+                app: app.into(),
+                place,
+            }),
+        }
+    }
+
+    /// Moves the app `step` places in the shared order.
+    pub(crate) fn move_sidebar_app(&mut self, app: &str, step: isize) {
+        let Some(ix) = self.sidebar_apps.iter().position(|a| a.app == app) else {
+            return;
+        };
+        let to = ix
+            .saturating_add_signed(step)
+            .min(self.sidebar_apps.len() - 1);
+        let slot = self.sidebar_apps.remove(ix);
+        self.sidebar_apps.insert(to, slot);
+    }
+
+    /// The apps in `place`, in order. Notes waits on its own switch.
+    pub(crate) fn sidebar_apps_in(&self, place: SidebarPlace) -> Vec<&'static str> {
+        self.sidebar_apps
+            .iter()
+            .filter(|a| a.place == place)
+            .filter_map(|a| SIDEBAR_APPS.iter().find(|(id, ..)| *id == a.app))
+            .map(|&(id, ..)| id)
+            .filter(|id| *id != "notes" || self.notes)
+            .collect()
+    }
+
+    /// Drops unknown apps and adds missing ones where they start out.
+    fn normalize_sidebar_apps(&mut self) {
+        self.sidebar_apps
+            .retain(|a| SIDEBAR_APPS.iter().any(|(id, ..)| *id == a.app));
+        let mut seen = Vec::new();
+        self.sidebar_apps.retain(|a| {
+            let new = !seen.contains(&a.app);
+            seen.push(a.app.clone());
+            new
+        });
+        for slot in SidebarApp::defaults() {
+            if !self.sidebar_apps.iter().any(|a| a.app == slot.app) {
+                self.sidebar_apps.push(slot);
+            }
+        }
+    }
+
+    /// The pre-`sidebar_apps` list, kept current for older builds.
+    fn legacy_project_app(&mut self, app: &str) {
+        self.project_apps.retain(|a| a != app);
+        self.project_apps.push(app.to_owned());
         // Keep one order on disk whatever order they were switched in.
         let rank = |a: &String| {
             ["inbox", "notes", "database", "api", "redis"]
@@ -387,6 +606,10 @@ impl Preferences {
         self.ui_scale = d.ui_scale;
         self.collapsed_project_rail = d.collapsed_project_rail;
         self.project_apps = d.project_apps;
+        self.sidebar_apps = d.sidebar_apps;
+        self.sidebar_search = d.sidebar_search;
+        self.sidebar_activity = d.sidebar_activity;
+        self.compact_session_cards = d.compact_session_cards;
     }
 }
 
@@ -424,7 +647,7 @@ impl Preferences {
 
 #[cfg(test)]
 mod decoration_tests {
-    use super::Preferences;
+    use super::{LegacySidebar, Preferences, SidebarPlace};
 
     #[test]
     fn decoration_requests_are_scoped_to_the_wayland_backend() {
@@ -463,7 +686,7 @@ mod decoration_tests {
     fn saved_preferences_are_offered_the_api_app_once() {
         let mut saved: Preferences =
             serde_json::from_str(r#"{"project_apps":["inbox","notes","database"]}"#).unwrap();
-        assert!(!saved.project_app_shown("api"));
+        assert!(!saved.project_apps.iter().any(|a| a == "api"));
         saved.migrate();
         assert_eq!(
             saved.project_apps,
@@ -479,6 +702,31 @@ mod decoration_tests {
         let mut fresh = Preferences::default();
         fresh.migrate();
         assert!(fresh.project_app_shown("api"));
+    }
+
+    #[test]
+    fn the_old_sidebar_switches_become_one_place_per_app_once() {
+        let mut saved: Preferences = serde_json::from_str(
+            r#"{"project_apps":["inbox","notes","database","api"],"project_apps_rev":2}"#,
+        )
+        .unwrap();
+        saved.migrate_with(&LegacySidebar {
+            hidden_top: vec!["automations"],
+            search: false,
+            ..LegacySidebar::default()
+        });
+        // Redis was off the project rows and on at the top.
+        assert_eq!(saved.sidebar_place("redis"), SidebarPlace::Top);
+        assert_eq!(saved.sidebar_place("automations"), SidebarPlace::Menu);
+        assert_eq!(saved.sidebar_place("inbox"), SidebarPlace::Projects);
+        assert!(!saved.sidebar_search);
+        // Later choices stick across the next load.
+        saved.set_sidebar_place("redis", SidebarPlace::Menu);
+        let mut again: Preferences =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        again.migrate();
+        assert_eq!(again.sidebar_place("redis"), SidebarPlace::Menu);
+        assert!(!again.sidebar_search);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use super::app_views::AppView;
 use super::project_rail::{ProjectRailRow, RailTerminal};
 use super::*;
+use crate::settings::SidebarPlace;
 use crate::workspace;
 use gpui::Div;
 
@@ -15,7 +16,7 @@ const CHILD_HEIGHT: f32 = 30.;
 pub(super) const NESTED_INDENT: f32 = 38.;
 /// The space between two projects' cards.
 pub(super) const CARD_GAP: f32 = 6.;
-/// The apps a project's row offers, in order: preference name, view, icon.
+/// The apps a project's row offers: preference name, view, icon.
 const PROJECT_APPS: [(&str, AppView, &str); 5] = [
     ("inbox", AppView::Inbox, "inbox"),
     ("notes", AppView::Notes, "note"),
@@ -203,10 +204,11 @@ impl Shell {
         let name = workspace::project_name(&project);
         let here = self.workspace.project == project;
         let mut icons = Vec::new();
-        for (app, view, glyph) in PROJECT_APPS {
-            if !self.workspace.preferences.project_app_shown(app) {
+        let shown = (self.workspace.preferences).sidebar_apps_in(SidebarPlace::Projects);
+        for app in shown {
+            let Some(&(app, view, glyph)) = PROJECT_APPS.iter().find(|(id, ..)| *id == app) else {
                 continue;
-            }
+            };
             let selected = here && self.active_app_view() == Some(view);
             let unread = view == AppView::Inbox
                 && self
@@ -1341,7 +1343,9 @@ mod tests {
         assert!(at(visual, format!("rail-app-notes-{ix}")).is_some());
         window
             .update(visual, |shell, _, cx| {
-                shell.workspace.preferences.project_apps.clear();
+                for app in &mut shell.workspace.preferences.sidebar_apps {
+                    app.place = SidebarPlace::Menu;
+                }
                 shell.invalidate_chrome(cx);
                 cx.notify();
             })
@@ -1595,7 +1599,10 @@ mod tests {
         // An app hidden from the project rows keeps its rail row.
         window
             .update(visual, |shell, _, cx| {
-                shell.workspace.preferences.project_apps = vec!["notes".into()];
+                let prefs = &mut shell.workspace.preferences;
+                for app in ["inbox", "database", "api", "redis"] {
+                    prefs.set_sidebar_place(app, SidebarPlace::Top);
+                }
                 shell.invalidate_chrome(cx);
             })
             .unwrap();

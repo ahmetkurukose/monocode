@@ -1,5 +1,6 @@
 //! Only construct and lay out sidebar cards near the viewport.
 use super::*;
+use crate::settings::{SIDEBAR_APPS, SidebarPlace};
 use gpui::{ListAlignment, ListState, list};
 use monocode_core::session_groups::Entry;
 use std::cell::{Cell, RefCell};
@@ -561,82 +562,94 @@ impl Shell {
 const TRAILING_SLOT: f32 = 14.;
 
 impl Shell {
+    /// The sidebar's More menu: the apps Settings put here, to open, and
+    /// the way to Settings → Appearance → Sidebar.
     pub(super) fn sidebar_options_menu_items(&self) -> Vec<MenuItem> {
-        vec![
-            MenuAction::new("sidebar-search", "Search")
-                .icon("search")
-                .toggle(self.workspace.sidebar_search_visible)
+        let prefs = &self.workspace.preferences;
+        let mut items: Vec<MenuItem> = prefs
+            .sidebar_apps_in(SidebarPlace::Menu)
+            .into_iter()
+            .filter_map(|app| SIDEBAR_APPS.iter().find(|(id, ..)| *id == app))
+            .map(|&(id, label, glyph, _)| {
+                MenuAction::new(format!("open-app:{id}"), label)
+                    .icon(glyph)
+                    .into()
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(
+                MenuAction::new("no-apps", "Every app is in the sidebar")
+                    .disabled(true)
+                    .into(),
+            );
+        }
+        items.push(MenuItem::Separator);
+        items.push(
+            MenuAction::new("customize-sidebar", "Customize sidebar…")
+                .icon("settings")
                 .into(),
-            MenuAction::new("sidebar-notes", "Notes")
-                .icon("note")
-                .toggle(self.workspace.sidebar_notes_visible)
-                .disabled(!self.workspace.preferences.notes)
-                .into(),
-            MenuAction::new("sidebar-automations", "Automations")
-                .icon("zap")
-                .toggle(self.workspace.sidebar_automations_visible)
-                .into(),
-            MenuAction::new("sidebar-inbox", "Inbox")
-                .icon("inbox")
-                .toggle(self.workspace.sidebar_inbox_visible)
-                .into(),
-            MenuAction::new("sidebar-database", "Database")
-                .icon("database")
-                .toggle(self.workspace.sidebar_database_visible)
-                .into(),
-            MenuAction::new("sidebar-api", "API")
-                .icon("api")
-                .toggle(self.workspace.sidebar_api_visible)
-                .into(),
-            MenuAction::new("sidebar-redis", "Redis")
-                .icon("redis")
-                .toggle(self.workspace.sidebar_redis_visible)
-                .into(),
-            MenuAction::new("sidebar-monos", "Monos")
-                .icon("ghost")
-                .toggle(self.workspace.preferences.monos)
-                .into(),
-            MenuAction::new("sidebar-activity", "Activity")
-                .icon("response-activity")
-                .toggle(self.workspace.sidebar_activity_visible)
-                .disabled(!self.workspace.preferences.working_agents)
-                .into(),
-            MenuItem::Separator,
-            MenuAction::new("compact-session-cards", "Compact view")
-                .icon("list-bullet")
-                .toggle(self.workspace.compact_session_cards)
-                .into(),
-        ]
+        );
+        items
     }
 
-    pub(super) fn change_sidebar_option(&mut self, action: &str, cx: &mut Context<Self>) {
-        let value = match action {
-            "sidebar-search" => &mut self.workspace.sidebar_search_visible,
-            "sidebar-notes" => &mut self.workspace.sidebar_notes_visible,
-            "sidebar-automations" => &mut self.workspace.sidebar_automations_visible,
-            "sidebar-inbox" => &mut self.workspace.sidebar_inbox_visible,
-            "sidebar-database" => &mut self.workspace.sidebar_database_visible,
-            "sidebar-api" => &mut self.workspace.sidebar_api_visible,
-            "sidebar-redis" => &mut self.workspace.sidebar_redis_visible,
-            "sidebar-monos" => &mut self.workspace.preferences.monos,
-            "sidebar-activity" => &mut self.workspace.sidebar_activity_visible,
-            "compact-session-cards" => &mut self.workspace.compact_session_cards,
-            _ => return,
-        };
-        *value = !*value;
-        if action == "sidebar-monos" {
-            self.apply_preferences(cx);
-            self.sync_settings(cx);
+    /// A pick in the More menu: open an app (a project's one opens for the
+    /// current project) or Settings.
+    pub(super) fn pick_sidebar_option(
+        &mut self,
+        action: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_menu(cx);
+        if action == "customize-sidebar" {
+            self.open_settings(crate::settings::Section::Appearance, window, cx);
+            if let Some(settings) = self.settings.clone() {
+                settings.update(cx, |view, cx| view.reveal_setting("sidebar-apps", cx));
+            }
+            return;
         }
-        self.close_preview(cx);
-        self.sidebar_list.remeasure();
-        self.persist(cx);
-        cx.notify();
+        let Some(view) = action
+            .strip_prefix("open-app:")
+            .and_then(crate::workspace::AppView::from_app_id)
+        else {
+            return;
+        };
+        let project = SIDEBAR_APPS.iter().any(|&(id, _, _, project)| {
+            project && Some(view) == crate::workspace::AppView::from_app_id(id)
+        });
+        if project && !self.workspace.project.is_empty() {
+            let here = self.workspace.project.clone();
+            self.open_project_app(view, here, window, cx);
+            return;
+        }
+        match view {
+            crate::workspace::AppView::Inbox => self.open_inbox(window, cx),
+            crate::workspace::AppView::Notes => self.open_notes(window, cx),
+            crate::workspace::AppView::Automations => self.open_automations(window, cx),
+            crate::workspace::AppView::Database => self.open_database(window, cx),
+            crate::workspace::AppView::Api => self.open_api(window, cx),
+            crate::workspace::AppView::Redis => self.open_redis(window, cx),
+        }
+    }
+
+    /// The apps the sidebar shows without the tree's project rows: those at
+    /// the top and those on project rows, in their order.
+    pub(super) fn shown_sidebar_apps(&self) -> Vec<&'static str> {
+        let prefs = &self.workspace.preferences;
+        prefs
+            .sidebar_apps
+            .iter()
+            .filter(|a| a.place != SidebarPlace::Menu)
+            .filter_map(|a| SIDEBAR_APPS.iter().find(|(id, ..)| *id == a.app))
+            .map(|&(id, ..)| id)
+            .filter(|id| *id != "notes" || prefs.notes)
+            .collect()
     }
 
     pub(super) fn sidebar_navigation(&mut self, cx: &mut Context<Self>) -> AnyElement {
         // The Focused layout shows Search as an icon beside Sidebar options.
-        let search_field = self.workspace.sidebar_search_visible && self.workspace.classic_layout;
+        let search_field =
+            self.workspace.preferences.sidebar_search && self.workspace.classic_layout;
         let focused = !self.workspace.classic_layout;
         let blank_session = focused && self.active_session_is_blank(cx);
         div()
@@ -725,132 +738,125 @@ impl Shell {
                 )
             })
             .children(
-                [
-                    ("New", "square-plus"),
-                    ("Inbox", "inbox"),
-                    ("Notes", "note"),
-                    ("Automations", "zap"),
-                    ("Database", "database"),
-                    ("API", "api"),
-                    ("Redis", "redis"),
-                ]
-                .into_iter()
-                .filter(|(label, _)| match *label {
-                    // Only the Focused layout lists New here.
-                    "New" => focused,
-                    "Notes" => {
-                        self.workspace.preferences.notes && self.workspace.sidebar_notes_visible
-                    }
-                    "Automations" => self.workspace.sidebar_automations_visible,
-                    "Inbox" => self.workspace.sidebar_inbox_visible,
-                    "Database" => self.workspace.sidebar_database_visible,
-                    "API" => self.workspace.sidebar_api_visible,
-                    "Redis" => self.workspace.sidebar_redis_visible,
-                    _ => true,
-                })
-                .map(|(label, glyph)| {
-                    let glyph = if self.workspace.classic_layout && label == "Notes" {
-                        "file"
-                    } else {
-                        glyph
-                    };
-                    let selected = if label == "New" {
-                        blank_session
-                    } else {
-                        self.app_view_label() == Some(label)
-                    };
-                    let unread = label == "Inbox"
-                        && self
-                            .inbox
-                            .as_ref()
-                            .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
-                    div()
-                        .id(label)
-                        .debug_selector(move || format!("sidebar-navigation-{label}"))
-                        .role(Role::Button)
-                        .aria_label(if unread { "Inbox, new items" } else { label })
-                        .aria_selected(selected)
-                        .cursor_pointer()
-                        .group("rail-action")
-                        .h(px(32.))
-                        .px_2()
-                        .rounded_md()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .text_size(px(14.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(content(if selected || self.sidebar_hover == Some(label) {
-                            1.
+                // Only the Focused layout lists New here.
+                focused
+                    .then_some(("New", "square-plus"))
+                    .into_iter()
+                    .chain(
+                        self.shown_sidebar_apps()
+                            .into_iter()
+                            .filter_map(|app| {
+                                crate::settings::SIDEBAR_APPS
+                                    .iter()
+                                    .find(|(id, ..)| *id == app)
+                            })
+                            .map(|&(id, label, glyph, _)| {
+                                (label, if id == "notes" { "note" } else { glyph })
+                            }),
+                    )
+                    .map(|(label, glyph)| {
+                        let glyph = if self.workspace.classic_layout && label == "Notes" {
+                            "file"
                         } else {
-                            0.5
-                        }))
-                        .when(selected, |d| d.bg(content(0.1)))
-                        .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
-                        .child(icon(glyph, 16.).text_color(content(if selected {
-                            0.7
+                            glyph
+                        };
+                        let selected = if label == "New" {
+                            blank_session
                         } else {
-                            0.35
-                        })))
-                        .child(div().flex_1().child(label))
-                        .when_some(
-                            match label {
-                                "New" => Some(format!("{MOD}T").into_any_element()),
-                                "Notes" => self
-                                    .note_count
-                                    .map(|count| count.to_string().into_any_element()),
-                                "Inbox" if unread => Some(
-                                    div()
-                                        .flex_shrink_0()
-                                        .size(px(if self.workspace.classic_layout {
-                                            8.
-                                        } else {
-                                            6.
-                                        }))
-                                        .rounded_full()
-                                        .bg(accent_color())
-                                        .into_any_element(),
-                                ),
-                                _ => None,
-                            },
-                            // One column for hints, counts and the unread dot,
-                            // centred under the section buttons' icons below.
-                            |row, trailing| {
-                                row.child(
-                                    div()
-                                        .debug_selector(move || {
-                                            format!("sidebar-navigation-trailing-{label}")
-                                        })
-                                        .w(px(TRAILING_SLOT))
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .justify_center()
-                                        .text_size(px(11.))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(content(0.35))
-                                        .child(trailing),
-                                )
-                            },
-                        )
-                        .on_click(cx.listener(move |this, _, window, cx| match label {
-                            "New" => this.new_chat(cx),
-                            "Inbox" => this.open_inbox(window, cx),
-                            "Notes" => this.open_notes(window, cx),
-                            "Automations" => this.open_automations(window, cx),
-                            "Database" => this.open_database(window, cx),
-                            "API" => this.open_api(window, cx),
-                            "Redis" => this.open_redis(window, cx),
-                            _ => (),
-                        }))
-                        .on_hover(cx.listener(move |this, hovered, _, cx| {
-                            if *hovered {
-                                this.sidebar_hover = Some(label);
-                            } else if this.sidebar_hover == Some(label) {
-                                this.sidebar_hover = None;
-                            }
-                            this.notify_navigation(cx);
-                        }))
-                }),
+                            self.app_view_label() == Some(label)
+                        };
+                        let unread = label == "Inbox"
+                            && self
+                                .inbox
+                                .as_ref()
+                                .is_some_and(|inbox| inbox.read(cx).unread_count() > 0);
+                        div()
+                            .id(label)
+                            .debug_selector(move || format!("sidebar-navigation-{label}"))
+                            .role(Role::Button)
+                            .aria_label(if unread { "Inbox, new items" } else { label })
+                            .aria_selected(selected)
+                            .cursor_pointer()
+                            .group("rail-action")
+                            .h(px(32.))
+                            .px_2()
+                            .rounded_md()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(content(if selected || self.sidebar_hover == Some(label) {
+                                1.
+                            } else {
+                                0.5
+                            }))
+                            .when(selected, |d| d.bg(content(0.1)))
+                            .hover(|s| s.bg(content(0.1)).text_color(content(1.)))
+                            .child(icon(glyph, 16.).text_color(content(if selected {
+                                0.7
+                            } else {
+                                0.35
+                            })))
+                            .child(div().flex_1().child(label))
+                            .when_some(
+                                match label {
+                                    "New" => Some(format!("{MOD}T").into_any_element()),
+                                    "Notes" => self
+                                        .note_count
+                                        .map(|count| count.to_string().into_any_element()),
+                                    "Inbox" if unread => Some(
+                                        div()
+                                            .flex_shrink_0()
+                                            .size(px(if self.workspace.classic_layout {
+                                                8.
+                                            } else {
+                                                6.
+                                            }))
+                                            .rounded_full()
+                                            .bg(accent_color())
+                                            .into_any_element(),
+                                    ),
+                                    _ => None,
+                                },
+                                // One column for hints, counts and the unread dot,
+                                // centred under the section buttons' icons below.
+                                |row, trailing| {
+                                    row.child(
+                                        div()
+                                            .debug_selector(move || {
+                                                format!("sidebar-navigation-trailing-{label}")
+                                            })
+                                            .w(px(TRAILING_SLOT))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .justify_center()
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .text_color(content(0.35))
+                                            .child(trailing),
+                                    )
+                                },
+                            )
+                            .on_click(cx.listener(move |this, _, window, cx| match label {
+                                "New" => this.new_chat(cx),
+                                "Inbox" => this.open_inbox(window, cx),
+                                "Notes" => this.open_notes(window, cx),
+                                "Automations" => this.open_automations(window, cx),
+                                "Database" => this.open_database(window, cx),
+                                "API" => this.open_api(window, cx),
+                                "Redis" => this.open_redis(window, cx),
+                                _ => (),
+                            }))
+                            .on_hover(cx.listener(move |this, hovered, _, cx| {
+                                if *hovered {
+                                    this.sidebar_hover = Some(label);
+                                } else if this.sidebar_hover == Some(label) {
+                                    this.sidebar_hover = None;
+                                }
+                                this.notify_navigation(cx);
+                            }))
+                    }),
             )
             .into_any()
     }

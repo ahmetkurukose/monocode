@@ -271,7 +271,7 @@ impl SettingsView {
                 )
             })
             .collect();
-        let mut layout = vec![
+        let layout = vec![
             self.row(
                 Some("interface-scale"),
                 false,
@@ -306,49 +306,155 @@ impl SettingsView {
                 )],
             ),
         ];
-        let apps = [
-            ("project-app-inbox", "inbox", "Inbox"),
-            ("project-app-notes", "notes", "Notes"),
-            ("project-app-database", "database", "Database"),
-            ("project-app-api", "api", "API"),
-            ("project-app-redis", "redis", "Redis"),
-        ];
-        let controls = apps
-            .into_iter()
-            .map(|(id, app, label)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_size(px(12.))
-                    .text_color(content(0.7))
-                    .child(label)
-                    .child(self.toggle(
-                        id,
-                        label,
-                        p.project_app_shown(app),
-                        false,
-                        cx,
-                        move |this, on, cx| this.update(cx, |p| p.set_project_app_shown(app, on)),
-                    ))
-                    .into_any_element()
-            })
-            .collect();
-        layout.insert(
-            0,
-            self.row(
-                Some("project-apps"),
-                false,
-                "Project apps",
-                Some(
-                    "Shown under each project in the tree; each opens as that project's tab."
-                        .into(),
-                ),
-                controls,
-            ),
-        );
         page.push(self.group(None, false, "Layout", None, None, layout));
+        page.push(self.sidebar_group(cx));
         page
+    }
+
+    /// Sidebar: where each app sits, in which order, and the sidebar's
+    /// other parts. The rail's More menu (⋯ beside Projects) lists the apps
+    /// put there.
+    fn sidebar_group(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::settings::{SIDEBAR_APPS, SidebarPlace};
+        let p = self.prefs.clone();
+        let order: Vec<_> = p
+            .sidebar_apps
+            .iter()
+            .filter_map(|a| SIDEBAR_APPS.iter().find(|(id, ..)| *id == a.app))
+            .copied()
+            .collect();
+        let last = order.len().saturating_sub(1);
+        let mut rows = Vec::new();
+        for (ix, (app, label, glyph, project)) in order.into_iter().enumerate() {
+            let place = p.sidebar_place(app);
+            let options: &[(&'static str, &str)] = if project {
+                &[
+                    ("projects", "Project rows"),
+                    ("top", "Top"),
+                    ("menu", "More menu"),
+                ]
+            } else {
+                &[("top", "Top"), ("menu", "More menu")]
+            };
+            let disabled = app == "notes" && !p.notes;
+            let id: &'static str = match app {
+                "inbox" => "sidebar-app-inbox",
+                "notes" => "sidebar-app-notes",
+                "automations" => "sidebar-app-automations",
+                "database" => "sidebar-app-database",
+                "api" => "sidebar-app-api",
+                _ => "sidebar-app-redis",
+            };
+            let weak = cx.weak_entity();
+            let step = move |delta: isize| {
+                let weak = weak.clone();
+                move |_: &gpui::ClickEvent, _: &mut gpui::Window, cx: &mut gpui::App| {
+                    let _ = weak.update(cx, |this: &mut Self, cx| {
+                        this.update(cx, |p| p.move_sidebar_app(app, delta))
+                    });
+                }
+            };
+            let title = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon(glyph, 14.).text_color(content(0.5)))
+                .child(label);
+            rows.push(self.row(
+                Some(if ix == 0 { "sidebar-apps" } else { id }),
+                ix == 0,
+                title,
+                disabled.then(|| "Turn on Notes in General to use it.".into()),
+                vec![
+                    super::super::widgets::icon_action(
+                        SharedString::from(format!("{id}-up")),
+                        format!("Move {label} up"),
+                        "chevron-up",
+                        24.,
+                        14.,
+                        0.5,
+                        ix == 0,
+                    )
+                    .when(ix > 0, |d| d.on_click(step(-1)))
+                    .into_any_element(),
+                    super::super::widgets::icon_action(
+                        SharedString::from(format!("{id}-down")),
+                        format!("Move {label} down"),
+                        "chevron-down",
+                        24.,
+                        14.,
+                        0.5,
+                        ix == last,
+                    )
+                    .when(ix < last, |d| d.on_click(step(1)))
+                    .into_any_element(),
+                    self.segmented(id, label, place.id(), options, cx, move |this, v, cx| {
+                        if let Some(place) = SidebarPlace::from_id(v) {
+                            this.update(cx, |p| p.set_sidebar_place(app, place))
+                        }
+                    }),
+                ],
+            ));
+        }
+        let switches: [(&'static str, &'static str, &'static str, bool, bool); 4] = [
+            (
+                "sidebar-search",
+                "Search field",
+                "The Search field at the top of the sidebar. Shift Shift opens search either way.",
+                p.sidebar_search,
+                false,
+            ),
+            (
+                "sidebar-monos",
+                "Monos",
+                "The Monos row at the top of the project rail.",
+                p.monos,
+                false,
+            ),
+            (
+                "sidebar-activity",
+                "Activity",
+                "Working agents previewed under the sidebar. Needs Working agents in General.",
+                p.sidebar_activity,
+                !p.working_agents,
+            ),
+            (
+                "compact-session-cards",
+                "Compact session cards",
+                "One line per session in the Focused layout's session list.",
+                p.compact_session_cards,
+                false,
+            ),
+        ];
+        for (id, label, description, on, disabled) in switches {
+            rows.push(self.row(
+                Some(id),
+                false,
+                label,
+                Some(description.into()),
+                vec![
+                    self.toggle(id, label, on, disabled, cx, move |this, on, cx| {
+                        this.update(cx, |p| match id {
+                            "sidebar-search" => p.sidebar_search = on,
+                            "sidebar-monos" => p.monos = on,
+                            "sidebar-activity" => p.sidebar_activity = on,
+                            _ => p.compact_session_cards = on,
+                        })
+                    }),
+                ],
+            ));
+        }
+        self.group(
+            Some("sidebar"),
+            false,
+            "Sidebar",
+            Some(
+                "Where each app sits: on every project's row (it opens as that project's tab), at the top of the sidebar, or in the More menu (⋯ beside Projects). Arrows set the order."
+                    .into(),
+            ),
+            None,
+            rows,
+        )
     }
 
     /// AccentColorPicker: Default plus six presets and a custom color.

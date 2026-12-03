@@ -472,6 +472,24 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "zoom font size bigger smaller ui",
     ),
     (
+        "sidebar-apps",
+        Section::Appearance,
+        "Sidebar apps",
+        "inbox notes automations database api redis project rows top more menu order rail hide",
+    ),
+    (
+        "sidebar-search",
+        Section::Appearance,
+        "Search field",
+        "sidebar search box rail",
+    ),
+    (
+        "compact-session-cards",
+        Section::Appearance,
+        "Compact session cards",
+        "sidebar session list dense focused layout",
+    ),
+    (
         "collapsed-project-rail",
         Section::Appearance,
         "Collapsed project rail",

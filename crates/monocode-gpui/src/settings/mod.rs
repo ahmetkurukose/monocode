@@ -19,7 +19,9 @@ pub(crate) use keymap::apply as apply_keybindings;
 pub(crate) use keymap::{builtin_action, reapply as reapply_keybindings};
 pub(crate) use model::Section;
 pub(crate) use pages::{ACCENTS, command_shortcut, shortcut_label, swatch};
-pub(crate) use preferences::{ModelChoice, Preferences, UI_SCALE_PERCENTS};
+pub(crate) use preferences::{
+    LegacySidebar, ModelChoice, Preferences, SIDEBAR_APPS, SidebarPlace, UI_SCALE_PERCENTS,
+};
 
 /// Whether the explorer, Quick Open and search include the files `.gitignore`
 /// hides (Settings > Appearance > Show excluded files).
@@ -567,6 +569,18 @@ impl SettingsView {
     fn restore_defaults(&mut self, cx: &mut Context<Self>) {
         self.accent_custom_open = false;
         self.update(cx, |p| p.restore_appearance());
+    }
+    /// Scroll to a row on the current page and flash it.
+    pub(crate) fn reveal_setting(&mut self, setting: &'static str, cx: &mut Context<Self>) {
+        let section = self.section;
+        self.go(
+            model::SearchResult {
+                section,
+                setting: Some(setting),
+                label: "",
+            },
+            cx,
+        );
     }
     /// Jump to a search result, on this page or another.
     fn go(&mut self, result: model::SearchResult, cx: &mut Context<Self>) {
