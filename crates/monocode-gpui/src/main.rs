@@ -9,6 +9,7 @@ mod api;
 mod app_log;
 mod app_menu;
 mod arcade;
+mod archive_view;
 mod assets;
 mod automations;
 mod branch_popup;

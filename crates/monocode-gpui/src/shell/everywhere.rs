@@ -193,6 +193,7 @@ impl Shell {
         add("Agent", "Archive Conversation", "archive", || {
             Box::new(ArchiveSession)
         });
+        add("Agent", "Show Archive", "archive", || Box::new(ShowArchive));
         add("Agent", "Previous Conversation", "chevron-up", || {
             Box::new(PreviousSession)
         });

@@ -1,6 +1,5 @@
 //! One file per Settings page, each a port of its SettingsView.tsx function.
 mod appearance;
-mod archive;
 mod browser;
 mod browser_import;
 mod chat;
@@ -48,7 +47,6 @@ impl SettingsView {
             Section::Monos => self.monos_page(cx),
             Section::Plugins => self.plugins_page(cx),
             Section::Inbox => self.inbox_page(cx),
-            Section::Archive => self.archive_page(cx),
             Section::Worktrees => self.worktrees_page(cx),
         }
     }

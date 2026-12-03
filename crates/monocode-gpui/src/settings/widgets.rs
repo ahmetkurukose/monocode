@@ -279,7 +279,6 @@ impl SettingsView {
                     | "monos-enabled"
                     | "rail-monos-pinned"
                     | "mono-menu-bar-icon"
-                    | "show-archived"
             )
         });
         let stacked = narrow && !toggle_only;

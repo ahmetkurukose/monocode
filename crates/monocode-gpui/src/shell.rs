@@ -2,6 +2,7 @@ mod accounts;
 mod actions;
 mod app_commands;
 mod app_views;
+mod archive;
 mod automation_runs;
 mod browse_copilot;
 mod browse_little;
@@ -60,11 +61,11 @@ mod picker_preferences;
 mod pinned_tabs;
 mod plugin_agents;
 mod plugin_terminals;
+mod pr_conflicts;
 mod project_rail;
 mod project_rail_subagents;
 mod project_rail_tree;
 mod project_rail_worktrees;
-mod pr_conflicts;
 mod project_removal;
 mod project_settings;
 mod project_sleep;
@@ -153,6 +154,7 @@ actions!(
         CloseTab,
         CloseAllTabs,
         ArchiveSession,
+        ShowArchive,
         VisitBack,
         VisitForward,
         DismissMenu,
@@ -680,6 +682,8 @@ pub(crate) struct Shell {
     palette: Option<everywhere::PaletteOpen>,
     /// The browser's history window (⌘Y).
     browser_history: Option<browser_history::HistoryOpen>,
+    /// The archive window (a project's "Show archived…").
+    archive: Option<archive::ArchiveOpen>,
     shift_taps: everywhere::ShiftTaps,
     /// Typed into the composer of the next conversation created.
     next_session_draft: Option<String>,
@@ -1128,6 +1132,7 @@ impl Shell {
             saved_everywhere: None,
             palette: None,
             browser_history: None,
+            archive: None,
             shift_taps: Default::default(),
             next_session_draft: None,
             image_lightbox: None,
@@ -5907,6 +5912,9 @@ impl Shell {
                     MenuAction::new("open-project", "Open folder…")
                         .icon("folder-add")
                         .into(),
+                    MenuAction::new("archived-projects", "Archived projects…")
+                        .icon("archive")
+                        .into(),
                 ],
                 230.,
                 MenuStyle::Explorer,
@@ -6154,6 +6162,10 @@ impl Shell {
                 items.extend(self.project_sleep_menu(path, cx));
                 items.extend([
                     MenuItem::Separator,
+                    MenuAction::new("show-archived", "Show archived…")
+                        .icon("archive")
+                        .into(),
+                    MenuItem::Separator,
                     MenuAction::new("archive", "Archive").icon("archive").into(),
                     MenuAction::new("delete", "Delete")
                         .icon("trash")
@@ -6208,6 +6220,9 @@ impl Shell {
             MenuTarget::Folder(folder) => self.run_folder_menu(folder, action, window, cx),
             MenuTarget::ProjectRailAdd => match action {
                 "open-project" => self.open_project(cx),
+                "archived-projects" => {
+                    self.open_archive(None, Some(crate::archive_view::Scope::Projects), window, cx)
+                }
                 _ => {}
             },
             MenuTarget::CompactProjectPicker => {}
@@ -6290,6 +6305,8 @@ impl Shell {
                     self.open_terminal_setup_dialog(path, window, cx);
                 } else if let Some(page) = action.strip_prefix("code-settings:") {
                     self.open_code_settings_page(path, page, window, cx);
+                } else if action == "show-archived" {
+                    self.open_archive(Some(path), None, window, cx);
                 } else if action == "archive" {
                     self.archive_project(&path, window, cx);
                 } else if action == "delete" {
@@ -7974,6 +7991,7 @@ impl Render for Shell {
             window.set_background_appearance(crate::theme::window_backdrop(glass));
         }
         self.sync_settings(cx);
+        self.sync_archive(cx);
         self.sidebar_fraction = match &self.sidebar_slide {
             Some(slide) => {
                 let (fraction, done) = slide.at(std::time::Instant::now());
@@ -8165,6 +8183,9 @@ impl Render for Shell {
             )
             .on_action(cx.listener(|this, _: &ArchiveSession, window, cx| {
                 this.archive_active_session(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowArchive, window, cx| {
+                this.open_archive(None, None, window, cx)
             }))
             .on_action(
                 cx.listener(|this, open: &crate::image_lightbox::Open, window, cx| {
@@ -8509,7 +8530,7 @@ impl Render for Shell {
                     this.close_palette(window, cx);
                     return;
                 }
-                if this.close_browser_history(window, cx) {
+                if this.close_browser_history(window, cx) || this.close_archive(window, cx) {
                     return;
                 }
                 if this.everywhere.is_some() {
@@ -8736,6 +8757,7 @@ impl Render for Shell {
             .children(self.everywhere_modal(window, cx))
             .children(self.palette_modal(window, cx))
             .children(self.browser_history_modal(window, cx))
+            .children(self.archive_modal(window, cx))
             .children(self.git_overlays(window, cx))
             .children(self.pr_conflict_overlay(window))
             .children(self.search_modal(window, cx))

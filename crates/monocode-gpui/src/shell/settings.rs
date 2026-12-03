@@ -1,7 +1,7 @@
 //! The settings surface replaces the rail body and the workspace, preserving
 //! open conversations. Its breadcrumb/actions occupy the inset title bar.
 use super::*;
-use crate::settings::{ArchivedSession, Section, SettingsContext, SettingsEvent, SettingsView};
+use crate::settings::{Section, SettingsContext, SettingsEvent, SettingsView};
 impl Shell {
     /// The scope Settings' "Copy endpoint" hands out (K27): the selected
     /// project, with its focused session, or none outside a project.
@@ -24,19 +24,6 @@ impl Shell {
     }
 
     fn settings_context(&self, cx: &App) -> SettingsContext {
-        let mut archived: Vec<_> = self
-            .order
-            .iter()
-            .map(|&id| self.session_metadata(id, cx).summary)
-            .filter(|s| s.archived && s.cwd == self.workspace.project)
-            .map(|s| ArchivedSession {
-                id: s.id,
-                title: s.title.clone(),
-                provider: s.provider.clone(),
-                updated_at: s.updated_at,
-            })
-            .collect();
-        archived.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         let mut catalogs = HashMap::new();
         let active = self
             .monos
@@ -132,13 +119,6 @@ impl Shell {
                     .contains(&monocode_core::files::path_key(&self.workspace.project)),
             cwd: self.workspace.project.clone(),
             project_label: self.project_label(&self.workspace.project),
-            archived,
-            archived_projects: self
-                .workspace
-                .archived_projects
-                .iter()
-                .map(|path| (path.clone(), self.project_label(path)))
-                .collect(),
             projects: self
                 .workspace
                 .projects
@@ -225,22 +205,6 @@ impl Shell {
                     this.persist(cx);
                     this.invalidate_chrome(cx);
                     cx.notify();
-                }
-                SettingsEvent::OpenSession(id) => {
-                    this.close_settings(window, cx);
-                    this.open(*id, window, cx);
-                }
-                SettingsEvent::Archive(id, archived) => {
-                    if this.session_summaries.contains_key(id)
-                        && this.session_metadata(*id, cx).summary.archived != *archived
-                    {
-                        this.toggle_archive(*id, cx);
-                    }
-                }
-                SettingsEvent::Delete(id) => this.delete_from_settings(*id, window, cx),
-                SettingsEvent::UnarchiveProject(path) => this.unarchive_project(path, cx),
-                SettingsEvent::DeleteProject(path) => {
-                    this.confirm_delete_project(path.clone(), window, cx)
                 }
                 SettingsEvent::CreateWorktree(project) => this.open_create_worktree_dialog(
                     project.clone(),
@@ -434,24 +398,6 @@ impl Shell {
         })
         .detach();
     }
-    fn delete_from_settings(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = window.prompt(
-            gpui::PromptLevel::Warning,
-            "Delete this conversation permanently?",
-            Some("Its messages and saved settings will be removed."),
-            &["Delete", "Cancel"],
-            cx,
-        );
-        cx.spawn(async move |this, cx| {
-            if prompt.await != Ok(0) {
-                return;
-            }
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.delete_session(id, window, cx);
-            });
-        })
-        .detach();
-    }
 }
 fn this_update(this: &mut Shell, cx: &mut Context<Shell>) {
     this.invalidate_chrome(cx);
@@ -591,7 +537,6 @@ mod tests {
             "settings-nav-monos",
             "settings-nav-plugins",
             "settings-nav-inbox",
-            "settings-nav-archive",
             "settings-nav-worktrees",
         ]) {
             let bounds = visual.debug_bounds(selector).unwrap();

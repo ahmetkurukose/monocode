@@ -21,7 +21,6 @@ pub(crate) enum Section {
     Monos,
     Plugins,
     Inbox,
-    Archive,
     Worktrees,
 }
 
@@ -48,14 +47,11 @@ pub(crate) const GROUPS: [(&str, &[Section]); 3] = [
             Section::Monos,
         ],
     ),
-    (
-        "Workspace",
-        &[Section::Inbox, Section::Archive, Section::Worktrees],
-    ),
+    ("Workspace", &[Section::Inbox, Section::Worktrees]),
 ];
 
 impl Section {
-    pub(crate) const ALL: [Section; 15] = [
+    pub(crate) const ALL: [Section; 14] = [
         Section::General,
         Section::Integrations,
         Section::Appearance,
@@ -69,7 +65,6 @@ impl Section {
         Section::Monos,
         Section::Plugins,
         Section::Inbox,
-        Section::Archive,
         Section::Worktrees,
     ];
     pub(crate) fn id(self) -> &'static str {
@@ -87,7 +82,6 @@ impl Section {
             Section::Monos => "monos",
             Section::Plugins => "plugins",
             Section::Inbox => "inbox",
-            Section::Archive => "archive",
             Section::Worktrees => "worktrees",
         }
     }
@@ -106,7 +100,6 @@ impl Section {
             Section::Monos => "Monos",
             Section::Plugins => "Plugins",
             Section::Inbox => "Inbox",
-            Section::Archive => "Archive",
             Section::Worktrees => "Worktrees",
         }
     }
@@ -145,7 +138,6 @@ impl Section {
                 "Themes and other additions from plugins: what each may do, turning them on and off, and installing them."
             }
             Section::Inbox => "Notification preferences for each project's Inbox.",
-            Section::Archive => "Projects and conversations you have archived.",
             Section::Worktrees => "Manage additional worktrees for each project.",
         }
     }
@@ -178,7 +170,6 @@ impl Section {
                 "plugin extension addon theme install development folder dracula excalidraw approve enable disable"
             }
             Section::Inbox => "notifications mute resume sounds banners reminders",
-            Section::Archive => "archived restore delete hidden",
             Section::Worktrees => "git branch worktree working copy project create delete",
         }
     }
@@ -198,7 +189,6 @@ impl Section {
             Section::Monos => "ghost",
             Section::Plugins => "package",
             Section::Inbox => "inbox-hi",
-            Section::Archive => "archive",
             Section::Worktrees => "folder-tree",
         }
     }
@@ -687,12 +677,6 @@ pub(crate) const INDEX: &[(&str, Section, &str, &str)] = &[
         "Linear",
         "api key issues teams connect",
     ),
-    (
-        "show-archived",
-        Section::Archive,
-        "Show archived in the sidebar",
-        "hidden conversations list",
-    ),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -794,11 +778,11 @@ mod tests {
                 .iter()
                 .any(|r| r.setting == Some("workspace-theme"))
         );
-        let pages = search("archive", "Wayland");
+        let pages = search("worktrees", "Wayland");
         assert!(
             pages
                 .iter()
-                .any(|r| r.section == Section::Archive && r.setting.is_none())
+                .any(|r| r.section == Section::Worktrees && r.setting.is_none())
         );
     }
 }

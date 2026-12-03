@@ -42,15 +42,6 @@ use gpui::{
 };
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
-/// A session the Archive page lists.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ArchivedSession {
-    pub id: i64,
-    pub title: String,
-    pub provider: String,
-    pub updated_at: u64,
-}
-
 /// What Settings shows about the workspace around it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SettingsContext {
@@ -65,9 +56,6 @@ pub(crate) struct SettingsContext {
     /// may go into.
     pub browser_project_isolated: bool,
     pub project_label: String,
-    pub archived: Vec<ArchivedSession>,
-    /// Projects archived from the rail, as (path, label).
-    pub archived_projects: Vec<(String, String)>,
     /// Projects the Worktrees, Providers and Inbox pages offer.
     pub projects: Vec<(String, String)>,
     pub sessions: Vec<(i64, String, bool)>,
@@ -101,8 +89,6 @@ impl PartialEq for SettingsContext {
             && self.browser_scope == other.browser_scope
             && self.browser_project_isolated == other.browser_project_isolated
             && self.project_label == other.project_label
-            && self.archived == other.archived
-            && self.archived_projects == other.archived_projects
             && self.projects == other.projects
             && self.sessions == other.sessions
             && self.quick_error == other.quick_error
@@ -131,11 +117,6 @@ pub(crate) enum SettingsEvent {
     IntegrationsChanged,
     Changed(Box<Preferences>),
     Section(Section),
-    OpenSession(i64),
-    Archive(i64, bool),
-    Delete(i64),
-    UnarchiveProject(String),
-    DeleteProject(String),
     ChooseBackground,
     /// Settings › Worktrees "Create worktree": the Create Worktree dialog for this project.
     CreateWorktree(String),
