@@ -2452,12 +2452,13 @@ impl Inbox {
     }
 
     fn diff_view(&self, cx: &mut Context<Self>) -> AnyElement {
-        let has_commits = self.commits.len() > 1;
+        // The tree stays up for a single changed file too, so the review
+        // looks the same whatever the pull request's size.
         let tree = self
             .scope_diff()
-            .filter(|diff| diff.files.len() > 1 || (has_commits && !diff.files.is_empty()))
+            .filter(|diff| !diff.files.is_empty())
             .map(|diff| self.diff_tree(diff, cx));
-        let commits = has_commits.then(|| self.commit_dropdown(cx));
+        let commits = (self.commits.len() > 1).then(|| self.commit_dropdown(cx));
         let sidebar = (tree.is_some() || commits.is_some()).then(|| {
             div()
                 .id("inbox-diff-sidebar")
