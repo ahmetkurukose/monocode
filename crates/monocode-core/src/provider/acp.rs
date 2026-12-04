@@ -46,6 +46,8 @@ pub(super) struct State {
     notices: Vec<Event>,
     stale_model: Option<String>,
     mode: Option<&'static str>,
+    /// The subagents an Antigravity turn started and still waits on.
+    subagents: Vec<BackgroundTask>,
 }
 
 /// Antigravity ships its ACP server two ways: the standalone
@@ -1063,6 +1065,13 @@ impl Protocol {
                     if self.active_compaction.is_some() {
                         self.compaction(None, ToolState::Completed, &mut events);
                     }
+                    // The answer came, so every subagent has reported.
+                    for task in std::mem::take(&mut self.acp.subagents) {
+                        if let Some(call) = self.tools.get_mut(&task.id) {
+                            call.state = ToolState::Completed;
+                            events.push(Event::Tool(call.clone()));
+                        }
+                    }
                 }
                 if self.request.kind == Kind::Hermes
                     && !self.acp.background.is_empty()
@@ -1124,6 +1133,12 @@ impl Protocol {
                     return;
                 };
                 let is_new = !self.tools.contains_key(id);
+                // `agy acp` reports `invoke_subagent` completed once the
+                // subagent has started, and nothing when it finishes: the
+                // turn stays open until every subagent has reported back.
+                let subagent = self.request.kind == Kind::Antigravity
+                    && tool["name"] == "invoke_subagent"
+                    && !matches!(tool["status"].as_str(), Some("failed" | "cancelled"));
                 if let Some(kind) = tool["kind"].as_str() {
                     self.acp.tool_kinds.insert(id.into(), kind.into());
                 }
@@ -1181,6 +1196,34 @@ impl Protocol {
                     .values()
                     .any(|dispatch| dispatch.call_id == id)
                 {
+                    call.state = ToolState::Running;
+                }
+                if subagent {
+                    let input = tool.get("rawInput").unwrap_or(&tool["args"]);
+                    let text = |key: &str| {
+                        (input[key].as_str().map(str::trim))
+                            .filter(|text| !text.is_empty())
+                            .map(str::to_owned)
+                    };
+                    let run = crate::tool::tasks::AgentRun {
+                        name: text("Role"),
+                        agent_type: text("TypeName").filter(|kind| kind != "self"),
+                        brief: text("Prompt").unwrap_or_default(),
+                        ..Default::default()
+                    };
+                    if !self.acp.subagents.iter().any(|task| task.id == id) {
+                        self.acp.subagents.push(BackgroundTask {
+                            id: id.into(),
+                            description: run.display_name(),
+                            agent: true,
+                            command: None,
+                            started_at: crate::time::now_ms(),
+                            tool_use_id: Some(id.into()),
+                            parent: None,
+                        });
+                        events.push(Event::Background(self.acp.subagents.clone()));
+                    }
+                    call.panel = Some(crate::tool::tasks::Panel::Agent(run));
                     call.state = ToolState::Running;
                 }
                 events.push(Event::Tool(call.clone()));
@@ -2044,6 +2087,62 @@ mod tests {
         assert!(!events
             .iter()
             .any(|event| matches!(event, Event::Context { .. })));
+        assert_eq!(events.last(), Some(&Event::Done));
+    }
+    #[test]
+    fn antigravity_subagents_run_until_the_turn_answers() {
+        let mut p = protocol(Kind::Antigravity);
+        let (sent, ..) = agy_turn(&mut p);
+        let call = |id: &str, role: &str, status: &str| {
+            json!({"method":"session/update","params":{"sessionId":"s","update":{
+                "sessionUpdate": if status == "in_progress" { "tool_call" } else { "tool_call_update" },
+                "toolCallId":id,"name":"invoke_subagent","status":status,"kind":"other",
+                "title":"Run invoke_subagent",
+                "rawInput":{"Prompt":"Scan the certificates. Then report.","Role":role,"TypeName":"self"}
+            }}})
+        };
+        let mut out = Vec::new();
+        let listed = |events: &[Event]| {
+            events.iter().rev().find_map(|event| match event {
+                Event::Background(tasks) => Some(
+                    (tasks.iter())
+                        .map(|task| task.description.clone())
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+        };
+        let events = p
+            .frame(call("a", "Crypto inventory", "in_progress"), &mut out)
+            .unwrap();
+        assert_eq!(listed(&events), Some(vec!["Crypto inventory".to_string()]));
+        // Started is all the server says: the subagent is still running.
+        let events = p
+            .frame(call("a", "Crypto inventory", "completed"), &mut out)
+            .unwrap();
+        assert_eq!(listed(&events), None);
+        assert_eq!(p.tools["a"].state, ToolState::Running);
+        assert!(matches!(
+            p.tools["a"].panel(),
+            Some(crate::tool::tasks::Panel::Agent(run)) if run.title() == "Crypto inventory"
+        ));
+        let events = p.frame(call("b", "", "in_progress"), &mut out).unwrap();
+        assert_eq!(
+            listed(&events),
+            Some(vec![
+                "Crypto inventory".to_string(),
+                "Scan the certificates.".to_string()
+            ])
+        );
+        let prompt = sent.last().unwrap();
+        let events = p
+            .frame(
+                json!({"id":prompt["id"],"result":{"stopReason":"end_turn"}}),
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(p.tools["a"].state, ToolState::Completed);
+        assert_eq!(p.tools["b"].state, ToolState::Completed);
         assert_eq!(events.last(), Some(&Event::Done));
     }
     #[test]
