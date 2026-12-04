@@ -1,5 +1,6 @@
 //! Subscription usage, ported from rateLimits.ts and the earlier desktop app.
 //! Blocking probes belong on a worker. Credentials are read only, never rotated.
+mod antigravity;
 pub(crate) mod claude;
 mod devin;
 mod opencode;
@@ -157,18 +158,23 @@ impl Limit {
 pub struct FetchError {
     pub message: String,
     pub unavailable: bool,
+    /// What the footer says in place of "not connected", when the provider
+    /// has something more exact to say.
+    pub label: Option<&'static str>,
 }
 impl FetchError {
     fn unavailable(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             unavailable: true,
+            label: None,
         }
     }
     fn failed(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             unavailable: false,
+            label: None,
         }
     }
 }
@@ -183,6 +189,9 @@ pub fn fetch_for(
 ) -> Result<Snapshot, FetchError> {
     if kind == Kind::Devin {
         return fetch_devin();
+    }
+    if kind == Kind::Antigravity {
+        return antigravity::fetch();
     }
     if kind == Kind::OpenCode {
         return fetch_opencode();

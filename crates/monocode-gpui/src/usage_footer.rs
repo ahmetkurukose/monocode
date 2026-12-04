@@ -518,11 +518,20 @@ impl UsageFooter {
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(content(0.65))
                                 .child(if loading {
-                                    "Loading usage…"
-                                } else if state.error.as_ref().is_some_and(|e| e.unavailable) {
-                                    "Not connected"
+                                    "Loading usage…".to_owned()
                                 } else {
-                                    "Usage unavailable"
+                                    // The chip's own words, as a heading.
+                                    let label = match &state.error {
+                                        Some(error) if error.unavailable => {
+                                            error.label.unwrap_or("not connected")
+                                        }
+                                        _ => "usage unavailable",
+                                    };
+                                    let mut heading = label.to_owned();
+                                    if let Some(first) = heading.get_mut(..1) {
+                                        first.make_ascii_uppercase();
+                                    }
+                                    heading
                                 }),
                         )
                         .children(state.error.as_ref().map(|error| {
@@ -947,8 +956,8 @@ impl Render for UsageFooter {
                 .join(" · ")
         } else if state.fetching || state.error.is_none() {
             "···".into()
-        } else if state.error.as_ref().is_some_and(|e| e.unavailable) {
-            "not connected".into()
+        } else if let Some(error) = state.error.as_ref().filter(|e| e.unavailable) {
+            error.label.unwrap_or("not connected").into()
         } else {
             "usage unavailable".into()
         };
@@ -1181,12 +1190,14 @@ mod tests {
         state.complete(Err(FetchError {
             message: "Offline".into(),
             unavailable: false,
+            label: None,
         }));
         assert!(state.snapshot.is_some());
         assert!(!state.fetching);
         state.complete(Err(FetchError {
             message: "Signed out".into(),
             unavailable: true,
+            label: None,
         }));
         assert!(state.snapshot.is_none());
         state.complete(Ok(Snapshot::default()));
