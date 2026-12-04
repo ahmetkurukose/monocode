@@ -56,6 +56,40 @@ pub(super) fn antigravity_standalone(binary: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("par"))
 }
 
+const EFFORT_ORDER: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// The thinking levels `agy acp` accepts for `model`, lowest first. Its
+/// `thought_level` option lists only the current model's; every pair it
+/// accepts is in `availableModels` as `<model>-<level>`. `None` when the
+/// server lists no models, as the standalone server does.
+pub(crate) fn antigravity_levels(setup: &Value, model: &str) -> Option<Vec<String>> {
+    let models = setup["models"]["availableModels"]
+        .as_array()
+        .filter(|models| !models.is_empty())?;
+    let offered = |level: &str| {
+        models.iter().any(|row| {
+            row["modelId"]
+                .as_str()
+                .and_then(|id| id.strip_prefix(model))
+                .and_then(|rest| rest.strip_prefix('-'))
+                == Some(level)
+        })
+    };
+    Some(
+        EFFORT_ORDER
+            .iter()
+            .filter(|level| offered(level))
+            .map(|level| (*level).into())
+            .collect(),
+    )
+}
+/// The level an Antigravity model runs at when the user picked none. The
+/// server keeps whatever level the session had before, so a turn sets this
+/// one and the picker shows it.
+pub(crate) fn antigravity_default_level(levels: &[String]) -> Option<String> {
+    nearest_effort("medium", levels)
+}
+
 pub(super) fn configure(command: &mut Command, request: &Request) -> Result<(), String> {
     let settings = &request.settings;
     match request.kind {
@@ -348,6 +382,13 @@ impl Protocol {
                 stdin,
             )
         } else {
+            if self.compact && self.request.kind == Kind::Antigravity {
+                // `agy acp` compacts on its `/compact` command and says
+                // nothing until the prompt returns.
+                let mut events = Vec::new();
+                self.compaction(None, ToolState::Running, &mut events);
+                self.acp.notices.append(&mut events);
+            }
             self.acp_send(
                 Stage::Prompt,
                 "session/prompt",
@@ -507,34 +548,17 @@ impl Protocol {
         }
         Ok(())
     }
-    /// `agy acp` opens and resumes every session on its default model and
-    /// never sends `current_model_update`, so the model that runs is the one
-    /// its config options settle on: `<model>-<thought_level>`.
-    fn antigravity_model(&self, events: &mut Vec<Event>) {
+    /// `agy acp` never sends `current_model_update`, so the model that runs
+    /// is the one its config options settle on. Its `currentModelId` names a
+    /// model and thinking level pair, which the catalog does not list.
+    fn antigravity_model(&self) -> Option<String> {
         if self.request.kind != Kind::Antigravity {
-            return;
+            return None;
         }
-        let setup = &self.acp.setup;
-        let current = |id: &str| {
-            setup["configOptions"]
-                .as_array()?
-                .iter()
-                .find(|option| config_id(option) == id)?["currentValue"]
-                .as_str()
-        };
-        let Some(model) = current("model") else {
-            return;
-        };
-        let listed = |id: &str| {
-            setup["models"]["availableModels"]
-                .as_array()
-                .is_some_and(|models| models.iter().any(|m| m["modelId"] == id))
-        };
-        let model = current("thought_level")
-            .map(|level| format!("{model}-{level}"))
-            .filter(|id| listed(id))
-            .unwrap_or_else(|| model.into());
-        events.push(Event::Model(model));
+        (self.acp.setup["configOptions"].as_array()?.iter())
+            .find(|option| config_id(option) == "model")?["currentValue"]
+            .as_str()
+            .map(str::to_owned)
     }
     fn acp_settings(&mut self, setup: &Value) {
         let kind = self.request.kind;
@@ -555,6 +579,23 @@ impl Protocol {
         }
         if kind == Kind::Hermes {
             selected.retain(|id, _| id == "effort");
+        }
+        if kind == Kind::Antigravity
+            && !selected.contains_key("effort")
+            && !selected.contains_key("reasoning")
+        {
+            // A model saved as `<model>-<level>` keeps that level.
+            let level = self.antigravity_model().and_then(|model| {
+                let levels = antigravity_levels(setup, &model)?;
+                (self.request.model.as_deref())
+                    .and_then(|id| id.strip_prefix(model.as_str())?.strip_prefix('-'))
+                    .filter(|level| levels.iter().any(|offered| offered == level))
+                    .map(str::to_owned)
+                    .or_else(|| antigravity_default_level(&levels))
+            });
+            if let Some(level) = level {
+                selected.insert("effort".into(), level);
+            }
         }
         if kind == Kind::Grok {
             if let Some(effort) = selected
@@ -591,7 +632,8 @@ impl Protocol {
             if matches!(config_id, "provider" | "model" | "mode") || !resolved.insert(config_id) {
                 continue;
             }
-            if kind == Kind::Devin {
+            // These servers fail a value the current model does not offer.
+            if matches!(kind, Kind::Devin | Kind::Antigravity) && option["type"] != "boolean" {
                 let mut choices = Vec::new();
                 config_choices(&option["options"], &mut choices);
                 if !choices.is_empty() && !choices.contains(&value) {
@@ -689,12 +731,25 @@ impl Protocol {
                 }
                 // Grok/fx tolerate unsupported configuration methods; broken
                 // transports and request timeouts still retire the child.
-                if matches!(kind, Kind::Grok | Kind::Fx)
+                // Antigravity rejects a model or level it stopped offering;
+                // the turn then runs on what the session has. A mode it
+                // rejects still fails the turn: the mode carries the access.
+                let tolerated = match kind {
+                    Kind::Grok | Kind::Fx => true,
+                    Kind::Antigravity => method == "session/set_config_option",
+                    _ => false,
+                };
+                if tolerated
                     && !timed_out
                     && !["timed out", "not running", "exited", "closed", "pipe"]
                         .iter()
                         .any(|marker| detail.to_lowercase().contains(marker))
                 {
+                    if kind == Kind::Antigravity {
+                        self.acp
+                            .notices
+                            .push(Event::Status(format!("Antigravity: {detail}")));
+                    }
                     return self.acp_next(stdin);
                 }
             }
@@ -850,6 +905,7 @@ impl Protocol {
         }
         if let Some(error) = v.get("error").filter(|error| !error.is_null()) {
             self.acp_failure(error, false, stdin)?;
+            events.append(&mut self.acp.notices);
             return Ok(events);
         }
         let Some(result) = v.get("result") else {
@@ -959,8 +1015,12 @@ impl Protocol {
                 } else {
                     self.acp.setup = result.clone();
                     events.push(Event::SessionId(self.acp.session.clone()));
-                    if let Some(model) = result["models"]["currentModelId"].as_str() {
-                        events.push(Event::Model(model.into()));
+                    if let Some(model) = self.antigravity_model().or_else(|| {
+                        result["models"]["currentModelId"]
+                            .as_str()
+                            .map(str::to_owned)
+                    }) {
+                        events.push(Event::Model(model));
                     }
                     self.acp_options(result)?;
                     self.acp_next(stdin)?;
@@ -968,8 +1028,14 @@ impl Protocol {
             }
             Stage::Configure => {
                 if result["configOptions"].is_array() {
+                    let before = self.antigravity_model();
                     self.acp.setup["configOptions"] = result["configOptions"].clone();
-                    self.antigravity_model(&mut events);
+                    let model = self.antigravity_model();
+                    events.extend(
+                        model
+                            .filter(|model| before.as_ref() != Some(model))
+                            .map(Event::Model),
+                    );
                 }
                 self.acp_next(stdin)?;
             }
@@ -984,6 +1050,19 @@ impl Protocol {
                         self.request.kind.label(),
                         result["stopReason"].as_str().unwrap_or("")
                     ));
+                }
+                if self.request.kind == Kind::Antigravity {
+                    // The turn's token counts come with its result.
+                    if result["usage"].is_object() {
+                        let mut usage = Vec::new();
+                        usage_events(&json!({"usage":result["usage"]}), &mut usage);
+                        events.extend(
+                            (usage.into_iter()).filter(|event| matches!(event, Event::Metrics(_))),
+                        );
+                    }
+                    if self.active_compaction.is_some() {
+                        self.compaction(None, ToolState::Completed, &mut events);
+                    }
                 }
                 if self.request.kind == Kind::Hermes
                     && !self.acp.background.is_empty()
@@ -1119,8 +1198,14 @@ impl Protocol {
             }
             "config_option_update" | "config_options_update" => {
                 if update["configOptions"].is_array() {
+                    let before = self.antigravity_model();
                     self.acp.setup["configOptions"] = update["configOptions"].clone();
-                    self.antigravity_model(events);
+                    let model = self.antigravity_model();
+                    events.extend(
+                        model
+                            .filter(|model| before.as_ref() != Some(model))
+                            .map(Event::Model),
+                    );
                 }
             }
             "plan" => {
@@ -1263,7 +1348,7 @@ fn config_choices(options: &Value, choices: &mut Vec<String>) {
     }
 }
 fn nearest_effort(value: &str, choices: &[String]) -> Option<String> {
-    let order = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+    let order = EFFORT_ORDER;
     let requested = order.iter().position(|effort| *effort == value)?;
     order
         .iter()
@@ -1387,10 +1472,18 @@ fn usage_events(update: &Value, events: &mut Vec<Event>) {
     let output = meta["cognition.ai/outputTokens"]
         .as_u64()
         .or_else(|| number(&["outputTokens", "output_tokens"]));
-    let read = meta["cognition.ai/cachedReadTokens"]
-        .as_u64()
-        .or_else(|| number(&["cacheReadTokens", "cache_read_input_tokens"]));
-    let write = number(&["cacheWriteTokens", "cache_creation_input_tokens"]);
+    let read = meta["cognition.ai/cachedReadTokens"].as_u64().or_else(|| {
+        number(&[
+            "cacheReadTokens",
+            "cachedReadTokens",
+            "cache_read_input_tokens",
+        ])
+    });
+    let write = number(&[
+        "cacheWriteTokens",
+        "cachedWriteTokens",
+        "cache_creation_input_tokens",
+    ]);
     let used = number(&["totalTokens", "used", "usedTokens", "used_tokens"])
         .or_else(|| input.zip(output).map(|(i, o)| i + o));
     let window = number(&[
@@ -1768,35 +1861,190 @@ mod tests {
         let standalone = args("/home/me/.local/share/agy-acp/agy_acp_server.par");
         assert!(!standalone.contains(&"acp".to_string()));
     }
+    /// The options `agy acp` reports: Neon alone offers xhigh, and the
+    /// Orchestrator offers no level at all.
+    fn agy_options(model: &str, level: &str) -> Value {
+        let levels: &[&str] = match model {
+            "neon" => &["low", "medium", "high", "xhigh"],
+            "pro" => &["low", "high"],
+            _ => &["low", "medium", "high"],
+        };
+        let levels: Vec<_> = levels.iter().map(|l| json!({"value":l})).collect();
+        let mut options = vec![
+            json!({"id":"model","category":"model","currentValue":model,"options":[
+                {"value":"carbon"},{"value":"neon"},{"value":"pro"},{"value":"orchestrator"}
+            ]}),
+        ];
+        if model != "orchestrator" {
+            options.push(json!({"id":"thought_level","category":"thought_level","currentValue":level,"options":levels}));
+        }
+        json!(options)
+    }
+    /// Opens a session on Carbon at medium and answers what the turn sets
+    /// the way the server does, up to the prompt: every request sent, the
+    /// events, and the model and level the session ends on.
+    fn agy_turn(p: &mut Protocol) -> (Vec<Value>, Vec<Event>, String, String) {
+        let mut out = Vec::new();
+        p.acp_session(&mut out).unwrap();
+        let pairs: Vec<_> = [
+            "carbon-medium",
+            "carbon-high",
+            "carbon-low",
+            "neon-high",
+            "neon-xhigh",
+            "neon-medium",
+            "neon-low",
+            "pro-low",
+            "pro-high",
+            "orchestrator",
+        ]
+        .iter()
+        .map(|id| json!({"modelId":id}))
+        .collect();
+        let (mut model, mut level) = ("carbon".to_string(), "medium".to_string());
+        let mut result = json!({
+            "sessionId":"s",
+            "models":{"currentModelId":"carbon-medium","availableModels":pairs},
+            "modes":{"availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"plan"}]},
+            "configOptions":agy_options(&model, &level)
+        });
+        let (mut sent, mut events) = (Vec::new(), Vec::new());
+        loop {
+            let request = last(&mut out);
+            sent.push(request.clone());
+            if request["method"] == "session/prompt" {
+                return (sent, events, model, level);
+            }
+            events.extend(
+                p.frame(json!({"id":request["id"],"result":result}), &mut out)
+                    .unwrap(),
+            );
+            let next = last(&mut out);
+            let value = next["params"]["value"].as_str().unwrap_or("");
+            match next["params"]["configId"].as_str() {
+                Some("model") => {
+                    // A pair sets both, as the server does.
+                    let (base, pinned) = match value.rsplit_once('-') {
+                        Some((base, pinned)) => (base, Some(pinned)),
+                        None => (value, None),
+                    };
+                    model = base.into();
+                    level = pinned.unwrap_or(&level).into();
+                }
+                Some("thought_level") => level = value.into(),
+                _ => {}
+            }
+            result = if next["method"] == "session/set_config_option" {
+                json!({"configOptions":agy_options(&model, &level)})
+            } else {
+                json!({})
+            };
+            out = serde_json::to_vec(&next).unwrap();
+        }
+    }
+    fn agy_asked(sent: &[Value], config: &str) -> Option<String> {
+        (sent.iter())
+            .find(|request| request["params"]["configId"] == config)
+            .and_then(|request| request["params"]["value"].as_str().map(str::to_owned))
+    }
     #[test]
     fn antigravity_reports_the_model_its_config_settles_on() {
         let mut p = protocol(Kind::Antigravity);
-        p.request.model = Some("gemini-4-hydrogen".into());
-        p.request.settings.effort = Some("high".into());
-        let mut out = Vec::new();
-        p.acp_session(&mut out).unwrap();
-        let options = |model: &str, level: &str| {
-            json!([
-                {"id":"model","category":"model","currentValue":model,"options":[{"value":"gemini-4-carbon"},{"value":"gemini-4-hydrogen"}]},
-                {"id":"thought_level","category":"thought_level","currentValue":level,"options":[{"value":"medium"},{"value":"high"}]}
-            ])
+        p.request.model = Some("neon".into());
+        p.request.settings.effort = Some("xhigh".into());
+        let (sent, events, model, level) = agy_turn(&mut p);
+        // The catalog lists models, not the pairs `currentModelId` names.
+        let models: Vec<_> = (events.iter())
+            .filter(|event| matches!(event, Event::Model(_)))
+            .collect();
+        assert_eq!(models.first(), Some(&&Event::Model("carbon".into())));
+        assert_eq!(models.last(), Some(&&Event::Model("neon".into())));
+        assert_eq!(agy_asked(&sent, "model").as_deref(), Some("neon"));
+        assert_eq!((model.as_str(), level.as_str()), ("neon", "xhigh"));
+    }
+    #[test]
+    fn antigravity_sends_a_level_the_model_offers() {
+        let turn = |model: &str, effort: Option<&str>| {
+            let mut p = protocol(Kind::Antigravity);
+            p.request.model = Some(model.into());
+            p.request.settings.effort = effort.map(str::to_owned);
+            let (sent, _, _, level) = agy_turn(&mut p);
+            (agy_asked(&sent, "thought_level"), level)
         };
-        let new = last(&mut out);
-        let events = p.frame(json!({"id":new["id"],"result":{
-            "sessionId":"s",
-            "models":{"currentModelId":"gemini-4-carbon-medium","availableModels":[
-                {"modelId":"gemini-4-carbon-medium"},{"modelId":"gemini-4-hydrogen-medium"},{"modelId":"gemini-4-hydrogen-high"}
-            ]},
-            "configOptions":options("gemini-4-carbon","medium")
-        }}), &mut out).unwrap();
-        assert!(events.contains(&Event::Model("gemini-4-carbon-medium".into())));
-        let model = last(&mut out);
-        assert_eq!(model["params"]["value"], "gemini-4-hydrogen");
-        p.frame(json!({"id":model["id"],"result":{"configOptions":options("gemini-4-hydrogen","medium")}}), &mut out).unwrap();
-        let level = last(&mut out);
-        assert_eq!(level["params"]["configId"], "thought_level");
-        let events = p.frame(json!({"id":level["id"],"result":{"configOptions":options("gemini-4-hydrogen","high")}}), &mut out).unwrap();
-        assert_eq!(events, vec![Event::Model("gemini-4-hydrogen-high".into())]);
+        // Only Neon offers xhigh: the nearest level stands in elsewhere.
+        assert_eq!(turn("carbon", Some("xhigh")).1, "high");
+        assert_eq!(turn("pro", Some("medium")).1, "low");
+        assert_eq!(turn("neon", Some("xhigh")).1, "xhigh");
+        // No pick runs the level the picker shows; one already set is not resent.
+        assert_eq!(turn("pro", None), (Some("low".into()), "low".into()));
+        assert_eq!(turn("neon", None), (None, "medium".into()));
+        // A model saved as a pair keeps its level.
+        assert_eq!(turn("neon-xhigh", None), (None, "xhigh".into()));
+        assert_eq!(turn("orchestrator", Some("high")).0, None);
+    }
+    #[test]
+    fn antigravity_keeps_the_turn_when_an_option_is_rejected() {
+        let open = |p: &mut Protocol, out: &mut Vec<u8>| {
+            p.acp_session(out).unwrap();
+            let new = last(out);
+            p.frame(json!({"id":new["id"],"result":{
+                "sessionId":"s",
+                "modes":{"availableModes":[{"id":"default"},{"id":"accept-edits"},{"id":"plan"}]},
+                "configOptions":agy_options("carbon","medium")
+            }}), out).unwrap();
+            last(out)
+        };
+        let rejected =
+            |id: &Value| json!({"id":id,"error":{"code":-32602,"message":"Unknown model"}});
+        let mut p = protocol(Kind::Antigravity);
+        p.request.model = Some("retired".into());
+        let mut out = Vec::new();
+        let sent = open(&mut p, &mut out);
+        assert_eq!(sent["params"]["value"], "retired");
+        let events = p.frame(rejected(&sent["id"]), &mut out).unwrap();
+        assert_eq!(
+            events,
+            vec![Event::Status("Antigravity: Unknown model".into())]
+        );
+        assert_eq!(last(&mut out)["method"], "session/set_mode");
+        // The mode carries the access the user chose: without it the turn stops.
+        let mut p = protocol(Kind::Antigravity);
+        p.request.settings.plan = true;
+        let mut out = Vec::new();
+        let sent = open(&mut p, &mut out);
+        assert_eq!(sent["params"]["modeId"], "plan");
+        assert!(p.frame(rejected(&sent["id"]), &mut out).is_err());
+    }
+    #[test]
+    fn antigravity_turns_report_their_tokens_and_compact_on_command() {
+        let mut p = protocol(Kind::Antigravity);
+        p.compact = true;
+        p.request.prompt = "/compact".into();
+        let (sent, events, ..) = agy_turn(&mut p);
+        let prompt = sent.last().unwrap();
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "/compact");
+        let compaction = |events: &[Event], state| {
+            events.iter().any(
+                |event| matches!(event, Event::Tool(tool) if tool.is_compaction() && tool.state == state),
+            )
+        };
+        assert!(compaction(&events, ToolState::Running));
+        let events = p.frame(json!({"id":prompt["id"],"result":{"stopReason":"end_turn","usage":{
+            "inputTokens":100,"outputTokens":20,"cachedReadTokens":300,"cachedWriteTokens":0,"totalTokens":420
+        }}}), &mut Vec::new()).unwrap();
+        assert!(compaction(&events, ToolState::Completed));
+        assert!(events.contains(&Event::Metrics(TurnMetrics {
+            input_tokens: 100,
+            output_tokens: 20,
+            cache_read_tokens: 300,
+            cache_write_tokens: 0,
+            cache_hit_percent: Some(75.),
+        })));
+        // The context meter follows `usage_update`, not the turn's sum.
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, Event::Context { .. })));
+        assert_eq!(events.last(), Some(&Event::Done));
     }
     #[test]
     fn antigravity_picks_a_mode_the_server_offers() {

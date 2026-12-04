@@ -100,7 +100,7 @@ impl Kind {
             Self::Cursor => "Cursor CLI",
             Self::Grok => "Grok Build CLI",
             Self::OpenCode => "OpenCode CLI",
-            Self::Antigravity => "Antigravity ACP server (agy_acp_server.par)",
+            Self::Antigravity => "Antigravity CLI",
             Self::Pi => "Pi CLI",
             Self::Omp => "omp CLI",
             Self::Fx => "fx CLI",
@@ -122,7 +122,13 @@ impl Kind {
             Self::Devin => Some("irm https://static.devin.ai/cli/setup.ps1 | iex"),
             #[cfg(not(windows))]
             Self::Devin => Some("curl -fsSL https://cli.devin.ai/install.sh | bash"),
-            Self::Codex | Self::Claude | Self::Cursor | Self::OpenCode | Self::Antigravity => None,
+            #[cfg(not(windows))]
+            Self::Antigravity => {
+                Some("curl -fsSL https://antigravity.google/cli/install.sh | bash")
+            }
+            #[cfg(windows)]
+            Self::Antigravity => None,
+            Self::Codex | Self::Claude | Self::Cursor | Self::OpenCode => None,
         }
     }
     /// The same "not found" copy React uses. React only checks that a binary
@@ -155,7 +161,7 @@ mod tests {
     fn unavailable_hints_name_the_tool_and_how_to_get_it() {
         assert_eq!(
             Kind::Antigravity.unavailable_hint(),
-            "Antigravity ACP server (agy_acp_server.par) not found. Install it, or restart SOCode if it is already installed."
+            "Antigravity CLI not found (`curl -fsSL https://antigravity.google/cli/install.sh | bash`). Install it, or restart SOCode if it is already installed."
         );
         assert_eq!(
             Kind::Pi.unavailable_hint(),

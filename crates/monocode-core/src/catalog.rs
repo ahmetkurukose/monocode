@@ -133,6 +133,8 @@ pub fn models_for(kind: Kind, account: &crate::accounts::Profile) -> Result<Vec<
         fx_models(&value)
     } else if kind == Kind::Devin {
         provider::devin::catalog_models(&value)
+    } else if kind == Kind::Antigravity {
+        antigravity_models(&value)
     } else if kind.is_acp() {
         acp_models(&value)
     } else if kind.is_pi() {
@@ -433,6 +435,19 @@ fn acp_models(value: &Value) -> Vec<Model> {
             Some(model)
         })
         .collect()
+}
+/// `agy acp` lists its models once in the `model` option and again in
+/// `availableModels` as model and thinking level pairs. The picker shows the
+/// models, each with the levels it accepts.
+fn antigravity_models(value: &Value) -> Vec<Model> {
+    let mut models = acp_models(value);
+    for model in &mut models {
+        if let Some(levels) = provider::antigravity_levels(value, &model.id) {
+            model.default_effort = provider::antigravity_default_level(&levels);
+            model.efforts = levels;
+        }
+    }
+    models
 }
 fn fx_models(value: &Value) -> Vec<Model> {
     value
@@ -767,6 +782,50 @@ mod tests {
         );
         assert_eq!(rows.len(), 1);
         assert!(rows[0].default);
+    }
+    #[test]
+    fn antigravity_models_carry_their_own_thinking_levels() {
+        let pair = |id: &str| json!({"modelId":id,"name":id});
+        let rows = antigravity_models(&json!({
+            "models":{"currentModelId":"carbon-medium","availableModels":[
+                pair("carbon-medium"), pair("carbon-high"), pair("carbon-low"),
+                pair("neon-high"), pair("neon-xhigh"), pair("neon-medium"), pair("neon-low"),
+                pair("pro-low"), pair("pro-high"), pair("orchestrator"),
+                pair("carbon-lite-low")
+            ]},
+            "configOptions":[
+                {"id":"model","category":"model","currentValue":"carbon","options":[
+                    {"value":"carbon","name":"Carbon"},{"value":"neon","name":"Neon"},
+                    {"value":"pro","name":"Pro"},{"value":"orchestrator","name":"Orchestrator"}
+                ]},
+                {"id":"thought_level","category":"thought_level","currentValue":"medium","options":[
+                    {"value":"low"},{"value":"medium"},{"value":"high"}
+                ]}
+            ]
+        }));
+        let levels = |id: &str| {
+            let model = rows.iter().find(|m| m.id == id).unwrap();
+            (model.efforts.join(" "), model.default_effort.clone())
+        };
+        assert_eq!(rows.len(), 4);
+        assert!(rows[0].default);
+        assert_eq!(
+            levels("carbon"),
+            ("low medium high".into(), Some("medium".into()))
+        );
+        assert_eq!(
+            levels("neon"),
+            ("low medium high xhigh".into(), Some("medium".into()))
+        );
+        assert_eq!(levels("pro"), ("low high".into(), Some("low".into())));
+        assert_eq!(levels("orchestrator"), (String::new(), None));
+        // The standalone server lists no pairs: its one level list stands.
+        let rows = antigravity_models(&json!({"configOptions":[
+            {"id":"model","currentValue":"a","options":[{"value":"a"}]},
+            {"id":"thought_level","currentValue":"high","options":[{"value":"low"},{"value":"high"}]}
+        ]}));
+        assert_eq!(rows[0].efforts, vec!["low", "high"]);
+        assert_eq!(rows[0].default_effort.as_deref(), Some("high"));
     }
     #[test]
     fn pi_catalog_keeps_the_upstream_provider_in_model_ids() {

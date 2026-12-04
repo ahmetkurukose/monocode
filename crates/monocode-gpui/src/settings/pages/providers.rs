@@ -1,6 +1,6 @@
 use crate::{
     settings::{
-        ModelChoice, SettingsView,
+        ModelChoice, ProviderCatalog, SettingsView,
         widgets::{note, secondary_button},
     },
     theme::*,
@@ -97,12 +97,12 @@ impl SettingsView {
             let locked = scope != "global" && globally_hidden;
             let visible = !globally_hidden
                 && !project.is_some_and(|p| p.hidden.iter().any(|id| id == kind.id()));
-            let models = self
-                .ctx
-                .catalogs
-                .get(kind.id())
-                .cloned()
-                .unwrap_or_default();
+            let loaded = self.provider_catalogs.get(&kind);
+            let models = match (self.ctx.catalogs.get(kind.id()), loaded) {
+                (Some(models), _) => models.clone(),
+                (None, Some(ProviderCatalog::Models(models))) => models.clone(),
+                _ => Vec::new(),
+            };
             let selected_model = project
                 .and_then(|p| p.models.get(kind.id()))
                 .or(p.default_models.get(kind.id()))
@@ -260,12 +260,16 @@ impl SettingsView {
                 );
             }
             let description = installed
-                .map(|_| {
-                    format!(
+                .map(|_| match loaded {
+                    _ if !models.is_empty() => format!(
                         "{} {} available.",
                         models.len(),
                         if models.len() == 1 { "model" } else { "models" }
-                    )
+                    ),
+                    Some(ProviderCatalog::Failed(error)) => {
+                        format!("Could not list its models: {error}")
+                    }
+                    _ => "Listing models…".into(),
                 })
                 .unwrap_or_else(|| kind.unavailable_hint());
             clis.push(self.row(None, index == 0, label, Some(description.into()), controls));
@@ -285,7 +289,14 @@ impl SettingsView {
             if !installed || !monocode_core::session_title::supports(kind) {
                 continue;
             }
-            match self.ctx.catalogs.get(kind.id()).filter(|m| !m.is_empty()) {
+            let listed = match self.provider_catalogs.get(&kind) {
+                Some(ProviderCatalog::Models(models)) => Some(models),
+                _ => None,
+            };
+            match (self.ctx.catalogs.get(kind.id()))
+                .or(listed)
+                .filter(|m| !m.is_empty())
+            {
                 Some(models) => background.extend(models.iter().map(|(id, name)| {
                     (
                         format!("{}:{id}", kind.id()),

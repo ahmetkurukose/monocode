@@ -226,6 +226,7 @@ pub fn supports_compact(kind: Kind) -> bool {
             | Kind::Grok
             | Kind::Devin
             | Kind::OpenCode
+            | Kind::Antigravity
     )
 }
 

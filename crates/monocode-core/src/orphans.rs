@@ -65,6 +65,7 @@ fn looks_like_agent(args: &str) -> bool {
                 | "fx"
                 | "hermes"
                 | "devin"
+                | "agy"
                 | "agy_acp_server.par"
                 | "pi"
                 | "worker-server"

@@ -23,6 +23,13 @@ pub(crate) use preferences::{
     LegacySidebar, ModelChoice, Preferences, SIDEBAR_APPS, SidebarPlace, UI_SCALE_PERCENTS,
 };
 
+/// What the Providers page knows about an installed CLI's models.
+enum ProviderCatalog {
+    Loading,
+    Models(Vec<(String, String)>),
+    Failed(String),
+}
+
 /// Whether the explorer, Quick Open and search include the files `.gitignore`
 /// hides (Settings > Appearance > Show excluded files).
 pub(crate) fn show_excluded_files(cx: &gpui::App) -> bool {
@@ -247,6 +254,10 @@ pub(crate) struct SettingsView {
     discovery: data::Discovery,
     discovery_loading: bool,
     discovery_task: Option<Task<()>>,
+    /// The model catalogs of installed CLIs without an open session, loaded
+    /// for the Providers page: the models, or why they could not be listed.
+    provider_catalogs: HashMap<monocode_core::provider::Kind, ProviderCatalog>,
+    provider_catalog_tasks: Vec<Task<()>>,
     selected_project: String,
     provider_scope: String,
     mcp_filter: String,
@@ -407,6 +418,8 @@ impl SettingsView {
             discovery: data::Discovery::default(),
             discovery_loading: false,
             discovery_task: None,
+            provider_catalogs: HashMap::new(),
+            provider_catalog_tasks: Vec::new(),
             selected_project,
             provider_scope: "global".into(),
             mcp_filter: "all".into(),
@@ -461,6 +474,8 @@ impl SettingsView {
                 this.skill_documents.clear();
                 this.discovery = data;
                 this.discovery_loading = false;
+                this.provider_catalogs.clear();
+                this.load_provider_catalogs(cx);
                 this.sync_worktree_fields(cx);
                 if this.section == Section::Mcp {
                     this.refresh_mcp_health(cx);
@@ -469,6 +484,55 @@ impl SettingsView {
             });
         }));
         cx.notify();
+    }
+    /// Lists the models of every installed CLI the Providers page has no
+    /// catalog for. A catalog another view fetched lately answers at once;
+    /// otherwise the CLI is asked on a worker, once per refresh.
+    fn load_provider_catalogs(&mut self, cx: &mut Context<Self>) {
+        if self.section != Section::Providers || cfg!(test) {
+            return;
+        }
+        let installed: Vec<_> = (self.discovery.binaries.iter())
+            .filter(|(kind, path)| {
+                path.is_some()
+                    && !self.provider_catalogs.contains_key(kind)
+                    && !self.ctx.catalogs.contains_key(kind.id())
+            })
+            .map(|(kind, _)| *kind)
+            .collect();
+        for kind in installed {
+            let account = crate::accounts::get(cx)
+                .map(|center| center.read(cx).selected(kind, &self.selected_project))
+                .unwrap_or_default();
+            self.provider_catalogs
+                .insert(kind, ProviderCatalog::Loading);
+            let work = cx
+                .background_executor()
+                .spawn(async move { monocode_core::catalog::models_for(kind, &account) });
+            self.provider_catalog_tasks
+                .push(cx.spawn(async move |this, cx| {
+                    let result = work.await;
+                    let _ = this.update(cx, |this, cx| {
+                        let catalog = match result {
+                            Ok(models) => ProviderCatalog::Models(
+                                (models.iter())
+                                    .map(|model| {
+                                        let name = crate::pickers::model_display_name(
+                                            kind,
+                                            &model.id,
+                                            &model.name,
+                                        );
+                                        (model.id.clone(), name.to_string())
+                                    })
+                                    .collect(),
+                            ),
+                            Err(error) => ProviderCatalog::Failed(error),
+                        };
+                        this.provider_catalogs.insert(kind, catalog);
+                        cx.notify();
+                    });
+                }));
+        }
     }
     pub(crate) fn set_context(&mut self, ctx: SettingsContext, cx: &mut Context<Self>) {
         if self.ctx != ctx {
@@ -491,6 +555,7 @@ impl SettingsView {
             self.management = None;
             self.management_generation += 1;
             self.section = section;
+            self.load_provider_catalogs(cx);
             self.watch_integrations(cx);
             if section == Section::Mcp {
                 self.refresh_mcp_health(cx);
