@@ -164,7 +164,7 @@ pub(crate) fn insertion_index<T: Copy + Eq>(current: &[T], desired: &[T], item: 
 struct PinEdit { before: PinState, after: PinState }
 
 #[derive(Clone, Debug)]
-enum SidebarEdit { Folder(folder::FolderEdit), FolderArchive(crate::folders::archive::FolderArchiveEdit), Space(space::SpaceEdit), Batch(Vec<SidebarEdit>), Tidy(crate::max::TidyEdit), PeekClose(u64), Pin(PinEdit), Archive(archive::ArchiveEdit), Pane(pane::PaneEdit), RemovePin { pin: PinEdit, archive: archive::ArchiveEdit }, Appearance { before: crate::themes::ThemeAppearance, after: crate::themes::ThemeAppearance }, Theme { space: SpaceId, before: Option<crate::themes::SpaceTheme>, after: Option<crate::themes::SpaceTheme> } }
+enum SidebarEdit { Folder(folder::FolderEdit), FolderArchive(crate::folders::archive::FolderArchiveEdit), Space(space::SpaceEdit), Batch(Vec<SidebarEdit>), Tidy(crate::max::TidyEdit), PeekClose(u64), Pin(PinEdit), Archive(archive::ArchiveEdit), Pane(pane::PaneEdit), RemovePin { pin: PinEdit, archive: Box<archive::ArchiveEdit> }, Appearance { before: crate::themes::ThemeAppearance, after: crate::themes::ThemeAppearance }, Theme { space: SpaceId, before: Option<crate::themes::SpaceTheme>, after: Option<crate::themes::SpaceTheme> } }
 
 impl SidebarEdit {
     fn label(&self) -> Option<&'static str> {
@@ -282,7 +282,8 @@ impl Browser {
         fn anchors(edit: &SidebarEdit) -> Option<Vec<TabId>> {
             match edit {
                 SidebarEdit::FolderArchive(edit) => Some(vec![edit.anchor()]),
-                SidebarEdit::Archive(edit) | SidebarEdit::RemovePin { archive: edit, .. } => Some(edit.anchors()),
+                SidebarEdit::Archive(edit) => Some(edit.anchors()),
+                SidebarEdit::RemovePin { archive, .. } => Some(archive.anchors()),
                 SidebarEdit::Batch(edits) => Some(edits.iter().map(anchors).collect::<Option<Vec<_>>>()?.into_iter().flatten().collect()),
                 _ => None,
             }
@@ -334,7 +335,7 @@ impl Browser {
         let capture = ArchiveCapture::new(self);
         let closed = self.close_tab_unrecorded(id, now)?;
         let archive = capture.finish(self)?;
-        self.sidebar_history.record(SidebarEdit::RemovePin { pin: PinEdit { before, after }, archive });
+        self.sidebar_history.record(SidebarEdit::RemovePin { pin: PinEdit { before, after }, archive: Box::new(archive) });
         Some(closed)
     }
 

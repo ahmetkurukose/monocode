@@ -39,6 +39,7 @@ pub(super) struct History {
 
 impl History {
     /// Called before `range` is edited, with the caret the edit leaves.
+    #[allow(clippy::too_many_arguments)]
     fn record(
         &mut self,
         kind: EditKind,

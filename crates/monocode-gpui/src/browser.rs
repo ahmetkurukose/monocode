@@ -1648,6 +1648,7 @@ impl BrowserPage {
 
     /// Where the page's DevTools are: docked, in Chromium's window, or
     /// closed (`None`).
+    #[cfg(test)]
     pub(crate) fn dev_tools_side(&self) -> Option<DockSide> {
         if let Some(docked) = &self.devtools {
             return Some(docked.side);
@@ -3793,10 +3794,13 @@ const AWAY: f64 = -100_000.;
 /// later. Hidden at once, the switch flashed that frame or the bare card.
 const SWITCH_HOLD: Duration = Duration::from_millis(60);
 
+/// Page bounds leaving sight and page bounds coming into it.
+type Sweep = (Vec<Bounds<Pixels>>, Vec<Bounds<Pixels>>);
+
 thread_local! {
     /// In the sweep under way: where pages leave sight (shown to hidden)
     /// and where pages come into it (hidden to shown).
-    static SWITCHING: RefCell<(Vec<Bounds<Pixels>>, Vec<Bounds<Pixels>>)> =
+    static SWITCHING: RefCell<Sweep> =
         const { RefCell::new((Vec::new(), Vec::new())) };
 }
 

@@ -46,6 +46,9 @@ pub(crate) fn pane(search: &Entity<ProjectSearch>) -> AnyElement {
 
 pub(crate) enum SearchEvent {
     Open {
+        /// The project the match is in. The shell works it out from the
+        /// path, so only the tests read it.
+        #[cfg_attr(not(test), allow(dead_code))]
         cwd: String,
         matched: SearchMatch,
         pin: bool,

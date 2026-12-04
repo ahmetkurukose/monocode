@@ -113,6 +113,7 @@ impl Focusable for FileHistoryDialog {
 static REMEMBERED_SIZE: dialog_resize::Remembered = dialog_resize::remembered();
 
 impl FileHistoryDialog {
+    #[cfg(test)]
     pub(crate) fn new(
         cwd: String,
         path: String,

@@ -3,13 +3,13 @@ use crate::{Browser, Space, folders::PinnedItem};
 impl Browser {
     pub fn export_sidebar_markdown(&self) -> String {
         fn line(text: &str) -> String { text.replace(['\r', '\n'], " ") }
-        fn item(browser: &Browser, space: &Space, entry: PinnedItem, depth: usize, out: &mut String) {
+        fn item(space: &Space, entry: PinnedItem, depth: usize, out: &mut String) {
             if depth > crate::folders::MAX_FOLDER_DEPTH + 2 { return; }
             match entry {
                 PinnedItem::Folder(id) => {
                     if let Some(folder) = space.folders.iter().find(|folder|folder.id==id) {
                         out.push_str(&format!("\n{} {}\n", "#".repeat(depth), line(&folder.name)));
-                        for entry in &folder.items { item(browser,space,*entry,depth+1,out); }
+                        for entry in &folder.items { item(space,*entry,depth+1,out); }
                     }
                 }
                 PinnedItem::Tab(id) => {
@@ -19,7 +19,7 @@ impl Browser {
                 }
                 PinnedItem::Split(id) => {
                     if let Some(split) = space.splits.iter().find(|split|split.id==id) {
-                        for tab in &split.panes { item(browser,space,PinnedItem::Tab(*tab),depth,out); }
+                        for tab in &split.panes { item(space,PinnedItem::Tab(*tab),depth,out); }
                     }
                 }
             }
@@ -32,7 +32,7 @@ impl Browser {
                 out.push_str("\n## Favorites\n");
                 for tab in &profile.favorites { out.push_str(&format!("- {}\n",line(tab.pinned_url.as_deref().unwrap_or(&tab.url)))); }
             }
-            for entry in &space.pinned_items { item(self,space,*entry,2,&mut out); }
+            for entry in &space.pinned_items { item(space,*entry,2,&mut out); }
         }
         out
     }

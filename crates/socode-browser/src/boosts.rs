@@ -87,7 +87,7 @@ impl Boost {
         css.push_str(&self.css);
         for selector in &self.zap_selectors {
             if !selector.trim().is_empty() {
-                css.push_str("\n");
+                css.push('\n');
                 css.push_str(selector);
                 css.push_str(" { display: none !important; }\n");
             }

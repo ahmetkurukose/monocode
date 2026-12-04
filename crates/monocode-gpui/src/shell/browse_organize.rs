@@ -748,12 +748,10 @@ impl Shell {
                 }
                 self.browse_edit(cx, |model, _| model.rename_tab(tab, name));
             }
-            RenameTarget::BrowseFolder(id) => {
-                if !name.is_empty() {
-                    self.browse_edit(cx, |model, _| {
-                        model.rename_folder(FolderId::from_raw(*id), name)
-                    });
-                }
+            RenameTarget::BrowseFolder(id) if !name.is_empty() => {
+                self.browse_edit(cx, |model, _| {
+                    model.rename_folder(FolderId::from_raw(*id), name)
+                });
             }
             _ => {}
         }

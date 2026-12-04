@@ -152,7 +152,7 @@ pub fn luhn(digits: &str) -> bool {
         let d = u32::from(b - b'0');
         if i % 2 == 1 { if d * 2 > 9 { d * 2 - 9 } else { d * 2 } } else { d }
     }).sum();
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 /// A valid card number: digits only (after removing separators), a length

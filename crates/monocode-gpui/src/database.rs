@@ -387,7 +387,7 @@ struct Console {
 /// What an explain returned.
 enum Explained {
     Text(String),
-    Tree(monocode_core::db::Plan),
+    Tree(Box<monocode_core::db::Plan>),
 }
 
 /// A statement to run and where it sits in the editor (to mark its outcome).
@@ -2571,7 +2571,7 @@ impl DatabaseView {
             let plan = if kind == DbKind::Postgres {
                 conn.explain_plan(&statement, analyze)
                     .await
-                    .map(Explained::Tree)
+                    .map(|plan| Explained::Tree(Box::new(plan)))
             } else {
                 conn.explain(&statement, analyze).await.map(Explained::Text)
             };
@@ -2597,7 +2597,7 @@ impl DatabaseView {
                 Some(Ok((conn, Explained::Tree(plan)))) => {
                     this.consoles[ix].conn = Some(conn);
                     this.results_hidden = false;
-                    this.consoles[ix].plan = Some(plan::PlanView::new(plan));
+                    this.consoles[ix].plan = Some(plan::PlanView::new(*plan));
                 }
                 Some(Err((conn, error))) => {
                     if conn.is_some() {

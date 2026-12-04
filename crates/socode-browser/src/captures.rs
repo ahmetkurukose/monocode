@@ -88,6 +88,7 @@ impl Captures {
     pub fn get(&self, id: CaptureId) -> Option<&Capture> {
         self.rows.iter().find(|r| r.id == id)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn add(
         &mut self,
         name: String,

@@ -723,7 +723,7 @@ impl Everywhere {
                             .map(|hit| (Some(project.clone()), other.clone(), hit)),
                     );
                 }
-                hits.sort_by(|a, b| b.2.score.cmp(&a.2.score));
+                hits.sort_by_key(|hit| std::cmp::Reverse(hit.2.score));
                 hits.truncate(limit);
             }
             let rows: Vec<Row> = hits

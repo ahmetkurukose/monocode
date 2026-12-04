@@ -853,10 +853,7 @@ impl Input {
         let (mut row, col) = block.head;
         if rows != 0 {
             let mut next = row;
-            loop {
-                let Some(step) = next.checked_add_signed(rows) else {
-                    break;
-                };
+            while let Some(step) = next.checked_add_signed(rows) {
                 if step >= code.offsets.len() {
                     break;
                 }

@@ -38,7 +38,7 @@ impl Conversation {
     }
     pub(crate) fn connect_session_refused(&mut self, reason: String, cx: &mut Context<Self>) {
         self.connect_confirmed = None;
-        self.status = reason.into();
+        self.status = reason;
         cx.notify();
     }
     /// Take a confirmed /connectsession off the message being sent and grant

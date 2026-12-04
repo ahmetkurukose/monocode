@@ -255,7 +255,6 @@ impl EventEmitter<FileActionError> for Explorer {}
 pub(crate) struct ToggleExcluded;
 impl EventEmitter<ToggleExcluded> for Explorer {}
 pub(crate) struct OpenSearchMatch {
-    pub cwd: String,
     pub matched: monocode_core::search::project::SearchMatch,
     pub pin: bool,
 }
@@ -433,8 +432,7 @@ impl Explorer {
                 SearchEvent::Close => {
                     this.close_search(window, cx);
                 }
-                SearchEvent::Open { cwd, matched, pin } => cx.emit(OpenSearchMatch {
-                    cwd: cwd.clone(),
+                SearchEvent::Open { matched, pin, .. } => cx.emit(OpenSearchMatch {
                     matched: matched.clone(),
                     pin: *pin,
                 }),

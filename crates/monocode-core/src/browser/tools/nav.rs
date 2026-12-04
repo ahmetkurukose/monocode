@@ -593,7 +593,7 @@ if (c && find(c, depth + 1)) return true; }} return false; }})(document, 0)"
                 .is_some_and(|at| url_matches(pattern, &at.url))
         } else {
             match probe(ctx, &expression).await? {
-                Ok(value) if value == Value::Bool(true) => true,
+                Ok(Value::Bool(true)) => true,
                 Ok(_) => in_frames(ctx, &expression, &mut worlds).await?,
                 Err(error) if error.contains("is not a valid selector") => {
                     return Err(invalid(format!("{selector:?} is not a valid CSS selector")));

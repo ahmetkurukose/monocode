@@ -209,10 +209,10 @@ fn tool_environment(
     if cwd != "~" {
         use monocode_core::browser::{Scope, bridge, proxy};
         let project = std::path::Path::new(project);
-        if bridge::enabled() {
-            if let Ok(environment) = bridge::environment(session, project, &executable) {
-                settings.environment.extend(environment);
-            }
+        if bridge::enabled()
+            && let Ok(environment) = bridge::environment(session, project, &executable)
+        {
+            settings.environment.extend(environment);
         }
         if proxy::enabled() {
             let scope = Scope {

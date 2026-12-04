@@ -81,7 +81,7 @@ impl Shell {
             );
             cx.spawn(async move |_, cx| {
                 if answer.await == Ok(0) {
-                    let _ = view.update(cx, |view, cx| {
+                    view.update(cx, |view, cx| {
                         view.connect_session_confirmed(asked, project, cx)
                     });
                 }

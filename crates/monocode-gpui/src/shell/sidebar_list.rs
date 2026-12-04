@@ -78,11 +78,6 @@ impl SidebarList {
         self.structure_dirty.set(true);
     }
 
-    pub(super) fn remeasure(&self) {
-        self.state.remeasure_items(0..self.rows.len());
-        self.clear_bounds();
-    }
-
     pub(super) fn track_anchor(&self, anchor: AnchorSlot) {
         self.visible_anchors.borrow_mut().push(anchor);
     }

@@ -135,6 +135,7 @@ fn blames_ref(cx: &App) -> Option<&BlameStore> {
 
 /// How a locale writes a short date.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(clippy::enum_variant_names)]
 enum DateStyle {
     /// Day, month, year, padded, such as `24.02.2026`.
     DayFirst(char),

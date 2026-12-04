@@ -159,12 +159,11 @@ impl Shell {
                 let memory = self.copilot_site_memory();
                 view.update(cx, |chat, _| chat.browser_copilot = Some(memory));
             }
-            if !self.browse_live.copilot_heard.contains_key(&id) {
-                let heard = cx.subscribe(&view, |this, _, event: &CopilotHeroEvent, cx| {
+            self.browse_live.copilot_heard.entry(id).or_insert_with(|| {
+                cx.subscribe(&view, |this, _, event: &CopilotHeroEvent, cx| {
                     this.browse_copilot_hero_event(event, cx)
-                });
-                self.browse_live.copilot_heard.insert(id, heard);
-            }
+                })
+            });
             // The page on screen, which a message sent now is about.
             let page = self.browse_copilot_page(cx);
             if view.read(cx).copilot_page != page {

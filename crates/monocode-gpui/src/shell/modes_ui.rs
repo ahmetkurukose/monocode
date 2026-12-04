@@ -583,13 +583,13 @@ impl Shell {
             None => (None, None, false, None),
         };
         // The site's Layers that are on, for the badge.
-        let layers = (has_url)
-            .then(|| {
-                (self.workspace.browse.model.active_user_profile().boosts)
-                    .matching(&url)
-                    .count()
-            })
-            .unwrap_or(0);
+        let layers = if has_url {
+            (self.workspace.browse.model.active_user_profile().boosts)
+                .matching(&url)
+                .count()
+        } else {
+            0
+        };
         // Opaque enough to hide the host's end under the buttons.
         let strip = if light {
             gpui::hsla(0., 0., 0.97, 1.)

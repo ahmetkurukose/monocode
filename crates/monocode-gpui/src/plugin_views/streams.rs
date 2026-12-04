@@ -302,9 +302,7 @@ fn escape_done(sequence: &str) -> Option<bool> {
         return Some(false);
     }
     let mut chars = sequence.chars().skip(1);
-    let Some(second) = chars.next() else {
-        return None;
-    };
+    let second = chars.next()?;
     match second {
         '[' => {
             let last = sequence.chars().last()?;

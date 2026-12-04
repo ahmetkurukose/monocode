@@ -454,7 +454,7 @@ impl Worker {
 
     /// Whether a request to it is waiting for an answer.
     pub fn busy(&self) -> bool {
-        self.inner.pending.lock().map_or(false, |p| !p.is_empty())
+        self.inner.pending.lock().is_ok_and(|p| !p.is_empty())
     }
 
     /// Asks the worker to stop, then ends it after a short grace: kills its
@@ -723,8 +723,11 @@ pub struct ScriptProcess {
     open: AtomicBool,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     child: Mutex<Option<Child>>,
-    plugins: Mutex<HashMap<String, (Arc<Inner>, Arc<dyn Host>)>>,
+    plugins: Mutex<HashMap<String, Served>>,
 }
+
+/// A plugin the process serves, with the host that answers it.
+type Served = (Arc<Inner>, Arc<dyn Host>);
 
 impl ScriptProcess {
     /// A worker for `spec` in its group's `plugin-host`, started if needed.

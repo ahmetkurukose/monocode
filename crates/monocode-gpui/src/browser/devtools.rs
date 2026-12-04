@@ -61,6 +61,7 @@ impl Panel {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn from_id(id: &str) -> Option<Self> {
         [Panel::Elements, Panel::Console, Panel::Network]
             .into_iter()

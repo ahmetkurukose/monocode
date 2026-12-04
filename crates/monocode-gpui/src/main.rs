@@ -578,7 +578,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         cx.spawn(async move |cx| {
             while let Ok(list) = urls.recv().await {
-                let _ = cx.update(|cx| shell::browser_links::open_external(list, cx));
+                cx.update(|cx| shell::browser_links::open_external(list, cx));
             }
         })
         .detach();

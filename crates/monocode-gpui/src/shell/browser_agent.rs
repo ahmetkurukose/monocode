@@ -445,7 +445,7 @@ impl Host for AppHost {
             let owner = window.entity(&*cx).ok().map(|shell| shell.entity_id());
             let boosts = &shell.workspace.browse.model.active_user_profile().boosts;
             Ok((boosts.iter())
-                .filter(|boost| site.as_deref().map_or(true, |site| boost.domain() == site))
+                .filter(|boost| site.as_deref().is_none_or(|site| boost.domain() == site))
                 .map(|boost| layer_info(boost, owner))
                 .collect())
         })

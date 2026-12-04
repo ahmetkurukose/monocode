@@ -100,7 +100,7 @@ impl Input {
             };
             cx.spawn(async move |cx| {
                 if let Err(message) = written.await {
-                    let _ = cx.update(|cx| fail(message, cx));
+                    cx.update(|cx| fail(message, cx));
                     return;
                 }
                 let Some(then) = then else {
@@ -121,7 +121,7 @@ impl Input {
                         Err(message) => Err(message),
                     };
                 if let Err(message) = outcome {
-                    let _ = cx.update(|cx| fail(message, cx));
+                    cx.update(|cx| fail(message, cx));
                 }
             })
             .detach();

@@ -38,10 +38,9 @@ impl Render for OverlayRoot {
         self.pages
             .retain(|id, _| pages.iter().any(|page| page.entity_id() == *id));
         for page in &pages {
-            if !self.pages.contains_key(&page.entity_id()) {
-                let observe = cx.observe(page, |_, _, cx| cx.notify());
-                self.pages.insert(page.entity_id(), observe);
-            }
+            self.pages
+                .entry(page.entity_id())
+                .or_insert_with(|| cx.observe(page, |_, _, cx| cx.notify()));
         }
         let drawn = shell.and_then(|shell| {
             shell.update(cx, |shell, cx| shell.browse_overlay_content(window, cx))

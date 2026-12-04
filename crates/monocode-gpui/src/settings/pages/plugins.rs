@@ -674,7 +674,7 @@ fn intern(text: String) -> &'static str {
     static NAMES: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Default::default);
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(name) = names.get(text.as_str()) {
-        return *name;
+        return name;
     }
     let name: &'static str = Box::leak(text.into_boxed_str());
     names.insert(name);

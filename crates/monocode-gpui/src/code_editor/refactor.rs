@@ -277,7 +277,9 @@ pub(crate) fn apply(
         Some(held) => held.clone(),
         None => (hub.read(cx).document(path)).map(|_| path.to_path_buf()),
     };
-    let mut editors: Vec<(PathBuf, Vec<(SharedString, Vec<TextEdit>)>)> = Vec::new();
+    // Per open file, its rounds of edits with the text each was made against.
+    type Rounds = Vec<(SharedString, Vec<TextEdit>)>;
+    let mut editors: Vec<(PathBuf, Rounds)> = Vec::new();
     let mut disk = Vec::new();
     for step in change {
         match step {
@@ -352,7 +354,7 @@ pub(crate) fn apply(
         .spawn(async move { carry_out(disk) });
     Ok(cx.spawn(async move |cx| {
         let (moves, failed) = on_disk.await;
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             for moved in moves {
                 hub.update(cx, |_, cx| cx.emit(moved));
             }

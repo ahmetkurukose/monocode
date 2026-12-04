@@ -43,7 +43,7 @@ impl SurfaceView {
             (
                 view.key.clone(),
                 view.id.clone(),
-                view.disabled.iter().any(|c| *c == action.command),
+                view.disabled.contains(&action.command),
             )
         };
         if key != action.key || off {

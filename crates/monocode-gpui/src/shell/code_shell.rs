@@ -104,7 +104,7 @@ impl Shell {
     }
 
     pub(crate) fn code_snapshot(&self, cx: &App) -> Snapshot {
-        let projects: Vec<String> = (self.workspace.projects.iter()).cloned().collect();
+        let projects: Vec<String> = self.workspace.projects.to_vec();
         let mut checkouts: Vec<Checkout> = Vec::new();
         let mut add = |project: &str, folder: &str| {
             let known = (checkouts.iter()).any(|known| path_key(&known.folder) == path_key(folder));

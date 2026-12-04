@@ -248,7 +248,7 @@ pub(crate) fn icon_path(name: &str) -> &'static str {
     }
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(known) = names.get(name) {
-        return *known;
+        return known;
     }
     let exists = matches!(crate::assets::Assets.load(name), Ok(Some(_)));
     if !exists {
