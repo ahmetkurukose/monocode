@@ -112,6 +112,8 @@ impl Shell {
         } else {
             Vec::new()
         };
+        // Sessions filed in a folder go under its row, ahead of the rest.
+        let folder_rows = self.project_rail_folder_rows(path, &mut ids);
         let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
         let more = hidden > 0 || extra > 0;
         let docked = self
@@ -138,9 +140,19 @@ impl Shell {
         terminals.extend(panes.into_iter().map(RailTerminal::Pane));
 
         let project = path.to_owned();
-        let total = ids.len() + usize::from(more) + worktree_rows.len() + terminals.len();
+        let total = folder_rows.len()
+            + ids.len()
+            + usize::from(more)
+            + worktree_rows.len()
+            + terminals.len();
         let mut rows = Vec::with_capacity(total);
         let last = |n: usize| n + 1 == total;
+        for mut row in folder_rows {
+            if last(rows.len()) {
+                super::project_rail_worktrees::mark_last(&mut row);
+            }
+            rows.push(row);
+        }
         for id in ids {
             rows.push(ProjectRailRow::Session {
                 project: project.clone(),
@@ -199,7 +211,7 @@ impl Shell {
         project: &str,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if !self.project_rail_tree_on() {
+        if !self.project_rail_tree_on() || self.workspace.is_chats(project) {
             return None;
         }
         let project = project.to_owned();
@@ -393,6 +405,7 @@ impl Shell {
             | ProjectRailRow::More { project, .. }
             | ProjectRailRow::Worktree { project, .. }
             | ProjectRailRow::WorktreeSession { project, .. }
+            | ProjectRailRow::Folder { project, .. }
             | ProjectRailRow::PendingWorktree { project, .. }
             | ProjectRailRow::Subagent { project, .. } => project.clone(),
             _ => String::new(),
@@ -410,6 +423,12 @@ impl Shell {
                 sessions,
                 last,
             } => self.project_rail_worktree_row(project, path, sessions, last, cx),
+            ProjectRailRow::Folder {
+                project,
+                id,
+                sessions,
+                last,
+            } => self.project_rail_folder_row(project, id, sessions, last, cx),
             ProjectRailRow::Subagent {
                 project,
                 session,

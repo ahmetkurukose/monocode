@@ -17,6 +17,7 @@ mod browse_command;
 mod browser;
 mod change_tree;
 mod changes;
+mod chats;
 mod code_agent;
 mod code_editor;
 mod code_insight;
@@ -586,6 +587,10 @@ fn main() {
         dev_reload::install(cx);
         cx.set_global(title_raster);
         image_memory::init(cx);
+        chats::install(
+            database.parent().unwrap_or(std::path::Path::new(".")),
+            cx,
+        );
         #[cfg(target_os = "macos")]
         memory_log::start(cx);
         frame_log::start(cx);

@@ -170,6 +170,9 @@ pub(crate) struct Preferences {
     /// The model for session titles, branch names, commit messages and pull
     /// requests; `None` lets each use its own harness's quick model.
     pub background_model: Option<ModelChoice>,
+    /// Chats (`crate::chats`) at the top of the project rail. Off hides it
+    /// everywhere; its conversations stay in history.
+    pub chats: bool,
     // Monos
     pub monos: bool,
     pub rail_monos_pinned: bool,
@@ -286,6 +289,7 @@ impl Default for Preferences {
             default_access: None,
             provider_efforts: HashMap::new(),
             background_model: None,
+            chats: true,
             monos: true,
             rail_monos_pinned: false,
             mono_menu_bar_icon: true,

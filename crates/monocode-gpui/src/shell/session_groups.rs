@@ -451,7 +451,9 @@ impl Shell {
         let summary = self.session_metadata(id, cx).summary;
         let ids = self.session_menu_ids(id, cx);
         let multiple = ids.len() > 1;
-        let groups = self.project_groups();
+        // The folders of the session's own project: the tree lists sessions
+        // of projects other than the one in view.
+        let groups = self.groups.get(&summary.cwd).cloned().unwrap_or_default();
         let all_pinned = ids
             .iter()
             .all(|id| self.session_metadata(*id, cx).summary.pinned);
@@ -520,6 +522,9 @@ impl Shell {
                 )
                 .into(),
             );
+        }
+        if !multiple && let Some(move_to) = self.move_to_project_menu(id, cx) {
+            items.extend([MenuItem::Separator, move_to]);
         }
         items.extend([
             MenuItem::Separator,
@@ -615,19 +620,25 @@ impl Shell {
             }
             "folder-new" => {
                 let folder = format!("{:x}", monocode_core::time::now_ms() ^ ((id as u64) << 40));
-                self.update_groups(cx, |groups| {
+                self.update_project_groups(&summary.cwd, cx, |groups| {
                     groups.create_folder(&ids, folder.clone());
                 });
-                self.start_rename(RenameTarget::Folder(folder), window, cx);
+                self.name_new_folder(&summary.cwd, folder, window, cx);
             }
-            "folder-remove" => self.update_groups(cx, |groups| groups.remove_sessions(&ids)),
+            "folder-remove" => {
+                self.update_project_groups(&summary.cwd, cx, |groups| groups.remove_sessions(&ids))
+            }
             add if add.starts_with("folder-add:") => {
                 let folder = add["folder-add:".len()..].to_string();
-                self.update_groups(cx, |groups| {
+                self.update_project_groups(&summary.cwd, cx, |groups| {
                     for id in &ids {
                         groups.add_to_folder(&folder, *id);
                     }
                 });
+            }
+            to if to.starts_with("move-to:") => {
+                let project = to["move-to:".len()..].to_string();
+                self.move_session_to_project(id, project, window, cx);
             }
             "archive" => {
                 let archived = !ids
@@ -672,7 +683,9 @@ impl Shell {
         let focus = swatches.read(cx).focus.clone();
         vec![
             MenuItem::Custom(swatches.into(), focus),
+            MenuAction::new("new-session", "New session here").into(),
             MenuAction::new("rename", "Rename").shortcut("F2").into(),
+            MenuAction::new("instructions", "Instructions…").into(),
             MenuItem::Separator,
             MenuAction::new("ungroup", "Ungroup").into(),
         ]
@@ -685,7 +698,15 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match action {
+            // The tree's folder rows have no field to rename in: the dialog
+            // holds the name there.
+            "rename" if self.project_rail_tree_on() => self.open_folder_dialog(folder, window, cx),
             "rename" => self.start_rename(RenameTarget::Folder(folder), window, cx),
+            "instructions" => self.open_folder_dialog(folder, window, cx),
+            "new-session" => {
+                let project = self.workspace.project.clone();
+                self.new_session_in_folder(&project, &folder, window, cx);
+            }
             "ungroup" => self.update_groups(cx, |groups| groups.dissolve(&folder)),
             _ => {}
         }
@@ -904,7 +925,12 @@ impl Shell {
         self.persist(cx);
     }
 
-    fn start_rename(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn start_rename(
+        &mut self,
+        target: RenameTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let host = self.list_rename_host(cx);
         self.start_rename_in(target, host, window, cx);
     }
@@ -2131,22 +2157,20 @@ mod tests {
             })
             .unwrap();
         cx.refresh().unwrap();
+        // The project tree names a new folder in the folder dialog.
         window
-            .update(cx, |shell, _, cx| {
-                let renaming = shell.renaming.as_ref().unwrap();
-                renaming
-                    .input
+            .update(cx, |shell, w, cx| {
+                let dialog = shell.folder_dialog.as_ref().unwrap();
+                dialog
+                    .name
                     .update(cx, |input, cx| input.set_text("Work".into(), cx));
+                shell.save_folder_dialog(w, cx);
             })
-            .unwrap();
-        // The project tree draws no folder rows, so confirm the name directly.
-        window
-            .update(cx, |shell, w, cx| shell.finish_rename(true, w, cx))
             .unwrap();
         cx.run_until_parked();
         let folder = window
             .update(cx, |shell, w, cx| {
-                assert!(shell.renaming.is_none());
+                assert!(shell.folder_dialog.is_none());
                 let folder = shell.project_groups().folder_of(a).unwrap().id.clone();
                 shell.run_menu(
                     MenuTarget::Session(b),

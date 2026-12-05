@@ -5,10 +5,10 @@ mod background_tasks;
 mod btw;
 mod changes_shelf;
 mod commands;
-pub(crate) mod copilot_hero;
 pub(crate) mod composer_features;
 mod composer_shelf;
 mod connect;
+pub(crate) mod copilot_hero;
 mod edit_last_turn;
 mod follow_up;
 pub(crate) mod git_actions;
@@ -509,7 +509,14 @@ impl Conversation {
     }
 
     pub(crate) fn new(summary: Session, store: Database, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(input::Input::session_composer);
+        let chats = crate::chats::folder(cx).is_some_and(|folder| folder == summary.cwd);
+        let input = cx.new(|cx| {
+            let mut input = input::Input::session_composer(cx);
+            if chats {
+                input.set_placeholder("Ask anything…", cx);
+            }
+            input
+        });
         // A new tab shows its folder's checkout from the first frame; the
         // load below confirms it rather than popping it in.
         let git = (!summary.has_messages)
@@ -1080,6 +1087,21 @@ impl Conversation {
             },
         )
     }
+    /// What this session's agent is told on top of its own instructions: the
+    /// browser Copilot's, else those of the folder the session is filed in.
+    pub(crate) fn extra_instructions(
+        &self,
+        access: monocode_core::agent::AccessMode,
+        cx: &gpui::App,
+    ) -> Option<String> {
+        match self.browser_copilot.as_deref() {
+            Some(memory) => Some(crate::modes::copilot_instructions(
+                crate::modes::CopilotMode::from_access(access),
+                memory,
+            )),
+            None => crate::chats::folder_instructions(self.summary.id, cx),
+        }
+    }
     /// The conversation's settings as a turn launched now sends them to the
     /// provider, before what belongs to that one turn.
     fn turn_settings(&self, cx: &gpui::App) -> monocode_core::agent::Settings {
@@ -1095,12 +1117,7 @@ impl Conversation {
         let preferences = cx.try_global::<crate::settings::Preferences>();
         settings.disable_claude_hooks = preferences.is_some_and(|p| !p.claude_hooks);
         settings.claude_chrome = preferences.is_some_and(|p| p.claude_chrome);
-        settings.extra_instructions = self.browser_copilot.as_deref().map(|memory| {
-            crate::modes::copilot_instructions(
-                crate::modes::CopilotMode::from_access(settings.access),
-                memory,
-            )
-        });
+        settings.extra_instructions = self.extra_instructions(settings.access, cx);
         settings.model = self.model.clone();
         settings.environment.extend(self.transport_environment(cx));
         settings
@@ -3290,6 +3307,11 @@ impl Conversation {
             .child(self.workspace_bar(cx))
             .into_any_element()
     }
+    /// A chat that belongs to no project (`crate::chats`): it has no working
+    /// copy to choose and nothing to build.
+    pub(crate) fn in_chats(&self, cx: &gpui::App) -> bool {
+        crate::chats::folder(cx).is_some_and(|folder| folder == self.summary.cwd)
+    }
     fn workspace_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let draft = !self.summary.has_messages;
         let linked =
@@ -3372,7 +3394,7 @@ impl Conversation {
             .gap(px(10.))
             .pt(px(6.))
             .px(px(15.))
-            .child(workspace)
+            .children((!self.in_chats(cx)).then_some(workspace))
             .when_some(branch, |d, branch| {
                 let detached = !new && self.git.as_ref().is_some_and(|s| s.detached);
                 let label = if detached {
@@ -3689,10 +3711,14 @@ impl Conversation {
                                 .line_height(px(28.))
                                 .text_color(content(1.))
                                 .truncate()
-                                .child(format!(
-                                    "What should we work on in {}?",
-                                    self.project_appearance.label(&self.summary.cwd)
-                                )),
+                                .child(if self.in_chats(cx) {
+                                    "What would you like to ask?".to_owned()
+                                } else {
+                                    format!(
+                                        "What should we work on in {}?",
+                                        self.project_appearance.label(&self.summary.cwd)
+                                    )
+                                }),
                         )
                     })
                     .child(self.composer(window, cx))

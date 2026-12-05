@@ -311,6 +311,10 @@ pub(crate) struct Workspace {
     pub mode_bar: crate::modes::ModeBar,
     /// Browser mode's own tabs and look.
     pub browse: crate::modes::BrowseState,
+    /// The Chats folder (`crate::chats`), when this run has one: a project
+    /// the app keeps itself, always first in `projects`.
+    #[serde(skip)]
+    pub chats: Option<String>,
 }
 
 /// A saved command the footer runs in a terminal with one click.
@@ -637,10 +641,30 @@ impl Default for Workspace {
             mode: Default::default(),
             mode_bar: Default::default(),
             browse: Default::default(),
+            chats: None,
         }
     }
 }
 impl Workspace {
+    /// Lists the Chats folder as the first project. It is never archived,
+    /// pinned or grouped: the rail draws it above every section.
+    pub(crate) fn set_chats(&mut self, folder: String) {
+        self.archived_projects.retain(|p| p != &folder);
+        self.project_rail_pinned.remove(&folder);
+        self.project_rail_assignments.remove(&folder);
+        self.slept_projects.remove(&folder);
+        self.projects.retain(|p| p != &folder);
+        self.projects.insert(0, folder.clone());
+        self.chats = Some(folder);
+    }
+    pub(crate) fn is_chats(&self, path: &str) -> bool {
+        self.chats.as_deref() == Some(path)
+    }
+    /// Whether the view is on Chats, which has no code to show: no changes,
+    /// terminal, run actions or data sources.
+    pub(crate) fn in_chats(&self) -> bool {
+        self.is_chats(&self.project)
+    }
     /// Seed original-rail concepts from the exact desktop preference strings.
     /// Native edits then live in their own persisted fields.
     pub(crate) fn restore_project_rail_metadata(&mut self) {
@@ -1119,6 +1143,10 @@ impl Workspace {
     }
     /// Whether two projects sit in the same rail section and reorder together.
     pub fn project_rail_peers(&self, a: &str, b: &str) -> bool {
+        // Chats stays where it is: nothing reorders with it.
+        if a != b && (self.is_chats(a) || self.is_chats(b)) {
+            return false;
+        }
         let pinned = self.project_rail_pinned.contains(a);
         pinned == self.project_rail_pinned.contains(b)
             && (pinned || self.project_rail_group(a) == self.project_rail_group(b))
@@ -1152,6 +1180,10 @@ impl Workspace {
                 .filter(|p| self.project_rail_group(p).is_none())
                 .cloned(),
         );
+        if let Some(chats) = &self.chats {
+            order.retain(|p| p != chats);
+            order.insert(0, chats.clone());
+        }
         order
     }
     /// The projects that reorder alongside `path`, in the order shown: the

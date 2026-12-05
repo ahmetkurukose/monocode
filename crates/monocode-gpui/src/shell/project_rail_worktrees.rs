@@ -117,6 +117,7 @@ pub(super) fn mark_last(row: &mut ProjectRailRow) {
         | ProjectRailRow::More { last, .. }
         | ProjectRailRow::Worktree { last, .. }
         | ProjectRailRow::WorktreeSession { last, .. }
+        | ProjectRailRow::Folder { last, .. }
         | ProjectRailRow::PendingWorktree { last, .. }
         | ProjectRailRow::Subagent { last, .. } => *last = true,
         _ => {}

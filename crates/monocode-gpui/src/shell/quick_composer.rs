@@ -28,9 +28,11 @@ impl Shell {
         self.show_quick_composer(window, cx);
     }
     /// The project and model a fresh show starts from: the last launch while
-    /// its project is still open, else the current project's defaults.
-    fn quick_choice(&self, cx: &App) -> crate::quick_composer::Launch {
-        let cwd = self.workspace.project.clone();
+    /// its project is still open, else Chats, which a question from anywhere
+    /// most likely belongs to, with its defaults. Without Chats it is the
+    /// current project.
+    pub(super) fn quick_choice(&self, cx: &App) -> crate::quick_composer::Launch {
+        let cwd = (self.workspace.chats.clone()).unwrap_or_else(|| self.workspace.project.clone());
         let new = self.new_chat_choice(&cwd);
         let initial = crate::quick_composer::Launch::choice(
             cwd.clone(),

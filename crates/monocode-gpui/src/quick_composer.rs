@@ -190,6 +190,8 @@ pub(crate) struct QuickComposer {
     query: Entity<Input>,
     projects: Vec<String>,
     appearance: HashMap<String, ProjectAppearance>,
+    /// The Chats folder, one of `projects`, drawn with its own icon.
+    chats: Option<String>,
     cwd: String,
     kind: Kind,
     model: Option<String>,
@@ -259,6 +261,7 @@ impl QuickComposer {
             query,
             projects,
             appearance,
+            chats: crate::chats::folder(cx),
             cwd: String::new(),
             kind: choice.kind,
             model: None,
@@ -306,6 +309,7 @@ impl QuickComposer {
     ) {
         self.projects = projects;
         self.appearance = appearance;
+        self.chats = crate::chats::folder(cx);
         let keep = self.projects.contains(&self.cwd);
         let cwd = self.cwd.clone();
         self.apply_choice(choice, cx);
@@ -339,6 +343,8 @@ impl QuickComposer {
     fn update_placeholder(&mut self, cx: &mut Context<Self>) {
         let text = if self.cwd.is_empty() {
             "Open a project in SOCode first".to_owned()
+        } else if self.chats.as_deref() == Some(self.cwd.as_str()) {
+            format!("Ask {} anything…", self.kind.label())
         } else {
             format!(
                 "Start a {} session in {}…",
@@ -664,6 +670,19 @@ impl QuickComposer {
             .get(path)
             .map_or_else(|| crate::workspace::project_name(path), |a| a.label(path))
     }
+    /// A project's mascot or logo; Chats (`crate::chats`) has its own icon.
+    fn project_mark(&self, path: &str) -> AnyElement {
+        if self.chats.as_deref() == Some(path) {
+            return icon("chat", 12.)
+                .text_color(content(0.7))
+                .into_any_element();
+        }
+        crate::project_settings::project_icon(
+            &self.appearance.get(path).cloned().unwrap_or_default(),
+            path,
+            12.,
+        )
+    }
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) {
         let count = match self.picker {
             Some(Picker::Commands) => self.command_options(cx).len(),
@@ -985,6 +1004,7 @@ impl QuickComposer {
                     .iter()
                     .any(|w| !w.main && Some(w.path.as_str()) == self.workspace.tree.as_deref())
             });
+        let chats = self.chats.as_deref() == Some(self.cwd.as_str());
         let project = if self.cwd.is_empty() {
             "No project".to_owned()
         } else {
@@ -998,91 +1018,94 @@ impl QuickComposer {
             .px(px(20.))
             .pt_3()
             .pr_8()
-            .child(
-                pill(
-                    "quick-workspace",
-                    format!("Workspace {label}"),
-                    self.picker == Some(Picker::Workspace),
-                    0.55,
-                )
-                .h(px(24.))
-                .ml(px(-6.))
-                .px(px(6.))
-                .max_w(px(192.))
-                .when(!enabled, |d| d.opacity(0.4))
-                .child(
-                    icon(
-                        if new || linked {
-                            "folder-tree"
-                        } else {
-                            "folder"
-                        },
-                        14.,
+            // Chats is no repository: nothing to check out or branch from.
+            .when(!chats, |d| {
+                d.child(
+                    pill(
+                        "quick-workspace",
+                        format!("Workspace {label}"),
+                        self.picker == Some(Picker::Workspace),
+                        0.55,
                     )
-                    .text_color(content(0.55)),
-                )
-                .child(div().truncate().child(label))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if enabled {
-                        this.open(Picker::Workspace, window, cx)
-                    }
-                })),
-            )
-            .child(
-                pill(
-                    "quick-branch",
-                    if new {
-                        format!("Create worktree from {base}")
-                    } else {
-                        "Choose branch".into()
-                    },
-                    self.picker == Some(Picker::Branch),
-                    0.55,
-                )
-                .h(px(24.))
-                .ml(px(-6.))
-                .px(px(6.))
-                .max_w(px(256.))
-                .when(!enabled, |d| d.opacity(0.4))
-                .child(
-                    icon(if tree { "folder-tree" } else { "git-branch" }, 14.)
-                        .text_color(content(0.55)),
-                )
-                .child(div().relative().min_w_0().truncate().map(|d| {
-                    if loading {
-                        // Reserve the line box while the current branch loads.
-                        d.child(div().invisible().child("main")).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .right_0()
-                                .top(px(5.))
-                                .h(px(6.))
-                                .rounded_full()
-                                .bg(content(0.3)),
+                    .h(px(24.))
+                    .ml(px(-6.))
+                    .px(px(6.))
+                    .max_w(px(192.))
+                    .when(!enabled, |d| d.opacity(0.4))
+                    .child(
+                        icon(
+                            if new || linked {
+                                "folder-tree"
+                            } else {
+                                "folder"
+                            },
+                            14.,
                         )
-                    } else {
-                        d.child(branch)
-                    }
-                }))
-                .when(tree, |d| {
-                    d.child(
-                        div()
-                            .flex_shrink_0()
-                            .px_1()
-                            .rounded(px(4.))
-                            .bg(content(0.08))
-                            .text_size(px(10.))
-                            .text_color(content(0.45))
-                            .child("Worktree"),
+                        .text_color(content(0.55)),
                     )
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if enabled {
-                        this.open(Picker::Branch, window, cx)
-                    }
-                })),
-            )
+                    .child(div().truncate().child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if enabled {
+                            this.open(Picker::Workspace, window, cx)
+                        }
+                    })),
+                )
+                .child(
+                    pill(
+                        "quick-branch",
+                        if new {
+                            format!("Create worktree from {base}")
+                        } else {
+                            "Choose branch".into()
+                        },
+                        self.picker == Some(Picker::Branch),
+                        0.55,
+                    )
+                    .h(px(24.))
+                    .ml(px(-6.))
+                    .px(px(6.))
+                    .max_w(px(256.))
+                    .when(!enabled, |d| d.opacity(0.4))
+                    .child(
+                        icon(if tree { "folder-tree" } else { "git-branch" }, 14.)
+                            .text_color(content(0.55)),
+                    )
+                    .child(div().relative().min_w_0().truncate().map(|d| {
+                        if loading {
+                            // Reserve the line box while the current branch loads.
+                            d.child(div().invisible().child("main")).child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .top(px(5.))
+                                    .h(px(6.))
+                                    .rounded_full()
+                                    .bg(content(0.3)),
+                            )
+                        } else {
+                            d.child(branch)
+                        }
+                    }))
+                    .when(tree, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .px_1()
+                                .rounded(px(4.))
+                                .bg(content(0.08))
+                                .text_size(px(10.))
+                                .text_color(content(0.45))
+                                .child("Worktree"),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if enabled {
+                            this.open(Picker::Branch, window, cx)
+                        }
+                    })),
+                )
+            })
             .child(
                 pill(
                     "quick-project",
@@ -1096,11 +1119,7 @@ impl QuickComposer {
                 .px(px(6.))
                 .when(self.projects.is_empty(), |d| d.opacity(0.5))
                 .when(!self.cwd.is_empty(), |d| {
-                    d.child(crate::project_settings::project_icon(
-                        &self.appearance.get(&self.cwd).cloned().unwrap_or_default(),
-                        &self.cwd,
-                        12.,
-                    ))
+                    d.child(self.project_mark(&self.cwd))
                 })
                 .child(div().truncate().child(project))
                 .child(icon("chevron-down", 12.).text_color(content(0.4)))
@@ -1589,11 +1608,7 @@ impl QuickComposer {
                             .flex()
                             .items_center()
                             .gap(px(10.))
-                            .child(crate::project_settings::project_icon(
-                                &self.appearance.get(&path).cloned().unwrap_or_default(),
-                                &path,
-                                12.,
-                            ))
+                            .child(self.project_mark(&path))
                             .child(div().min_w_0().truncate().child(self.project_label(&path)))
                             .child(
                                 div()

@@ -288,7 +288,7 @@ impl Shell {
     /// sources, and what is connected.
     pub(super) fn databases_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let project = &self.workspace.project;
-        if project.is_empty() {
+        if project.is_empty() || self.workspace.in_chats() {
             return None;
         }
         let sources = self.footer_sources();

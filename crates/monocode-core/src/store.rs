@@ -1088,6 +1088,47 @@ impl Store {
         tx.commit().map_err(|e| e.to_string())?;
         Ok(changed)
     }
+    /// Moves a conversation to another project's folder. The provider's own
+    /// session belongs to the folder it was started in, so the conversation
+    /// starts a new one there: its next turn opens with what was said so
+    /// far, as any turn does that has history and no provider session.
+    pub fn move_session(&self, id: i64, cwd: &str) -> Result<Session, String> {
+        let mut session = (self.sessions()?.into_iter())
+            .find(|session| session.id == id)
+            .ok_or_else(|| "The conversation no longer exists".to_owned())?;
+        let mut settings = self.agent_settings(id)?.unwrap_or_default();
+        settings.worktree_cwd = None;
+        settings.worktree_removed = false;
+        settings.new_worktree = false;
+        settings.worktree_base = None;
+        settings.revision += 1;
+        if self.shared.is_some() {
+            self.shared_patch(
+                id,
+                &[
+                    ("cwd", serde_json::json!(cwd)),
+                    ("provider_session_id", serde_json::Value::Null),
+                ],
+            )?;
+        } else {
+            self.conn
+                .execute(
+                    "UPDATE native_sessions SET cwd=?2,provider_id=NULL WHERE id=?1",
+                    params![id, cwd],
+                )
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .execute(
+                    "DELETE FROM native_settings WHERE key=?1",
+                    [format!("context:{id}")],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        self.save_agent_settings(id, &settings)?;
+        session.cwd = cwd.into();
+        session.provider_id = None;
+        Ok(session)
+    }
     pub fn reset_provider_id(&self, id: i64) -> Result<(), String> {
         if self.shared.is_some() {
             return self.shared_patch(id, &[("provider_session_id", serde_json::Value::Null)]);
@@ -1200,6 +1241,45 @@ mod tests {
             .unwrap();
         assert_eq!(detached[0].1.worktree_cwd.as_deref(), Some("/wt/parent"));
         assert!(!detached[0].1.worktree_removed);
+    }
+
+    #[test]
+    fn a_moved_conversation_keeps_its_history_and_starts_over_in_its_new_folder() {
+        let mut store = super::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let row = |role: &str, text: &str| crate::transcript::Row {
+            role: role.into(),
+            text: text.into(),
+            first: true,
+            sent_at: None,
+        };
+        let asked = store.create("claude", "/app/Chats").unwrap();
+        store
+            .write_rows(
+                asked.id,
+                0,
+                &[
+                    row("user", "Which stain suits an oak table?"),
+                    row("assistant", "A hardwax oil."),
+                ],
+            )
+            .unwrap();
+        let settings = crate::agent::Settings {
+            worktree_cwd: Some("/app/Chats/elsewhere".into()),
+            ..Default::default()
+        };
+        store.save_agent_settings(asked.id, &settings).unwrap();
+        let moved = store.move_session(asked.id, "/work/table").unwrap();
+        assert_eq!(moved.cwd, "/work/table");
+        assert!(moved.provider_id.is_none());
+        let stored = store.sessions().unwrap();
+        assert_eq!(stored[0].cwd, "/work/table");
+        assert!((store.agent_settings(asked.id).unwrap().unwrap())
+            .worktree_cwd
+            .is_none());
+        // The history stays with it.
+        assert_eq!(store.load(asked.id).unwrap().rows.len(), 2);
+
+        assert!(store.move_session(9999, "/work/table").is_err());
     }
 
     #[test]

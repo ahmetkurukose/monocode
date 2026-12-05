@@ -396,12 +396,20 @@ impl SettingsView {
                 ],
             ));
         }
-        let switches: [(&'static str, &'static str, &'static str, bool, bool); 4] = [
+        let switches: [(&'static str, &'static str, &'static str, bool, bool); 5] = [
             (
                 "sidebar-search",
                 "Search field",
                 "The Search field at the top of the sidebar. Shift Shift opens search either way.",
                 p.sidebar_search,
+                false,
+            ),
+            (
+                "sidebar-chats",
+                "Chats",
+                "Chats at the top of the project rail, for questions that belong to no project. \
+                 Turning it off hides it; its conversations stay in history.",
+                p.chats,
                 false,
             ),
             (
@@ -436,6 +444,7 @@ impl SettingsView {
                     self.toggle(id, label, on, disabled, cx, move |this, on, cx| {
                         this.update(cx, |p| match id {
                             "sidebar-search" => p.sidebar_search = on,
+                            "sidebar-chats" => p.chats = on,
                             "sidebar-monos" => p.monos = on,
                             "sidebar-activity" => p.sidebar_activity = on,
                             _ => p.compact_session_cards = on,

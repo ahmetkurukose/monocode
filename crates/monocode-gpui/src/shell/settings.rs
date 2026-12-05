@@ -202,6 +202,7 @@ impl Shell {
                     }
                     this.workspace.preferences = *prefs.clone();
                     this.apply_preferences(cx);
+                    this.sync_chats(window, cx);
                     this.persist(cx);
                     this.invalidate_chrome(cx);
                     cx.notify();

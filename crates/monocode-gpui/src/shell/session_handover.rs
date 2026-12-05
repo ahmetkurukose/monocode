@@ -64,7 +64,7 @@ impl Shell {
     /// Before `session` is deleted: give its panes to an heir, or close
     /// them. True when the delete can go on now; false when it waits for
     /// an answer (it then deletes again by itself) or was cancelled.
-    pub(super) fn hand_over_panes(
+    pub(in crate::shell) fn hand_over_panes(
         &mut self,
         session: i64,
         window: &mut Window,

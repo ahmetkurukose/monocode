@@ -62,6 +62,9 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.workspace.is_chats(path) {
+            return;
+        }
         self.leave_project(path, window, cx);
         self.workspace.archived_projects.retain(|p| p != path);
         self.workspace.archived_projects.insert(0, path.to_owned());
@@ -158,6 +161,23 @@ impl Shell {
             .filter(|summary| summary.cwd == path)
             .map(|summary| summary.id)
             .collect()
+    }
+    /// Follows the Chats setting: lists the Chats folder first, or closes
+    /// its tabs and takes it off the rail. Its conversations stay in history
+    /// and come back with it.
+    pub(super) fn sync_chats(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (crate::chats::folder(cx), self.workspace.chats.clone()) {
+            (Some(folder), None) => self.workspace.set_chats(folder),
+            (None, Some(folder)) => {
+                // First, so that closing its last tab opens no new chat.
+                self.workspace.chats = None;
+                self.leave_project(&folder, window, cx);
+            }
+            _ => return,
+        }
+        self.persist(cx);
+        self.invalidate_chrome(cx);
+        cx.notify();
     }
     /// Closes the project's panes and moves to another project if it was current.
     fn leave_project(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {

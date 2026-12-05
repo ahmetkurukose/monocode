@@ -351,9 +351,10 @@ impl Shell {
                             ),
                     ),
             )
-            .when(self.workspace.project_rail_open, |d| {
-                d.child(self.classic_workspace_tabs(cx))
-            })
+            .when(
+                self.workspace.project_rail_open && !self.workspace.in_chats(),
+                |d| d.child(self.classic_workspace_tabs(cx)),
+            )
             .when(
                 sessions && !self.workspace.project.is_empty() && self.workspace.project != "~",
                 |d| d.child(self.classic_conversation_search(cx)),

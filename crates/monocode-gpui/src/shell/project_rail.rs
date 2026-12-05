@@ -52,6 +52,14 @@ pub(super) enum ProjectRailRow {
         id: i64,
         last: bool,
     },
+    /// A folder of the project's sessions (chats.rs), `sessions` of them
+    /// listed. Its sessions follow as `WorktreeSession` rows while it is open.
+    Folder {
+        project: String,
+        id: String,
+        sessions: usize,
+        last: bool,
+    },
     PendingWorktree {
         project: String,
         id: u64,
@@ -604,11 +612,21 @@ impl Shell {
         if self.workspace.preferences.monos {
             rows.push(ProjectRailRow::Monos);
         }
-        let projects = &self.workspace.projects;
+        // Chats leads the rail, above every section of the user's projects.
+        if let Some(chats) = &self.workspace.chats {
+            rows.push(ProjectRailRow::Project {
+                path: chats.clone(),
+                grouped: false,
+            });
+            rows.push(ProjectRailRow::Gap);
+        }
+        let projects: Vec<&String> = (self.workspace.projects.iter())
+            .filter(|p| !self.workspace.is_chats(p))
+            .collect();
         let pinned: Vec<_> = projects
             .iter()
-            .filter(|p| self.workspace.project_rail_pinned.contains(*p))
-            .cloned()
+            .filter(|p| self.workspace.project_rail_pinned.contains(**p))
+            .map(|p| (*p).clone())
             .collect();
         if !pinned.is_empty() {
             if !compact {
@@ -628,10 +646,10 @@ impl Shell {
                 let items: Vec<_> = projects
                     .iter()
                     .filter(|p| {
-                        !self.workspace.project_rail_pinned.contains(*p)
-                            && self.workspace.project_rail_assignments.get(*p) == Some(&group.id)
+                        !self.workspace.project_rail_pinned.contains(**p)
+                            && self.workspace.project_rail_assignments.get(**p) == Some(&group.id)
                     })
-                    .cloned()
+                    .map(|p| (*p).clone())
                     .collect();
                 if !compact {
                     rows.push(ProjectRailRow::Group(group.id.clone()));
@@ -710,6 +728,7 @@ impl Shell {
                         | ProjectRailRow::More { .. }
                         | ProjectRailRow::Worktree { .. }
                         | ProjectRailRow::WorktreeSession { .. }
+                        | ProjectRailRow::Folder { .. }
                         | ProjectRailRow::PendingWorktree { .. }
                         | ProjectRailRow::Subagent { .. }
                 )
@@ -743,6 +762,7 @@ impl Shell {
             | ProjectRailRow::More { .. }
             | ProjectRailRow::Worktree { .. }
             | ProjectRailRow::WorktreeSession { .. }
+            | ProjectRailRow::Folder { .. }
             | ProjectRailRow::PendingWorktree { .. }
             | ProjectRailRow::Subagent { .. }) => self.project_rail_child_row(row, cx),
             ProjectRailRow::Gap => div().h(px(8.)).into_any(),
@@ -1478,6 +1498,8 @@ impl Shell {
             .position(|p| p == &path)
             .unwrap_or(ix);
         let selected = self.workspace.project == path;
+        // Chats: its own icon, no pin, and it stays where it is.
+        let chats = self.workspace.is_chats(&path);
         let label = self.project_label(&path);
         let tooltip = label.clone();
         let asleep = self.project_asleep(&path);
@@ -1520,6 +1542,8 @@ impl Shell {
         let seed = workspace::project_name(&path);
         let mark = if appearance.logo.is_some() {
             self.project_mark(&path, 16.)
+        } else if chats {
+            icon("chat", 14.).into_any_element()
         } else {
             crate::project_settings::project_icon(&appearance, &seed, 12.)
         };
@@ -1543,7 +1567,9 @@ impl Shell {
                     .debug_selector(move || format!("rail-project-button-{ix}"))
                     .group("project-rail-row")
                     .role(Role::Button)
-                    .aria_label(if asleep {
+                    .aria_label(if chats {
+                        label.clone()
+                    } else if asleep {
                         format!("Switch project, {label}, asleep")
                     } else {
                         format!("Switch project, {label}")
@@ -1614,7 +1640,7 @@ impl Shell {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .when(!compact && !reordering, |d| {
+                            .when(!compact && !reordering && !chats, |d| {
                                 d.group_hover("project-rail-row", |s| s.invisible())
                             })
                             .child(mark),
@@ -1655,35 +1681,37 @@ impl Shell {
                         )
                     })
                     .when(!compact && !reordering, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .left(px(if tree { 22. } else { 8. }))
-                                .top(px(8.))
-                                .invisible()
-                                .group_hover("project-rail-row", |s| s.visible())
-                                .child(
-                                    icon_button(
-                                        "rail-pin-project",
-                                        if pinned {
-                                            "Unpin project"
-                                        } else {
-                                            "Pin project"
-                                        },
-                                        if pinned { "pin-off" } else { "pin" },
-                                    )
-                                    .size(px(16.))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.toggle_project_rail_pin(&pin_path, cx);
-                                        },
-                                    )),
-                                ),
-                        )
+                        d.when(!chats, |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .left(px(if tree { 22. } else { 8. }))
+                                    .top(px(8.))
+                                    .invisible()
+                                    .group_hover("project-rail-row", |s| s.visible())
+                                    .child(
+                                        icon_button(
+                                            "rail-pin-project",
+                                            if pinned {
+                                                "Unpin project"
+                                            } else {
+                                                "Pin project"
+                                            },
+                                            if pinned { "pin-off" } else { "pin" },
+                                        )
+                                        .size(px(16.))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.toggle_project_rail_pin(&pin_path, cx);
+                                            }),
+                                        ),
+                                    ),
+                            )
+                        })
                         .child(
                             div()
                                 .debug_selector(move || format!("rail-project-options-{ix}"))
@@ -1693,7 +1721,11 @@ impl Shell {
                                 .child(
                                     icon_button(
                                         "rail-project-options",
-                                        "Project options",
+                                        if chats {
+                                            "Chats options"
+                                        } else {
+                                            "Project options"
+                                        },
                                         "more-horizontal",
                                     )
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1736,7 +1768,15 @@ impl Shell {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                            this.start_project_rail_drag(drag_path.clone(), false, e, window, cx);
+                            if !chats {
+                                this.start_project_rail_drag(
+                                    drag_path.clone(),
+                                    false,
+                                    e,
+                                    window,
+                                    cx,
+                                );
+                            }
                         }),
                     )
                     .on_mouse_down(

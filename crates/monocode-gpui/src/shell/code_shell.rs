@@ -570,6 +570,9 @@ impl Shell {
 
     /// The features' chips, drawn before the terminal controls.
     pub(super) fn code_chips(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.workspace.in_chats() {
+            return Vec::new();
+        }
         let classic = self.workspace.boxy_layout();
         // With no terminal group after them the last chip takes the footer's inset.
         let alone = self.workspace.project.is_empty();

@@ -19,6 +19,10 @@ pub struct Folder {
     /// Desktop folder pickers allow a custom hex color in addition to a palette.
     #[serde(default)]
     pub custom_color: Option<String>,
+    /// What the agent of every session in the folder is told on top of its
+    /// own instructions; empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions: String,
 }
 
 /// A project's folders, and whether its Pinned and Reminders groups are folded.
@@ -79,6 +83,7 @@ impl Groups {
                 collapsed: false,
                 color_index: None,
                 custom_color: None,
+                instructions: String::new(),
             },
         );
         Some(id)
@@ -119,6 +124,17 @@ impl Groups {
     /// Ungroup: the folder goes and its sessions return to the list.
     pub fn dissolve(&mut self, folder: &str) {
         self.folders.retain(|f| f.id != folder);
+    }
+    pub fn set_instructions(&mut self, folder: &str, instructions: &str) {
+        if let Some(f) = self.folder_mut(folder) {
+            f.instructions = instructions.trim().into();
+        }
+    }
+    /// The instructions of the folder the session is in, if it has any.
+    pub fn instructions_for(&self, session: i64) -> Option<&str> {
+        self.folder_of(session)
+            .map(|f| f.instructions.as_str())
+            .filter(|text| !text.is_empty())
     }
     pub fn toggle_folder(&mut self, folder: &str) {
         if let Some(f) = self.folder_mut(folder) {

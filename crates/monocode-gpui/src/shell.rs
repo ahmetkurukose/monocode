@@ -20,6 +20,9 @@ mod browser_lifecycle;
 pub(crate) mod browser_links;
 mod browser_panes;
 mod browser_presence;
+mod chats;
+#[cfg(test)]
+mod chats_tests;
 mod classic_sidebar;
 #[cfg(test)]
 mod classic_surface_tests;
@@ -786,6 +789,7 @@ pub(crate) struct Shell {
     /// title in that row rather than in the sidebar.
     menu_rename_host: session_groups::RenameHost,
     link_dialog: Option<session_groups::LinkDialog>,
+    folder_dialog: Option<chats::FolderDialog>,
     action_dialog: Option<actions::ActionDialog>,
     actions_anchor: AnchorSlot,
     databases_anchor: AnchorSlot,
@@ -1022,6 +1026,11 @@ impl Shell {
         crate::accounts::install(store.clone(), cx);
         let metadata: Vec<_> = summaries.iter().map(|s| (s.id, s.cwd.clone())).collect();
         let mut workspace = Workspace::restore(saved.as_deref(), &metadata, &cwd);
+        if workspace.preferences.chats
+            && let Some(folder) = crate::chats::installed(cx)
+        {
+            workspace.set_chats(folder);
+        }
         monocode_core::cli::initialize(&workspace.preferences.binary_paths);
         let latest_state = Arc::new(Mutex::new(workspace.saved_json()));
         let quit_state = latest_state.clone();
@@ -1203,6 +1212,7 @@ impl Shell {
             // The project tree lists the sessions; open_menu updates this.
             menu_rename_host: session_groups::RenameHost::Rail,
             link_dialog: None,
+            folder_dialog: None,
             action_dialog: None,
             actions_anchor: AnchorSlot::default(),
             databases_anchor: AnchorSlot::default(),
@@ -1841,6 +1851,8 @@ impl Shell {
             .workspace
             .classic_sidebar_tabs
             .get(&self.workspace.project)
+            // Chats lists its conversations and nothing else.
+            .filter(|_| !self.workspace.in_chats())
             .map(|id| classic_sidebar::ClassicSidebarTab::from_id(id))
             .unwrap_or_default();
         let session = self
@@ -1876,7 +1888,8 @@ impl Shell {
                 || self.project_rail_tree_on()
                 || self.mono_active(cx))
             && self.settings.is_none()
-            && (self.mono_active(cx) || self.git.read(cx).available())
+            && (self.mono_active(cx)
+                || (self.git.read(cx).available() && !self.workspace.in_chats()))
     }
     fn sync_right_panel(&mut self, cx: &mut Context<Self>) {
         crate::open_projects::publish(&self.workspace.projects, cx);
@@ -4798,10 +4811,11 @@ impl Shell {
         // A sleeping project shows its sleep screen instead of a blank chat;
         // placing one must not wake it. Waking places one if still needed.
         // An empty project shows the empty workspace instead; only an app with
-        // no chat anywhere, a first launch, starts on a blank one.
+        // no chat anywhere, a first launch, starts on a blank one. Chats is
+        // for asking: it always opens on a composer.
         if self.workspace.active.is_some()
             || self.project_asleep(&self.workspace.project)
-            || !self.order.is_empty()
+            || (!self.order.is_empty() && !self.workspace.in_chats())
         {
             return;
         }
@@ -5361,7 +5375,10 @@ impl Shell {
     /// TitleBar.tsx's right panel toggle, `pl-1.5 pr-3` clear of the edge.
     fn panel_toggle(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mono = self.mono_active(cx);
-        if self.workspace.classic_layout && !mono && !self.project_rail_tree_on() {
+        if !mono
+            && (self.workspace.in_chats()
+                || (self.workspace.classic_layout && !self.project_rail_tree_on()))
+        {
             return div().into_any_element();
         }
         if self.workspace.boxy_layout() && !mono {
@@ -5569,7 +5586,7 @@ impl Shell {
             )
     }
     fn diff_stat_room(&self, cx: &App) -> f32 {
-        if self.mono_active(cx) || !self.git.read(cx).available() {
+        if self.mono_active(cx) || self.workspace.in_chats() || !self.git.read(cx).available() {
             return 0.;
         }
         let natural = crate::right_panel::diff_stat_width(self.git.read(cx).stats.as_ref());
@@ -6064,6 +6081,26 @@ impl Shell {
                     MenuStyle::Group,
                 )
             }
+            // Chats is the app's own: no appearance, no folder actions, and
+            // nothing that would take it off the rail.
+            MenuTarget::Project { path, .. } if self.workspace.is_chats(path) => (
+                "Chats actions".into(),
+                vec![
+                    MenuAction::new("show-conversations", "All conversations…")
+                        .icon("chat")
+                        .into(),
+                    MenuAction::new("show-archived", "Show archived…")
+                        .icon("archive")
+                        .into(),
+                    MenuItem::Separator,
+                    self.project_notification_menu(path).into(),
+                    MenuAction::new("reveal", REVEAL_LABEL)
+                        .icon("folder-open")
+                        .into(),
+                ],
+                260.,
+                MenuStyle::Group,
+            ),
             // TabGroupMenu's appearance controls and project actions.
             MenuTarget::Project { path, rail } => {
                 let controls = self.project_appearance_controls(path, events, window, cx);
@@ -7792,6 +7829,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Browser mode's menus and Command Bar draw in a child window.
         self.sync_browse_overlay(window, cx);
+        self.sync_folder_instructions(cx);
         self.keep_visible_idle_agents(cx);
         self.sync_git_guard(cx);
         // The group strips become the title bar when nothing else needs it.
@@ -8556,6 +8594,10 @@ impl Render for Shell {
                     this.close_link_dialog(window, cx);
                     return;
                 }
+                if this.folder_dialog.is_some() {
+                    this.close_folder_dialog(window, cx);
+                    return;
+                }
                 if this.action_dialog.is_some() {
                     this.close_action_dialog(window, cx);
                     return;
@@ -8763,6 +8805,7 @@ impl Render for Shell {
                 crate::modal::window_overlay(window, dialog.clone()).into_any_element()
             }))
             .children(self.link_modal(window, cx))
+            .children(self.folder_modal(window, cx))
             .children(self.action_modal(window, cx))
             .children(self.resource_modal(window, cx))
             .children(self.everywhere_modal(window, cx))

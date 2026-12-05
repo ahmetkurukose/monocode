@@ -617,6 +617,20 @@ fn concurrent_desktop_changes_are_never_overwritten() {
 }
 
 #[test]
+fn a_moved_conversation_changes_folder_and_drops_its_provider_session() {
+    let store = Store::open_monocode(Path::new(":memory:")).unwrap();
+    let (id, _) = saved(&store, json!([]));
+    let moved = store.move_session(id, "/work/table").unwrap();
+    assert_eq!(moved.cwd, "/work/table");
+    let stored = &store.sessions().unwrap()[0];
+    assert_eq!(stored.cwd, "/work/table");
+    assert!(stored.provider_id.is_none());
+    // What the session was set to is kept.
+    let settings = store.agent_settings(id).unwrap().unwrap();
+    assert_eq!(settings.effort.as_deref(), Some("high"));
+}
+
+#[test]
 fn configuring_the_same_provider_preserves_its_resume_id() {
     let store = Store::open_monocode(Path::new(":memory:")).unwrap();
     let (id, _) = saved(&store, json!([]));

@@ -113,8 +113,11 @@ impl Shell {
                 )
             })
             .collect();
+        // Chats has no files to search and no terminal.
+        let chats = self.workspace.in_chats();
         let rows = ROWS
             .into_iter()
+            .filter(|(id, ..)| !chats || !matches!(*id, "find-in-files" | "toggle-terminal"))
             .enumerate()
             .map(|(ix, (id, name, fixed, action))| {
                 let keys = match fixed {

@@ -332,6 +332,7 @@ fn set_last(row: &mut ProjectRailRow, value: bool) {
         | ProjectRailRow::More { last, .. }
         | ProjectRailRow::Worktree { last, .. }
         | ProjectRailRow::WorktreeSession { last, .. }
+        | ProjectRailRow::Folder { last, .. }
         | ProjectRailRow::PendingWorktree { last, .. }
         | ProjectRailRow::Subagent { last, .. } => *last = value,
         _ => {}
