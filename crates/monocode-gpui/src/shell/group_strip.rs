@@ -771,12 +771,24 @@ impl Shell {
         let close = !pinned && (active || width >= TAB_CLOSE_MIN_WIDTH);
         let dirty = t.face.dirty;
         let title = t.face.title.clone();
-        let label = (id > 0)
+        let rename = (id > 0)
             .then(|| {
                 self.rename_field(id, session_groups::RenameHost::Tab, TITLE_TAB_TEXT_SIZE, cx)
             })
-            .flatten()
-            .unwrap_or_else(|| crate::tab_label::tab_label(title.clone()).into_any_element());
+            .flatten();
+        // The focused group's shown tab is lit: an ink plate with the base
+        // surface as its ink, like a solid button. A rename keeps the plain
+        // plate, since its field is drawn for one.
+        let lit = active && focused && rename.is_none();
+        let ink = move |alpha: f32| {
+            if lit {
+                crate::theme::background_base().opacity(alpha)
+            } else {
+                content(alpha)
+            }
+        };
+        let label =
+            rename.unwrap_or_else(|| crate::tab_label::tab_label(title.clone()).into_any_element());
         let plate_top = ((height - TAB_PLATE_HEIGHT) / 2.).max(0.);
         let probe = self.strips.tab_bounds.entry(id).or_default().clone();
         div()
@@ -797,10 +809,20 @@ impl Shell {
             .child(probe.probe())
             .child(
                 title_tab_plate(active, hovered)
+                    .when(active && focused, |d| {
+                        d.debug_selector(move || format!("group-tab-focus-{id}"))
+                    })
+                    .when(lit, |d| d.bg(content(0.94)).text_color(ink(1.)))
                     .w_full()
                     .min_w_0()
                     .gap(px(TAB_TILE_GAP))
-                    .group_hover("group-tab", |s| s.bg(title_tab_fill(active, true)))
+                    .group_hover("group-tab", move |s| {
+                        s.bg(if lit {
+                            content(1.)
+                        } else {
+                            title_tab_fill(active, true)
+                        })
+                    })
                     .when(pinned, |d| d.px(px(((width - TAB_TILE.w) / 2.).max(0.))))
                     .when(close, |d| d.pr_7())
                     .child(
@@ -820,8 +842,8 @@ impl Shell {
                                 .min_w_0()
                                 .h(px(20.))
                                 .text_size(px(TITLE_TAB_TEXT_SIZE))
-                                .text_color(content(if active { 1. } else { 0.55 }))
-                                .group_hover("group-tab", |s| s.text_color(content(1.)))
+                                .text_color(ink(if active { 1. } else { 0.55 }))
+                                .group_hover("group-tab", move |s| s.text_color(ink(1.)))
                                 .when(preview, |d| d.italic())
                                 .child(label),
                         )
@@ -845,24 +867,6 @@ impl Shell {
                         .bg(accent_color().opacity(0.22 * glow)),
                 )
             })
-            .when(active && focused, |d| {
-                d.child(
-                    // The focused group's tab wears its accent along the
-                    // plate's whole top edge, bending with its corners, so
-                    // the mark reads as part of the tab rather than a bar
-                    // stopping short beneath it.
-                    div()
-                        .debug_selector(move || format!("group-tab-focus-{id}"))
-                        .absolute()
-                        .top(px(plate_top))
-                        .left_0()
-                        .w_full()
-                        .h(px(TAB_PLATE_HEIGHT))
-                        .rounded_md()
-                        .border_t_2()
-                        .border_color(accent_color()),
-                )
-            })
             .when(close, |d| {
                 d.child(
                     div()
@@ -879,7 +883,8 @@ impl Shell {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(|s| s.bg(content(0.1)))
+                        .when(lit, |d| d.text_color(ink(0.8)))
+                        .hover(move |s| s.bg(ink(0.1)))
                         .when(dirty, |d| {
                             d.child(
                                 div()
@@ -889,7 +894,7 @@ impl Shell {
                                     .left(px(7.))
                                     .size(px(6.))
                                     .rounded_full()
-                                    .bg(content(0.7))
+                                    .bg(ink(0.7))
                                     .group_hover("group-tab", |s| s.opacity(0.)),
                             )
                         })
@@ -902,8 +907,8 @@ impl Shell {
                                 .opacity(if active && !dirty { 1. } else { 0. })
                                 .group_hover("group-tab", |s| s.opacity(1.))
                                 .child(
-                                    icon("close", 12.).group_hover("group-tab-close", |s| {
-                                        s.text_color(content(1.))
+                                    icon("close", 12.).group_hover("group-tab-close", move |s| {
+                                        s.text_color(ink(1.))
                                     }),
                                 ),
                         )
