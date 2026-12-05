@@ -1554,8 +1554,8 @@ impl Shell {
             .h(px(if tree { 36. } else { 32. }
                 + if row_gap { 1. } else { 0. }
                 + card_top))
-            .pl(px(6.))
-            .pr_2()
+            .when(tree, |d| d.px(px(project_rail_tree::CARD_ROW_PADDING)))
+            .when(!tree, |d| d.pl(px(6.)).pr_2())
             .when(row_gap, |d| d.pb_px())
             .when(grouped, |d| d.px_3())
             .pt(px(card_top))

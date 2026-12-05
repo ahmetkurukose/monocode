@@ -18,6 +18,10 @@ const CHILD_HEIGHT: f32 = 30.;
 pub(super) const NESTED_INDENT: f32 = 38.;
 /// The space between two projects' cards.
 pub(super) const CARD_GAP: f32 = 6.;
+/// How far a project's card sits in from the rail's edges, on both sides.
+const CARD_INSET: f32 = 8.;
+/// The padding of the rows a card holds, so their content clears its edges.
+pub(super) const CARD_ROW_PADDING: f32 = 12.;
 /// The apps a project's row offers: preference name, view, icon.
 const PROJECT_APPS: [(&str, AppView, &str); 5] = [
     ("inbox", AppView::Inbox, "inbox"),
@@ -305,8 +309,8 @@ impl Shell {
             div()
                 .debug_selector(move || format!("rail-card-{part}-{ix}"))
                 .absolute()
-                .left(px(3.))
-                .right(px(5.))
+                .left(px(CARD_INSET))
+                .right(px(CARD_INSET))
                 .top(px(inset + offset))
                 .bottom(px(-offset))
                 .bg(content(if current { 0.055 } else { 0.025 }))
@@ -334,8 +338,7 @@ impl Shell {
             } else {
                 CHILD_HEIGHT
             }))
-            .pl(px(6.))
-            .pr_2()
+            .px(px(CARD_ROW_PADDING))
             .w_full()
             .flex()
             .relative()
