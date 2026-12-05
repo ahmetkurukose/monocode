@@ -197,9 +197,48 @@ pub(crate) fn matching(text: &str, at: usize, lang: &Lang) -> Option<usize> {
     }
 }
 
+/// The bracket the caret at `at` touches and its partner, opener first, as
+/// byte offsets of the two characters. The bracket after the caret wins
+/// over the one before it. `None` off a bracket, on one in a string or a
+/// comment, and on one without a partner.
+pub(crate) fn bracket_pair(text: &str, at: usize, lang: &Lang) -> Option<(usize, usize)> {
+    let at = at.min(text.len());
+    let start = line_start(text, at);
+    let code = mask(&text[start..line_end(text, start)], lang);
+    let pair = |pos: usize| {
+        let c = *code.get(pos.checked_sub(start)?)?;
+        if is_open(c) {
+            find_close(text, pos + 1, lang).map(|close| (pos, close))
+        } else if is_close(c) {
+            find_open(text, pos, lang).map(|open| (open, pos))
+        } else {
+            None
+        }
+    };
+    pair(at).or_else(|| pair(at.checked_sub(1)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bracket_beside_the_caret_pairs_with_its_partner() {
+        let lang = Lang::for_path("a.py");
+        let text = "f(a, [b, \")\"],\n  c) + d";
+        // Before the opener, and after it with nothing else to touch.
+        assert_eq!(bracket_pair(text, 1, &lang), Some((1, 18)));
+        assert_eq!(bracket_pair(text, 2, &lang), Some((1, 18)));
+        // After the closer, on the next line.
+        assert_eq!(bracket_pair(text, 19, &lang), Some((1, 18)));
+        // Between `]` and `,`: the closer before the caret.
+        assert_eq!(bracket_pair(text, 13, &lang), Some((5, 12)));
+        // In a string, and away from any bracket.
+        assert_eq!(bracket_pair(text, 10, &lang), None);
+        assert_eq!(bracket_pair(text, 22, &lang), None);
+        assert_eq!(bracket_pair("(", 0, &lang), None);
+        assert_eq!(bracket_pair("", 0, &lang), None);
+    }
 
     /// Every stop from the start of `text` to its end, marked with `|`.
     fn stops(text: &str, right: bool) -> String {

@@ -1315,7 +1315,8 @@ impl Input {
         }
         #[cfg(target_os = "macos")]
         crate::traffic_lights::focus_content(w);
-        if self.code_gutter_down(e, false, w, cx)
+        if self.code_sticky_down(e, w, cx)
+            || self.code_gutter_down(e, false, w, cx)
             || self.code_fold_down(e, cx)
             || self.code_scrollbar_down(e, w, cx)
             || self.code_link_down(e, w, cx)
@@ -1369,6 +1370,7 @@ impl Input {
     }
     fn mouse_move(&mut self, e: &MouseMoveEvent, w: &mut Window, cx: &mut Context<Self>) {
         self.code_hover(e, cx);
+        self.code_sticky_hover(e, cx);
         self.code_scrollbar_move(e, cx);
         self.code_pointer(e, w, cx);
     }
@@ -2209,7 +2211,7 @@ impl Render for Input {
             .track_focus(&self.focus)
             .cursor(if self.code_rail_hovered() {
                 CursorStyle::Arrow
-            } else if self.code_link_hovered() {
+            } else if self.code_link_hovered() || self.code_sticky_hovered() {
                 CursorStyle::PointingHand
             } else {
                 CursorStyle::IBeam
