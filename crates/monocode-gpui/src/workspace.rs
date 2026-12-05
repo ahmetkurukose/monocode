@@ -250,6 +250,10 @@ pub(crate) struct Workspace {
     /// Worktrees closed under their project in the rail's tree view; any other is open,
     /// so a new worktree shows its chats straight away.
     pub project_rail_worktrees_collapsed: HashSet<String>,
+    /// How many sessions past the tree's limit "N more…" has listed, by
+    /// project or worktree folder.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub project_rail_sessions_shown: HashMap<String, usize>,
     /// Projects put to sleep, with when (ms). A sleeping project keeps its
     /// chats, tabs and terminal list but runs no shells, warm agents or pages
     /// until it is opened again.
@@ -612,6 +616,7 @@ impl Default for Workspace {
             project_rail_pinned: HashSet::new(),
             project_rail_expanded: HashSet::new(),
             project_rail_worktrees_collapsed: HashSet::new(),
+            project_rail_sessions_shown: HashMap::new(),
             slept_projects: HashMap::new(),
             project_rail_groups: Vec::new(),
             project_rail_assignments: HashMap::new(),

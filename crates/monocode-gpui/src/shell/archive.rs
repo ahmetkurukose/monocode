@@ -1,5 +1,5 @@
-//! The shell's side of the conversations window: the rail's "N more…" and a
-//! project's "All conversations…" open it on the active conversations, a
+//! The shell's side of the conversations window: a project's "All
+//! conversations…" opens it on the active conversations, a
 //! project's "Show archived…", the rail's "Archived projects…" and the
 //! command palette's "Show Archive" on the archive, and its rows open,
 //! archive, unarchive and delete through the same paths as the sidebar's.

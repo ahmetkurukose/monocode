@@ -1,5 +1,5 @@
-//! The conversations window: the rail's "N more…", a project's "Show
-//! archived…" or the command palette. It lists the conversations of one
+//! The conversations window: a project's "All conversations…" or "Show
+//! archived…", or the command palette. It lists the conversations of one
 //! project, or of every project, either the active ones or the archived
 //! ones, and the projects archived from the rail. Rows are searchable and
 //! drawn only while in view, so a long list stays quick. A conversation opens

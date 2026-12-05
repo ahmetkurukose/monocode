@@ -124,7 +124,7 @@ pub(super) fn mark_last(row: &mut ProjectRailRow) {
 }
 
 /// A short, stable number for a worktree's element ids.
-fn ordinal(path: &str) -> usize {
+pub(super) fn ordinal(path: &str) -> usize {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     path_key(path).hash(&mut hasher);
@@ -265,18 +265,23 @@ impl Shell {
                 last: false,
             });
             if self.rail_worktree_open(&tree.path) {
-                let hidden = sessions.len().saturating_sub(MAX_WORKTREE_SESSIONS);
-                rows.extend(sessions.into_iter().take(MAX_WORKTREE_SESSIONS).map(|id| {
-                    ProjectRailRow::WorktreeSession {
-                        project: project.to_owned(),
-                        id,
-                        last: false,
-                    }
-                }));
-                if hidden > 0 {
+                let mut sessions = sessions;
+                let (hidden, extra) =
+                    self.rail_listed(&mut sessions, &tree.path, MAX_WORKTREE_SESSIONS, cx);
+                rows.extend(
+                    sessions
+                        .into_iter()
+                        .map(|id| ProjectRailRow::WorktreeSession {
+                            project: project.to_owned(),
+                            id,
+                            last: false,
+                        }),
+                );
+                if hidden > 0 || extra > 0 {
                     rows.push(ProjectRailRow::More {
                         project: project.to_owned(),
                         hidden,
+                        extra,
                         worktree: Some(tree.path.clone()),
                         last: false,
                     });
@@ -552,43 +557,6 @@ impl Shell {
                             cx.stop_propagation();
                         }),
                     ),
-            )
-            .into_any_element()
-    }
-
-    /// "N more…" under an open worktree with more sessions than the tree lists; like
-    /// the project's, it opens what it stands for (here, the worktree).
-    pub(super) fn project_rail_worktree_more_row(
-        &mut self,
-        project: String,
-        path: String,
-        hidden: usize,
-        last: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let n = ordinal(&path);
-        let selector = format!("rail-worktree-more-{path}");
-        let (target_project, target_path) = (project.clone(), path);
-        self.project_rail_child_frame(("rail-worktree-more", n).into(), &project, last, cx)
-            .child(
-                self.project_rail_child_button(
-                    &project,
-                    ("rail-worktree-more-button", n),
-                    format!("{hidden} more sessions"),
-                    false,
-                )
-                .debug_selector(move || selector.clone())
-                .ml(px(super::project_rail_tree::NESTED_INDENT))
-                .text_color(content(0.45))
-                .child(format!("{hidden} more…"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.select_rail_worktree(
-                        target_project.clone(),
-                        target_path.clone(),
-                        window,
-                        cx,
-                    )
-                })),
             )
             .into_any_element()
     }
@@ -972,28 +940,71 @@ mod tests {
             .iter()
             .filter(|r| matches!(r, ProjectRailRow::WorktreeSession { .. }))
             .count();
-        assert_eq!(nested, MAX_WORKTREE_SESSIONS);
+        // The fixture's session is the oldest, but open in a tab: it keeps its row.
+        assert!(rows.iter().any(
+            |r| matches!(r, ProjectRailRow::WorktreeSession { id, .. } if *id == f.in_worktree)
+        ));
+        assert_eq!(nested, MAX_WORKTREE_SESSIONS + 1);
         assert!(rows.iter().any(|r| matches!(r,
-            ProjectRailRow::More { hidden: 3, worktree: Some(path), .. } if *path == f.managed)));
+            ProjectRailRow::More { hidden: 2, worktree: Some(path), .. } if *path == f.managed)));
         // The project's own count is unaffected: its one direct session, nothing hidden.
         assert!(
             !rows
                 .iter()
                 .any(|r| matches!(r, ProjectRailRow::More { worktree: None, .. }))
         );
-        // Like the project's, the row opens what it stands for: the worktree.
+        let nested = |f: &Fixture, visual: &mut VisualTestContext| {
+            f.window
+                .update(visual, |shell, _, _| {
+                    (shell.project_rail_list.rows.iter())
+                        .filter(|r| matches!(r, ProjectRailRow::WorktreeSession { .. }))
+                        .count()
+                })
+                .unwrap()
+        };
+        // A click lists the rest in place, and "Show less" takes them back.
         let more =
             at(visual, format!("rail-worktree-more-{}", f.managed)).expect("the more row is drawn");
         visual.simulate_click(more.center(), Default::default());
         visual.run_until_parked();
-        f.window
-            .update(visual, |shell, _, _| {
-                assert_eq!(
-                    path_key(&shell.worktree_focus[&f.main].path),
-                    path_key(&f.managed)
-                );
+        assert_eq!(nested(&f, visual), 11);
+        assert!(at(visual, format!("rail-worktree-more-{}", f.managed)).is_none());
+        let less =
+            at(visual, format!("rail-worktree-less-{}", f.managed)).expect("show less is drawn");
+        visual.simulate_click(less.center(), Default::default());
+        visual.run_until_parked();
+        assert_eq!(nested(&f, visual), MAX_WORKTREE_SESSIONS + 1);
+        // Another one opened past the limit gets its row too.
+        let oldest = f
+            .window
+            .update(visual, |shell, w, cx| {
+                let listed: Vec<i64> = (shell.project_rail_list.rows.iter())
+                    .filter_map(|r| match r {
+                        ProjectRailRow::WorktreeSession { id, .. } => Some(*id),
+                        _ => None,
+                    })
+                    .collect();
+                let oldest = (shell.session_summaries.values())
+                    .filter(|s| s.cwd == f.main && !listed.contains(&s.id))
+                    .filter(|s| {
+                        shell.session_worktrees.get(&s.id) == Some(&Some(f.managed.clone()))
+                    })
+                    .map(|s| s.id)
+                    .min()
+                    .unwrap();
+                shell.open(oldest, w, cx);
+                oldest
             })
             .unwrap();
+        visual.run_until_parked();
+        let rows = f
+            .window
+            .update(visual, |shell, _, _| shell.project_rail_list.rows.clone())
+            .unwrap();
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r, ProjectRailRow::WorktreeSession { id, .. } if *id == oldest))
+        );
     }
 
     #[gpui::test]

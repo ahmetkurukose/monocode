@@ -29,10 +29,13 @@ pub(super) enum ProjectRailRow {
         last: bool,
     },
     /// "N more…": the project's sessions past the tree's limit, or (with
-    /// `worktree`) those of an open worktree.
+    /// `worktree`) those of an open worktree. A click lists more of them in
+    /// place; `extra` is how many it has listed so far, which "Show less"
+    /// takes back.
     More {
         project: String,
         hidden: usize,
+        extra: usize,
         worktree: Option<String>,
         last: bool,
     },
@@ -316,7 +319,7 @@ impl Shell {
                         hidden,
                         worktree: None,
                         ..
-                    } => items.push(
+                    } if hidden > 0 => items.push(
                         MenuAction::new("rail-more", format!("{hidden} more in the tree"))
                             .indent(16.)
                             .disabled(true)

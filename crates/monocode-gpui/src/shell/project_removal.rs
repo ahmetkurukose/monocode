@@ -178,6 +178,7 @@ impl Shell {
         }
         self.workspace.projects.retain(|p| p != path);
         self.forget_project_sleep(path);
+        self.workspace.project_rail_sessions_shown.remove(path);
         let gone =
             |tab: &TitleTab| matches!(tab, TitleTab::ProjectApp { project, .. } if project == path);
         self.workspace.title_order.retain(|tab| !gone(tab));

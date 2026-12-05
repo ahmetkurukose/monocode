@@ -11,6 +11,8 @@ use gpui::Div;
 
 /// Sessions listed under a project before "N more".
 const MAX_SESSIONS: usize = 8;
+/// How many more of them one click on "N more…" lists.
+const MORE_STEP: usize = 10;
 const CHILD_HEIGHT: f32 = 30.;
 /// How far in a worktree's own sessions sit, against the project's 22px.
 pub(super) const NESTED_INDENT: f32 = 38.;
@@ -110,8 +112,8 @@ impl Shell {
         } else {
             Vec::new()
         };
-        let hidden = ids.len().saturating_sub(MAX_SESSIONS);
-        ids.truncate(MAX_SESSIONS);
+        let (hidden, extra) = self.rail_listed(&mut ids, path, MAX_SESSIONS, cx);
+        let more = hidden > 0 || extra > 0;
         let docked = self
             .workspace
             .docks
@@ -136,7 +138,7 @@ impl Shell {
         terminals.extend(panes.into_iter().map(RailTerminal::Pane));
 
         let project = path.to_owned();
-        let total = ids.len() + usize::from(hidden > 0) + worktree_rows.len() + terminals.len();
+        let total = ids.len() + usize::from(more) + worktree_rows.len() + terminals.len();
         let mut rows = Vec::with_capacity(total);
         let last = |n: usize| n + 1 == total;
         for id in ids {
@@ -146,10 +148,11 @@ impl Shell {
                 last: last(rows.len()),
             });
         }
-        if hidden > 0 {
+        if more {
             rows.push(ProjectRailRow::More {
                 project: project.clone(),
                 hidden,
+                extra,
                 worktree: None,
                 last: last(rows.len()),
             });
@@ -425,40 +428,10 @@ impl Shell {
             ProjectRailRow::More {
                 project,
                 hidden,
-                worktree: Some(path),
+                extra,
+                worktree,
                 last,
-            } => self.project_rail_worktree_more_row(project, path, hidden, last, cx),
-            ProjectRailRow::More {
-                project,
-                hidden,
-                worktree: None,
-                last,
-            } => {
-                let target = project.clone();
-                self.project_rail_child_frame("rail-more".into(), &project, last, cx)
-                    .child(
-                        self.project_rail_child_button(
-                            &project,
-                            ("rail-more-button", self.rail_index(&project)),
-                            format!("{hidden} more sessions"),
-                            false,
-                        )
-                        .text_color(content(0.45))
-                        .child(format!("{hidden} more…"))
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| {
-                                this.open_conversations(
-                                    Some(target.clone()),
-                                    None,
-                                    crate::archive_view::Shelf::Active,
-                                    window,
-                                    cx,
-                                )
-                            },
-                        )),
-                    )
-                    .into_any_element()
-            }
+            } => self.project_rail_more_row(project, worktree, hidden, extra, last, cx),
             _ => div().into_any_element(),
         };
         // A dragged project is raised above its neighbours; so are its rows.
@@ -467,6 +440,142 @@ impl Shell {
         } else {
             element
         }
+    }
+
+    /// Keeps in `ids` (newest first) the sessions the tree lists under `key`,
+    /// a project or worktree folder: the first `base`, those "N more…" added,
+    /// and any in use (open in a tab, or working), so what the user has in
+    /// front of them always has its row. Returns how many are left out, and
+    /// how many "N more…" added.
+    pub(super) fn rail_listed(
+        &self,
+        ids: &mut Vec<i64>,
+        key: &str,
+        base: usize,
+        cx: &App,
+    ) -> (usize, usize) {
+        let shown = &self.workspace.project_rail_sessions_shown;
+        let extra = shown.get(key).copied().unwrap_or(0);
+        let limit = base + extra;
+        let (mut seen, mut hidden) = (0, 0);
+        ids.retain(|id| {
+            seen += 1;
+            let listed = seen <= limit
+                || self.workspace.tab_of(*id).is_some()
+                || self.session_metadata(*id, cx).busy;
+            hidden += usize::from(!listed);
+            listed
+        });
+        (hidden, extra)
+    }
+
+    /// "N more…" lists the next few sessions under `key`.
+    fn show_more_rail_sessions(&mut self, key: &str, cx: &mut Context<Self>) {
+        let shown = &mut self.workspace.project_rail_sessions_shown;
+        *shown.entry(key.to_owned()).or_default() += MORE_STEP;
+        self.persist(cx);
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+    }
+
+    /// "Show less" goes back to the tree's limit under `key`.
+    fn show_fewer_rail_sessions(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.workspace.project_rail_sessions_shown.remove(key);
+        self.persist(cx);
+        self.projects_frame.update(cx, |_, cx| cx.notify());
+    }
+
+    /// "N more…" under a project, or under an open worktree, one step further
+    /// in: it lists the next sessions in place, and "Show less" (once it has)
+    /// takes them back.
+    fn project_rail_more_row(
+        &mut self,
+        project: String,
+        worktree: Option<String>,
+        hidden: usize,
+        extra: usize,
+        last: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let nested = worktree.is_some();
+        let key = worktree.unwrap_or_else(|| project.clone());
+        let n = super::project_rail_worktrees::ordinal(&key);
+        let kind = if nested { "rail-worktree" } else { "rail" };
+        let more_selector = format!("{kind}-more-{key}");
+        let less_selector = format!("{kind}-less-{key}");
+        let (more_key, less_key) = (key.clone(), key);
+        let more = (hidden > 0).then(|| {
+            self.project_rail_child_button(
+                &project,
+                (
+                    if nested {
+                        "rail-worktree-more-button"
+                    } else {
+                        "rail-more-button"
+                    },
+                    n,
+                ),
+                format!("{hidden} more sessions"),
+                false,
+            )
+            .debug_selector(move || more_selector.clone())
+            .when(nested, |d| d.ml(px(NESTED_INDENT)))
+            .text_color(content(0.45))
+            .child(format!("{hidden} more…"))
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.show_more_rail_sessions(&more_key, cx)),
+            )
+        });
+        let less = (extra > 0).then(|| {
+            let id = (
+                if nested {
+                    "rail-worktree-less-button"
+                } else {
+                    "rail-less-button"
+                },
+                n,
+            );
+            // Alone on the row it takes the place of "N more…"; beside it, the
+            // row's end.
+            let button = if hidden > 0 {
+                div()
+                    .id(id)
+                    .role(Role::Button)
+                    .aria_label("Show fewer sessions")
+                    .cursor_pointer()
+                    .h_full()
+                    .flex_shrink_0()
+                    .relative()
+                    .top(px(self.project_rail_project_offset(&project)))
+                    .px_2()
+                    .rounded_md()
+                    .flex()
+                    .items_center()
+                    .text_size(px(12.))
+                    .hover(|s| s.bg(content(0.08)).text_color(content(1.)))
+            } else {
+                self.project_rail_child_button(&project, id, "Show fewer sessions".into(), false)
+                    .when(nested, |d| d.ml(px(NESTED_INDENT)))
+            };
+            button
+                .debug_selector(move || less_selector.clone())
+                .text_color(content(0.45))
+                .child("Show less")
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.show_fewer_rail_sessions(&less_key, cx)),
+                )
+        });
+        let frame = (
+            if nested {
+                "rail-worktree-more"
+            } else {
+                "rail-more"
+            },
+            n,
+        );
+        self.project_rail_child_frame(frame.into(), &project, last, cx)
+            .children(more)
+            .children(less)
+            .into_any_element()
     }
 
     fn rail_index(&self, project: &str) -> usize {
