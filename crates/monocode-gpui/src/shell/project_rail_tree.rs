@@ -444,8 +444,9 @@ impl Shell {
 
     /// Keeps in `ids` (newest first) the sessions the tree lists under `key`,
     /// a project or worktree folder: the first `base`, those "N more…" added,
-    /// and any in use (open in a tab, or working), so what the user has in
-    /// front of them always has its row. Returns how many are left out, and
+    /// and the one in front of the user or any working, so those always have
+    /// their row. Other open tabs do not count: they pile up, and the list
+    /// would grow with them. Returns how many are left out, and
     /// how many "N more…" added.
     pub(super) fn rail_listed(
         &self,
@@ -457,12 +458,15 @@ impl Shell {
         let shown = &self.workspace.project_rail_sessions_shown;
         let extra = shown.get(key).copied().unwrap_or(0);
         let limit = base + extra;
+        let active = self
+            .workspace
+            .active
+            .map(|pane| self.workspace.session_for_pane(pane));
         let (mut seen, mut hidden) = (0, 0);
         ids.retain(|id| {
             seen += 1;
-            let listed = seen <= limit
-                || self.workspace.tab_of(*id).is_some()
-                || self.session_metadata(*id, cx).busy;
+            let listed =
+                seen <= limit || active == Some(*id) || self.session_metadata(*id, cx).busy;
             hidden += usize::from(!listed);
             listed
         });

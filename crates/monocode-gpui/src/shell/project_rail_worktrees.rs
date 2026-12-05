@@ -940,13 +940,9 @@ mod tests {
             .iter()
             .filter(|r| matches!(r, ProjectRailRow::WorktreeSession { .. }))
             .count();
-        // The fixture's session is the oldest, but open in a tab: it keeps its row.
-        assert!(rows.iter().any(
-            |r| matches!(r, ProjectRailRow::WorktreeSession { id, .. } if *id == f.in_worktree)
-        ));
-        assert_eq!(nested, MAX_WORKTREE_SESSIONS + 1);
+        assert_eq!(nested, MAX_WORKTREE_SESSIONS);
         assert!(rows.iter().any(|r| matches!(r,
-            ProjectRailRow::More { hidden: 2, worktree: Some(path), .. } if *path == f.managed)));
+            ProjectRailRow::More { hidden: 3, worktree: Some(path), .. } if *path == f.managed)));
         // The project's own count is unaffected: its one direct session, nothing hidden.
         assert!(
             !rows
@@ -973,8 +969,9 @@ mod tests {
             at(visual, format!("rail-worktree-less-{}", f.managed)).expect("show less is drawn");
         visual.simulate_click(less.center(), Default::default());
         visual.run_until_parked();
-        assert_eq!(nested(&f, visual), MAX_WORKTREE_SESSIONS + 1);
-        // Another one opened past the limit gets its row too.
+        assert_eq!(nested(&f, visual), MAX_WORKTREE_SESSIONS);
+        // The session in front of the user keeps its row past the limit; a
+        // tab left open behind it does not.
         let oldest = f
             .window
             .update(visual, |shell, w, cx| {
@@ -1005,6 +1002,16 @@ mod tests {
             rows.iter()
                 .any(|r| matches!(r, ProjectRailRow::WorktreeSession { id, .. } if *id == oldest))
         );
+        assert!(rows.iter().any(|r| matches!(r,
+            ProjectRailRow::More { hidden: 2, worktree: Some(path), .. } if *path == f.managed)));
+        f.window
+            .update(visual, |shell, w, cx| {
+                assert!(shell.workspace.tab_of(oldest).is_some());
+                shell.open(f.direct, w, cx);
+            })
+            .unwrap();
+        visual.run_until_parked();
+        assert_eq!(nested(&f, visual), MAX_WORKTREE_SESSIONS);
     }
 
     #[gpui::test]
