@@ -1,8 +1,10 @@
-//! The archive window: a project's "Show archived…" or the command palette.
-//! It lists the archived conversations of one project, or of every project,
-//! and the projects archived from the rail. Rows are searchable and drawn
-//! only while in view, so a long archive stays quick. A conversation opens
-//! (which takes it out of the archive), is unarchived in place, or deleted.
+//! The conversations window: the rail's "N more…", a project's "Show
+//! archived…" or the command palette. It lists the conversations of one
+//! project, or of every project, either the active ones or the archived
+//! ones, and the projects archived from the rail. Rows are searchable and
+//! drawn only while in view, so a long list stays quick. A conversation opens
+//! (which takes it out of the archive), is archived or unarchived in place,
+//! or deleted.
 
 use crate::{
     everywhere::{hint, keycap},
@@ -18,10 +20,11 @@ use gpui::{
 const ROW: f32 = 36.;
 const LIST_HEIGHT: f32 = 440.;
 
-/// An archived conversation.
+/// A listed conversation, archived or not.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ArchivedSession {
     pub id: i64,
+    pub archived: bool,
     pub title: String,
     pub provider: String,
     /// Its project's folder and name.
@@ -39,7 +42,7 @@ pub(crate) struct ArchivedProject {
     pub sessions: usize,
 }
 
-/// Everything archived, conversations newest first.
+/// Every conversation, newest first, and the archived projects.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Archive {
     pub sessions: Vec<ArchivedSession>,
@@ -48,6 +51,7 @@ pub(crate) struct Archive {
 
 pub(crate) enum Event {
     Open(i64),
+    Archive(i64),
     Unarchive(i64),
     Delete(i64),
     UnarchiveProject(String),
@@ -64,6 +68,13 @@ pub(crate) enum Scope {
     All,
     /// The archived projects.
     Projects,
+}
+
+/// Which conversations the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shelf {
+    Active,
+    Archived,
 }
 
 /// The order of the rows.
@@ -90,6 +101,7 @@ pub(crate) struct ArchiveView {
     /// The project the window was opened for: its folder and name.
     project: Option<(String, String)>,
     scope: Scope,
+    shelf: Shelf,
     archive: Archive,
     /// The shown rows, as indices into the scope's list.
     visible: Vec<usize>,
@@ -135,10 +147,12 @@ impl ArchiveView {
     pub(crate) fn new(
         project: Option<(String, String)>,
         scope: Option<Scope>,
+        shelf: Shelf,
         archive: Archive,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search = cx.new(|cx| Input::command_field("Search Archive", "Search archive…", cx));
+        let search =
+            cx.new(|cx| Input::command_field("Search Conversations", Self::placeholder(shelf), cx));
         let changed = cx.subscribe(&search, |this, _, _: &input::Changed, cx| {
             this.active = None;
             this.pending = None;
@@ -155,6 +169,7 @@ impl ArchiveView {
                 .filter(|scope| *scope != Scope::Project || project.is_some())
                 .unwrap_or(fallback),
             project,
+            shelf,
             archive,
             visible: Vec::new(),
             active: None,
@@ -180,6 +195,26 @@ impl ArchiveView {
             self.scope = scope;
             self.active = None;
             self.pending = None;
+            self.refilter(cx);
+            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+
+    fn placeholder(shelf: Shelf) -> &'static str {
+        match shelf {
+            Shelf::Active => "Search conversations…",
+            Shelf::Archived => "Search archive…",
+        }
+    }
+
+    pub(crate) fn set_shelf(&mut self, shelf: Shelf, cx: &mut Context<Self>) {
+        if self.shelf != shelf {
+            self.shelf = shelf;
+            self.active = None;
+            self.pending = None;
+            self.search.update(cx, |field, cx| {
+                field.set_placeholder(Self::placeholder(shelf), cx)
+            });
             self.refilter(cx);
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         }
@@ -230,7 +265,9 @@ impl ArchiveView {
                 let project = (scope == Scope::Project)
                     .then(|| self.project.as_ref().map(|(path, _)| path.as_str()))
                     .flatten();
+                let archived = self.shelf == Shelf::Archived;
                 (self.archive.sessions.iter().enumerate())
+                    .filter(|(_, s)| s.archived == archived)
                     .filter(|(_, s)| project.is_none_or(|path| s.project == path))
                     .filter(|(_, s)| match project {
                         Some(_) => matches(&[&s.title, &s.provider]),
@@ -311,20 +348,26 @@ impl ArchiveView {
     /// Opens the conversation in row `row`; a project row comes back instead.
     pub(crate) fn open(&mut self, row: usize, cx: &mut Context<Self>) {
         if self.scope == Scope::Projects {
-            self.unarchive(row, cx);
+            self.toggle_archive(row, cx);
         } else if let Some(session) = self.shown_sessions().nth(row) {
             cx.emit(Event::Open(session.id));
         }
     }
 
-    pub(crate) fn unarchive(&mut self, row: usize, cx: &mut Context<Self>) {
+    /// Archives the conversation in row `row`, or brings an archived one (or
+    /// an archived project) back.
+    pub(crate) fn toggle_archive(&mut self, row: usize, cx: &mut Context<Self>) {
         self.pending = None;
         if self.scope == Scope::Projects {
             if let Some(project) = self.shown_projects().nth(row) {
                 cx.emit(Event::UnarchiveProject(project.path.clone()));
             }
         } else if let Some(session) = self.shown_sessions().nth(row) {
-            cx.emit(Event::Unarchive(session.id));
+            cx.emit(if session.archived {
+                Event::Unarchive(session.id)
+            } else {
+                Event::Archive(session.id)
+            });
         }
         cx.notify();
     }
@@ -379,10 +422,12 @@ impl ArchiveView {
             .child(label)
     }
 
-    /// Unarchive and Delete, shown on the row under the pointer or the keys.
+    /// Archive or Unarchive, and Delete, shown on the row under the pointer or
+    /// the keys.
     fn row_actions(
         &self,
         row: usize,
+        archived: bool,
         shown: bool,
         confirm: bool,
         cx: &mut Context<Self>,
@@ -395,12 +440,16 @@ impl ArchiveView {
             .opacity(if shown { 1. } else { 0. })
             .group_hover("archive-row", |s| s.opacity(1.))
             .child(
-                Self::row_button(("archive-unarchive", row), "Unarchive", false)
-                    .debug_selector(move || format!("archive-unarchive-{row}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.unarchive(row, cx);
-                    })),
+                Self::row_button(
+                    ("archive-unarchive", row),
+                    if archived { "Unarchive" } else { "Archive" },
+                    false,
+                )
+                .debug_selector(move || format!("archive-unarchive-{row}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_archive(row, cx);
+                })),
             )
             .child(
                 Self::row_button(
@@ -475,7 +524,7 @@ impl ArchiveView {
                         .text_color(content(0.45))
                         .child(date_label(session.updated_at, now)),
                 )
-                .child(self.row_actions(row, shown, confirm, cx))
+                .child(self.row_actions(row, session.archived, shown, confirm, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.open(row, cx)))
                 .into_any_element(),
         )
@@ -519,7 +568,7 @@ impl ArchiveView {
                         .child(count),
                 )
                 // A project has no click of its own, so its buttons stay up.
-                .child(self.row_actions(row, true, confirm, cx))
+                .child(self.row_actions(row, true, true, confirm, cx))
                 .into_any_element(),
         )
     }
@@ -614,11 +663,54 @@ impl ArchiveView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_sort(sort, cx)))
             }))
             .child(div().flex_1())
+            .when(self.scope != Scope::Projects, |d| {
+                d.child(self.shelf_switch(cx))
+            })
             .child(
                 div()
+                    .pl(px(8.))
                     .text_size(px(11.))
                     .text_color(content(0.45))
                     .child(count),
+            )
+    }
+
+    /// Active or archived conversations.
+    fn shelf_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.shelf;
+        div()
+            .id("archive-shelf")
+            .role(Role::RadioGroup)
+            .aria_label("Which conversations")
+            .flex()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .children(
+                [
+                    (Shelf::Active, "archive-shelf-active", "Active"),
+                    (Shelf::Archived, "archive-shelf-archived", "Archived"),
+                ]
+                .map(|(shelf, id, label)| {
+                    let on = current == shelf;
+                    div()
+                        .id(id)
+                        .debug_selector(move || id.into())
+                        .role(Role::RadioButton)
+                        .aria_label(label)
+                        .px(px(8.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(on, |d| d.bg(content(0.1)).text_color(content(1.)))
+                        .when(!on, |d| {
+                            d.text_color(content(0.55))
+                                .hover(|s| s.text_color(content(0.9)))
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_shelf(shelf, cx)))
+                }),
             )
     }
 
@@ -627,11 +719,16 @@ impl ArchiveView {
             (Scope::Projects, true) => "No project matches.".into(),
             (Scope::Projects, false) => "No archived projects.".into(),
             (_, true) => "No conversation matches.".into(),
-            (Scope::Project, false) => match &self.project {
-                Some((_, name)) => format!("No archived conversations in {name}."),
-                None => "No archived conversations.".into(),
-            },
-            (Scope::All, false) => "No archived conversations.".into(),
+            (scope, false) => {
+                let kind = match self.shelf {
+                    Shelf::Active => "conversations",
+                    Shelf::Archived => "archived conversations",
+                };
+                match (&self.project, scope) {
+                    (Some((_, name)), Scope::Project) => format!("No {kind} in {name}."),
+                    _ => format!("No {kind}."),
+                }
+            }
         }
     }
 }
@@ -647,12 +744,13 @@ impl Render for ArchiveView {
             (false, 1) => "1 conversation".to_owned(),
             (false, n) => format!("{n} conversations"),
         };
+        let archived = projects || self.shelf == Shelf::Archived;
         let entity = cx.entity();
         div()
             .id("archive")
             .debug_selector(|| "archive".into())
             .role(Role::Dialog)
-            .aria_label("Archive")
+            .aria_label(if archived { "Archive" } else { "Conversations" })
             .w_full()
             .flex()
             .flex_col()
@@ -689,7 +787,10 @@ impl Render for ArchiveView {
                     .gap(px(12.))
                     .border_b_1()
                     .border_color(content(0.07))
-                    .child(icon("archive", 17.).text_color(content(0.45)))
+                    .child(
+                        icon(if archived { "archive" } else { "chat" }, 17.)
+                            .text_color(content(0.45)),
+                    )
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .child(self.scope_switch(cx)),
             )
@@ -700,8 +801,10 @@ impl Render for ArchiveView {
                     .role(Role::ListBox)
                     .aria_label(if projects {
                         "Archived projects"
-                    } else {
+                    } else if archived {
                         "Archived conversations"
+                    } else {
+                        "Conversations"
                     })
                     .h(px(LIST_HEIGHT))
                     .py(px(6.))
@@ -764,6 +867,7 @@ mod tests {
     fn session(id: i64, title: &str, project: &str, updated_at: u64) -> ArchivedSession {
         ArchivedSession {
             id,
+            archived: true,
             title: title.into(),
             provider: "claude".into(),
             project: project.into(),
@@ -804,14 +908,22 @@ mod tests {
 
     #[gpui::test]
     fn the_window_scopes_searches_and_asks_before_deleting(cx: &mut gpui::TestAppContext) {
-        let view =
-            cx.new(|cx| ArchiveView::new(Some(("/app".into(), "app".into())), None, archive(), cx));
+        let view = cx.new(|cx| {
+            ArchiveView::new(
+                Some(("/app".into(), "app".into())),
+                None,
+                Shelf::Archived,
+                archive(),
+                cx,
+            )
+        });
         let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = events.clone();
         let _events = cx.update(|cx| {
             cx.subscribe(&view, move |_, event: &Event, _| {
                 seen.borrow_mut().push(match event {
                     Event::Open(id) => format!("open {id}"),
+                    Event::Archive(id) => format!("archive {id}"),
                     Event::Unarchive(id) => format!("unarchive {id}"),
                     Event::Delete(id) => format!("delete {id}"),
                     Event::UnarchiveProject(path) => format!("unarchive {path}"),
@@ -855,7 +967,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |view, cx| {
             assert_eq!(view.titles(), ["Billing export"]);
-            view.unarchive(0, cx);
+            view.toggle_archive(0, cx);
             view.delete(0, cx);
         });
         cx.run_until_parked();
@@ -890,11 +1002,50 @@ mod tests {
 
     #[gpui::test]
     fn without_a_project_the_window_lists_every_project(cx: &mut gpui::TestAppContext) {
-        let view = cx.new(|cx| ArchiveView::new(None, Some(Scope::Project), archive(), cx));
+        let view = cx
+            .new(|cx| ArchiveView::new(None, Some(Scope::Project), Shelf::Archived, archive(), cx));
         view.update(cx, |view, cx| {
             assert_eq!(view.titles().len(), 3);
             view.set_scope(Scope::Project, cx);
             assert_eq!(view.titles().len(), 3, "there is no project to narrow to");
         });
+    }
+
+    #[gpui::test]
+    fn the_shelf_switches_between_active_and_archived(cx: &mut gpui::TestAppContext) {
+        let mut all = archive();
+        all.sessions[1].archived = false;
+        all.sessions[2].archived = false;
+        let view = cx.new(|cx| {
+            ArchiveView::new(
+                Some(("/app".into(), "app".into())),
+                None,
+                Shelf::Active,
+                all,
+                cx,
+            )
+        });
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        let _events = cx.update(|cx| {
+            cx.subscribe(&view, move |_, event: &Event, _| {
+                seen.borrow_mut().push(match event {
+                    Event::Archive(id) => format!("archive {id}"),
+                    Event::Unarchive(id) => format!("unarchive {id}"),
+                    _ => "other".into(),
+                })
+            })
+        });
+        view.update(cx, |view, cx| {
+            assert_eq!(view.titles(), ["Rename the crate"]);
+            view.set_scope(Scope::All, cx);
+            assert_eq!(view.titles(), ["Billing export", "Rename the crate"]);
+            view.toggle_archive(0, cx);
+            view.set_shelf(Shelf::Archived, cx);
+            assert_eq!(view.titles(), ["Fix the login form"]);
+            view.toggle_archive(0, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(*events.borrow(), ["archive 2", "unarchive 3"]);
     }
 }

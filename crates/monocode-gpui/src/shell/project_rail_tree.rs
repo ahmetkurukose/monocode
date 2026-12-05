@@ -447,7 +447,13 @@ impl Shell {
                         .child(format!("{hidden} more…"))
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
-                                this.select_project(target.clone(), window, cx)
+                                this.open_conversations(
+                                    Some(target.clone()),
+                                    None,
+                                    crate::archive_view::Shelf::Active,
+                                    window,
+                                    cx,
+                                )
                             },
                         )),
                     )

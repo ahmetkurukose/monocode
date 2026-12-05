@@ -1,9 +1,12 @@
-//! The shell's side of the archive window: a project's "Show archived…",
-//! the rail's "Archived projects…" and the command palette's "Show Archive"
-//! open it, and its rows open, unarchive and delete through the same paths
-//! as the sidebar's.
+//! The shell's side of the conversations window: the rail's "N more…" and a
+//! project's "All conversations…" open it on the active conversations, a
+//! project's "Show archived…", the rail's "Archived projects…" and the
+//! command palette's "Show Archive" on the archive, and its rows open,
+//! archive, unarchive and delete through the same paths as the sidebar's.
 use super::*;
-use crate::archive_view::{self, Archive, ArchiveView, ArchivedProject, ArchivedSession, Scope};
+use crate::archive_view::{
+    self, Archive, ArchiveView, ArchivedProject, ArchivedSession, Scope, Shelf,
+};
 
 pub(super) struct ArchiveOpen {
     view: Entity<ArchiveView>,
@@ -12,14 +15,23 @@ pub(super) struct ArchiveOpen {
 }
 
 impl Shell {
-    /// Everything archived: conversations newest first, then the projects.
+    /// Every conversation, newest first, then the archived projects. The
+    /// active ones are those the sidebar would list, whatever its filters.
     fn archive_snapshot(&self, cx: &App) -> Archive {
         let mut labels: HashMap<String, String> = HashMap::new();
         let mut sessions: Vec<ArchivedSession> = (self.order.iter())
             .map(|&id| self.session_metadata(id, cx).summary)
-            .filter(|summary| summary.archived)
+            .filter(|summary| {
+                let id = summary.id;
+                summary.archived
+                    || (summary.has_messages
+                        && !self.sidebar_hidden_sessions.contains(&id)
+                        && !(self.monos.as_ref()).is_some_and(|m| m.read(cx).hidden_session(id))
+                        && !self.orchestration_worker(id))
+            })
             .map(|summary| ArchivedSession {
                 id: summary.id,
+                archived: summary.archived,
                 title: summary.title.clone(),
                 provider: summary.provider.clone(),
                 project_label: labels
@@ -50,6 +62,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_conversations(project, scope, Shelf::Archived, window, cx);
+    }
+
+    /// Opens the window on `shelf`: `project`'s conversations, or `scope`.
+    pub(super) fn open_conversations(
+        &mut self,
+        project: Option<String>,
+        scope: Option<Scope>,
+        shelf: Shelf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let restore = match self.archive.take() {
             Some(open) => open.restore,
             None => window.focused(cx),
@@ -64,7 +88,7 @@ impl Shell {
                 (path, label)
             });
         let archive = self.archive_snapshot(cx);
-        let view = cx.new(|cx| ArchiveView::new(project, scope, archive, cx));
+        let view = cx.new(|cx| ArchiveView::new(project, scope, shelf, archive, cx));
         let events = cx.subscribe_in(
             &view,
             window,
@@ -75,9 +99,10 @@ impl Shell {
                     // Opening takes it out of the archive, as from search.
                     this.open_search_session(id, None, window, cx);
                 }
-                archive_view::Event::Unarchive(id) => {
+                archive_view::Event::Archive(id) | archive_view::Event::Unarchive(id) => {
+                    let archived = matches!(event, archive_view::Event::Unarchive(_));
                     if this.session_summaries.contains_key(id)
-                        && this.session_metadata(*id, cx).summary.archived
+                        && this.session_metadata(*id, cx).summary.archived == archived
                     {
                         this.toggle_archive(*id, cx);
                     }
@@ -188,7 +213,7 @@ mod tests {
                     view.set_scope(Scope::All, cx);
                     assert_eq!(view.titles().len(), 2);
                     view.set_scope(Scope::Project, cx);
-                    view.unarchive(0, cx);
+                    view.toggle_archive(0, cx);
                 });
                 view
             })
@@ -219,6 +244,46 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_window_lists_active_conversations_and_archives_in_place(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let (window, a, b) = crate::shell::tests::window(cx);
+        let view = window
+            .update(cx, |shell, w, cx| {
+                for id in [a, b] {
+                    shell.session_summaries.get_mut(&id).unwrap().has_messages = true;
+                    if let Some(view) = shell.sessions.get(&id) {
+                        view.update(cx, |session, _| session.summary.has_messages = true);
+                    }
+                }
+                shell.open_conversations(None, Some(Scope::All), Shelf::Active, w, cx);
+                let view = shell.archive_view().unwrap();
+                view.update(cx, |view, cx| {
+                    assert_eq!(view.titles().len(), 2);
+                    view.toggle_archive(0, cx);
+                });
+                view
+            })
+            .unwrap();
+        cx.run_until_parked();
+        window
+            .update(cx, |shell, _, cx| {
+                let archived = [a, b]
+                    .iter()
+                    .filter(|id| shell.session_metadata(**id, cx).summary.archived)
+                    .count();
+                assert_eq!(archived, 1);
+                assert!(shell.archive.is_some(), "archiving keeps the window open");
+                shell.sync_archive(cx);
+                view.update(cx, |view, cx| {
+                    assert_eq!(view.titles().len(), 1);
+                    view.set_shelf(Shelf::Archived, cx);
+                    assert_eq!(view.titles().len(), 1);
+                });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
     fn archived_projects_come_back_or_go_from_the_archive(cx: &mut TestAppContext) {
         cx.update(|cx| cx.set_reduce_motion(true));
         let (window, a, _) = crate::shell::tests::window(cx);
@@ -230,7 +295,7 @@ mod tests {
                 let view = shell.archive_view().unwrap();
                 view.update(cx, |view, cx| {
                     assert_eq!(view.titles().len(), 1);
-                    view.unarchive(0, cx);
+                    view.toggle_archive(0, cx);
                 });
                 view
             })

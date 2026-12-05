@@ -6162,6 +6162,9 @@ impl Shell {
                 items.extend(self.project_sleep_menu(path, cx));
                 items.extend([
                     MenuItem::Separator,
+                    MenuAction::new("show-conversations", "All conversations…")
+                        .icon("chat")
+                        .into(),
                     MenuAction::new("show-archived", "Show archived…")
                         .icon("archive")
                         .into(),
@@ -6305,6 +6308,14 @@ impl Shell {
                     self.open_terminal_setup_dialog(path, window, cx);
                 } else if let Some(page) = action.strip_prefix("code-settings:") {
                     self.open_code_settings_page(path, page, window, cx);
+                } else if action == "show-conversations" {
+                    self.open_conversations(
+                        Some(path),
+                        None,
+                        crate::archive_view::Shelf::Active,
+                        window,
+                        cx,
+                    );
                 } else if action == "show-archived" {
                     self.open_archive(Some(path), None, window, cx);
                 } else if action == "archive" {
