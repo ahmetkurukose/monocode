@@ -24,6 +24,8 @@ mod lines;
 mod moving;
 #[path = "../code_editor/editor_popups.rs"]
 mod popups;
+#[path = "../code_editor/editor_reading.rs"]
+mod reading;
 #[path = "../code_editor/editor_refactor.rs"]
 mod refactor_ui;
 pub(crate) use refactor_ui::EditorNotice;
@@ -104,6 +106,11 @@ pub(super) struct Code {
     goals: std::cell::RefCell<moving::Goals>,
     /// A vertical move asks the view to keep lines around the caret.
     margin: Cell<bool>,
+    /// The file's classes and functions, for the sticky lines.
+    outline: Arc<Vec<crate::code_editor::symbols::Symbol>>,
+    /// Where the sticky lines were drawn, and where a press on each goes.
+    sticky: Vec<(Bounds<Pixels>, usize)>,
+    sticky_hovered: bool,
 }
 /// A caret other than the primary one, with the text it selects.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -206,6 +213,9 @@ impl Code {
             indent: None,
             goals: Default::default(),
             margin: Cell::new(false),
+            outline: Arc::default(),
+            sticky: Vec::new(),
+            sticky_hovered: false,
         }
     }
     fn row(&self, offset: usize) -> usize {
@@ -1589,6 +1599,99 @@ fn paint_rail(
     markers
 }
 
+/// Fills behind `range` of a row when it sits on one line of the row.
+#[allow(clippy::too_many_arguments)]
+fn paint_span(
+    code: &Code,
+    line: &WrappedLine,
+    row: usize,
+    range: Range<usize>,
+    origin: Point<Pixels>,
+    lh: Pixels,
+    color: Hsla,
+    w: &mut Window,
+) {
+    let a = code.display_offset(row, range.start).min(line.len());
+    let b = code.display_offset(row, range.end).min(line.len());
+    if a < b {
+        let a = line_position(line, a, lh, false);
+        let b = line.position_for_index(b, lh).unwrap_or_default();
+        if a.y == b.y {
+            w.paint_quad(fill(
+                Bounds::new(origin + a, size((b.x - a.x).max(px(2.)), lh)),
+                color,
+            ));
+        }
+    }
+}
+
+/// Draws the declarations pinned at the top of the view over the code, and
+/// answers where each was drawn, for presses on them.
+fn paint_sticky(
+    bounds: Bounds<Pixels>,
+    state: &CodePaint,
+    lh: Pixels,
+    w: &mut Window,
+    cx: &mut App,
+) -> Vec<(Bounds<Pixels>, usize)> {
+    let Some(last) = state.sticky.last() else {
+        return Vec::new();
+    };
+    let area = Bounds::new(
+        bounds.origin,
+        size(bounds.size.width - px(WIDTH), bounds.size.height),
+    );
+    let text_left = state.text_bounds.left();
+    let mut hits = Vec::new();
+    w.with_content_mask(Some(ContentMask { bounds: area }), |w| {
+        for (sticky, line) in &state.sticky {
+            let top = bounds.top() + px(sticky.y);
+            let row = Bounds::new(point(area.left(), top), size(area.size.width, lh));
+            w.paint_quad(fill(row, crate::theme::background_base()));
+            w.paint_quad(fill(row, crate::theme::content(0.04)));
+            let number: SharedString = (sticky.row + 1).to_string().into();
+            let number = plain_line(&number, None, 11., w, crate::theme::content(0.3));
+            let _ = number.paint(
+                point(text_left - px(26.) - number.width(), top),
+                lh,
+                TextAlign::Left,
+                None,
+                w,
+                cx,
+            );
+            let text = Bounds::new(
+                point(text_left, top),
+                size(state.text_bounds.size.width, lh),
+            );
+            w.with_content_mask(Some(ContentMask { bounds: text }), |w| {
+                let _ = line.paint(
+                    point(text_left - state.scroll.x, top),
+                    lh,
+                    TextAlign::Left,
+                    None,
+                    w,
+                    cx,
+                );
+            });
+            let visible = Bounds::from_corners(
+                point(row.left(), row.top().max(bounds.top())),
+                row.bottom_right(),
+            );
+            if visible.size.height > px(0.) {
+                hits.push((visible, sticky.target));
+            }
+        }
+        w.paint_quad(fill(
+            Bounds::new(
+                point(area.left(), bounds.top() + px(last.0.y) + lh),
+                size(area.size.width, px(1.)),
+            ),
+            crate::theme::content(0.12),
+        ));
+    });
+    hits
+}
+
 pub(super) struct CodeElement {
     pub input: Entity<Input>,
 }
@@ -1597,6 +1700,12 @@ pub(super) struct CodePaint {
     deleted: Vec<(f32, WrappedLine, usize)>,
     scroll: Point<Pixels>,
     text_bounds: Bounds<Pixels>,
+    /// The declarations pinned at the top, with their first line shaped.
+    sticky: Vec<(reading::Sticky, WrappedLine)>,
+    /// The other places of the word under the caret, in the visible rows.
+    occurrences: Vec<Range<usize>>,
+    /// The bracket the caret touches and its partner.
+    brackets: Option<(usize, usize)>,
 }
 impl IntoElement for CodeElement {
     type Element = Self;
@@ -2034,11 +2143,22 @@ impl Element for CodeElement {
                 )
             })
             .collect();
+        let sticky = code
+            .sticky_lines(scroll.y.as_f32(), i.line_height)
+            .into_iter()
+            .map(|sticky| {
+                let line = shape(i, sticky.row, None, w);
+                (sticky, line)
+            })
+            .collect();
         CodePaint {
             lines,
             deleted,
             scroll,
             text_bounds,
+            sticky,
+            occurrences: i.visible_occurrences(start..end),
+            brackets: i.bracket_marks(),
         }
     }
     fn paint(
@@ -2247,6 +2367,34 @@ impl Element for CodeElement {
                     cx,
                 );
             }
+            // What git sees as changed, as a bar between the line numbers
+            // and the fold arrows. The diff view shows it whole instead.
+            if !code.diff {
+                let x = state.text_bounds.left() - px(21.);
+                for ((row, line), top) in state.lines.iter().zip(&tops) {
+                    let y = bounds.top() + px(*top) - state.scroll.y;
+                    for change in &code.analysis.changes {
+                        let first = code.row(change.from);
+                        let bar = if change.kind == "del" {
+                            // Lines were removed just above this one.
+                            (first == *row).then(|| {
+                                Bounds::new(point(x - px(1.), y - px(2.)), size(px(6.), px(4.)))
+                            })
+                        } else {
+                            let last = code.row(change.to.saturating_sub(1)).max(first);
+                            (first..=last).contains(row).then(|| {
+                                Bounds::new(point(x, y), size(px(3.), line.size(lh).height))
+                            })
+                        };
+                        if let Some(bar) = bar {
+                            w.paint_quad(
+                                fill(bar, reading::change_color(&change.kind, cx))
+                                    .corner_radii(px(1.)),
+                            );
+                        }
+                    }
+                }
+            }
         });
         w.with_content_mask(
             Some(ContentMask {
@@ -2307,6 +2455,40 @@ impl Element for CodeElement {
                                 ));
                             }
                         }
+                    }
+                    let origin = point(x, y);
+                    for range in state
+                        .occurrences
+                        .iter()
+                        .filter(|range| range.start >= start && range.end <= row_end)
+                    {
+                        paint_span(
+                            code,
+                            line,
+                            *row,
+                            range.clone(),
+                            origin,
+                            lh,
+                            crate::theme::accent_color().opacity(0.22),
+                            w,
+                        );
+                    }
+                    for at in state
+                        .brackets
+                        .iter()
+                        .flat_map(|(open, close)| [*open, *close])
+                        .filter(|at| *at >= start && *at < row_end)
+                    {
+                        paint_span(
+                            code,
+                            line,
+                            *row,
+                            at..at + 1,
+                            origin,
+                            lh,
+                            crate::theme::content(0.22),
+                            w,
+                        );
                     }
                     for (selected, _) in &carets {
                         if selected.is_empty() || selected.end < start || selected.start > row_end {
@@ -2444,6 +2626,7 @@ impl Element for CodeElement {
                 }
             },
         );
+        let sticky = paint_sticky(bounds, state, lh, w, cx);
         self.input.update(cx, |i, _| {
             i.bounds = Some(state.text_bounds);
             i.scroll_x = state.scroll.x;
@@ -2452,6 +2635,7 @@ impl Element for CodeElement {
             code.reveal = false;
             code.rail = Some(rail);
             code.markers = markers;
+            code.sticky = sticky;
             for (_, line) in &state.lines {
                 code.max_width = code
                     .max_width

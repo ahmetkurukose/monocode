@@ -825,7 +825,10 @@ impl FileEditor {
             let (result, outline) = work.await;
             let _ = this.update(cx, |this, cx| {
                 if this.input.read(cx).content == text && this.git_original == original {
-                    this.extensions.outline = Arc::new(outline);
+                    let outline = Arc::new(outline);
+                    this.extensions.outline = outline.clone();
+                    this.input
+                        .update(cx, |input, cx| input.set_editor_outline(outline, cx));
                     match result {
                         Ok(analysis) => this
                             .input
