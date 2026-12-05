@@ -222,13 +222,26 @@ struct Body {
     message: Option<String>,
     stageable: bool,
     split: bool,
+    whole: bool,
     rows: Vec<Row>,
     /// The columns that changed within a line, by block and line.
     emphasis: Vec<Vec<Vec<(usize, usize)>>>,
     columns: usize,
     digits: usize,
 }
-fn build_body(file: &DiffFile, message: Option<String>, stageable: bool, split: bool) -> Body {
+/// Whether diffs show their files whole, as last chosen in any diff of this
+/// run of the app. Tests start from changes only.
+static WHOLE_FILES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The rows of a file's diff. `whole` shows the unchanged lines between the
+/// hunks too, so the file reads from its first line to its last.
+fn build_body(
+    file: &DiffFile,
+    message: Option<String>,
+    stageable: bool,
+    split: bool,
+    whole: bool,
+) -> Body {
     let mut rows = Vec::new();
     let (mut columns, mut digits) = (40, 3);
     let emphasis = if message.is_some() {
@@ -250,8 +263,10 @@ fn build_body(file: &DiffFile, message: Option<String>, stageable: bool, split: 
         });
     } else {
         for (b, block) in file.blocks.iter().enumerate() {
-            let Block::Hunk { lines, chunk } = block else {
-                continue;
+            let (lines, chunk) = match block {
+                Block::Hunk { lines, chunk } => (lines, chunk),
+                Block::Fold { lines, .. } if whole => (lines, &None),
+                Block::Fold { .. } => continue,
             };
             let changes = lines
                 .iter()
@@ -348,6 +363,7 @@ fn build_body(file: &DiffFile, message: Option<String>, stageable: bool, split: 
         message,
         stageable,
         split,
+        whole,
         rows,
         emphasis,
         columns,
@@ -620,6 +636,8 @@ pub(crate) struct DiffView {
     /// Side by side instead of unified; `allow_split` shows the toggle.
     split: bool,
     pub(crate) allow_split: bool,
+    /// The unchanged lines between the hunks show too.
+    whole: bool,
     viewport: Rc<Cell<Option<Bounds<Pixels>>>>,
     char_width: Cell<Option<f32>>,
     hovered: Option<usize>,
@@ -681,6 +699,7 @@ impl DiffView {
             scroll_x: 0.,
             split: false,
             allow_split: false,
+            whole: !cfg!(test) && WHOLE_FILES.load(std::sync::atomic::Ordering::Relaxed),
             viewport: Rc::default(),
             char_width: Cell::new(None),
             hovered: None,
@@ -750,6 +769,14 @@ impl DiffView {
         if let Some(&ix) = self.by_id.get(&id) {
             self.pending = Some(ix);
             self.apply_pending(cx);
+        }
+    }
+    /// Shows each file whole, or only its changes with a few lines around.
+    pub(crate) fn set_whole(&mut self, whole: bool, cx: &mut Context<Self>) {
+        if self.whole != whole {
+            self.whole = whole;
+            WHOLE_FILES.store(whole, std::sync::atomic::Ordering::Relaxed);
+            self.rebuild(cx);
         }
     }
     pub(crate) fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
@@ -1077,11 +1104,12 @@ impl DiffView {
                     || b.message != message
                     || b.stageable != stageable
                     || b.split != self.split
+                    || b.whole != self.whole
             });
             if stale {
                 self.bodies.insert(
                     file.id.clone(),
-                    build_body(file, message, stageable, self.split),
+                    build_body(file, message, stageable, self.split, self.whole),
                 );
             }
             let body = &self.bodies[&file.id];
@@ -1628,6 +1656,22 @@ impl DiffView {
                                 cx.listener(move |this, _, _, cx| this.set_split(!split, cx)),
                             ),
                         )
+                    })
+                    .child({
+                        let whole = self.whole;
+                        tool_button(
+                            "whole-file",
+                            if whole {
+                                "Show changes only"
+                            } else {
+                                "Show whole file"
+                            },
+                            "file",
+                            true,
+                        )
+                        .debug_selector(|| "diff-whole-file".into())
+                        .when(whole, |d| d.bg(content(0.1)))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_whole(!whole, cx)))
                     })
                     .child(
                         tool_button("expand-all", "Expand all files", "unfold-vertical", true)
@@ -2675,6 +2719,51 @@ mod tests {
         }
     }
     #[gpui::test]
+    fn the_whole_file_button_shows_and_hides_the_unchanged_lines(cx: &mut gpui::TestAppContext) {
+        let original: String = (1..=60).map(|n| format!("line {n}\n")).collect();
+        let current = original.replace("line 30\n", "line thirty\n");
+        let window = cx.update(|cx| {
+            cx.open_window(Default::default(), |_, cx| cx.new(DiffView::new))
+                .unwrap()
+        });
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        window
+            .update(cx, |view, _, cx| {
+                view.set_files(vec![file("a.rs", &original, &current)], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let lines = |cx: &mut gpui::VisualTestContext| {
+            window
+                .update(cx, |view, _, _| {
+                    (view.rows.iter())
+                        .filter(|row| matches!(row.kind, RowKind::Line { .. }))
+                        .count()
+                })
+                .unwrap()
+        };
+        assert_eq!(lines(cx), 8);
+        let button = cx.debug_bounds("diff-whole-file").unwrap().center();
+        cx.simulate_click(button, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(lines(cx), 61);
+        // A file that arrives while the mode is on is shown whole too.
+        window
+            .update(cx, |view, _, cx| {
+                let edited = original.replace("line 5\n", "line five\n");
+                view.set_files(vec![file("b.rs", &original, &edited)], cx)
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(lines(cx), 61);
+        let button = cx.debug_bounds("diff-whole-file").unwrap().center();
+        cx.simulate_click(button, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(lines(cx), 8);
+        WHOLE_FILES.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[gpui::test]
     fn sideways_swipes_end_jumps_and_never_scroll_the_list(cx: &mut gpui::TestAppContext) {
         use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase, point};
         let wide: String = (0..80)
@@ -2978,6 +3067,54 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_file_shows_the_lines_its_hunks_leave_out() {
+        let original: String = (1..=40).map(|n| format!("line {n}\n")).collect();
+        let current = original.replace("line 20\n", "line twenty\n");
+        let unified = diff::build_unified_file(&original, &current, 3);
+        let file = DiffFile {
+            id: "f".into(),
+            path: "f".into(),
+            label: "f".into(),
+            binary: false,
+            too_large: false,
+            empty_message: None,
+            additions: unified.additions,
+            deletions: unified.deletions,
+            blocks: Arc::new(unified.blocks),
+            can_stage: false,
+            can_discard: false,
+            can_stage_hunk: false,
+        };
+        let shown = |split: bool, whole: bool| {
+            let body = build_body(&file, None, false, split, whole);
+            let lines = |row: &Row| match row.kind {
+                RowKind::Line { block, line, .. } => Some((block, line)),
+                RowKind::Pair { block, left, right } => left.or(right).map(|line| (block, line)),
+                _ => None,
+            };
+            body.rows
+                .iter()
+                .filter_map(lines)
+                .map(|(block, line)| file.blocks[block].lines()[line].text.to_string())
+                .collect::<Vec<_>>()
+        };
+        // Changes only: three lines either side of the change.
+        let near = shown(false, false);
+        assert_eq!(near.first().map(String::as_str), Some("line 17"));
+        assert_eq!(near.last().map(String::as_str), Some("line 23"));
+        assert_eq!(near.len(), 8);
+        // Whole: every line of the file, the removed one among them, in order.
+        let all = shown(false, true);
+        assert_eq!(all.len(), 41);
+        assert_eq!(all[0], "line 1");
+        assert_eq!(all[18..21], ["line 19", "line 20", "line twenty"]);
+        assert_eq!(all[40], "line 40");
+        // Side by side pairs the change, so it is one row shorter.
+        assert_eq!(shown(true, true).len(), 40);
+        assert_eq!(shown(true, false).len(), 7);
+    }
+
+    #[test]
     fn split_bodies_pair_removed_and_added_lines() {
         let line = |kind, text: &str| Line {
             kind,
@@ -3009,7 +3146,7 @@ mod tests {
             can_discard: false,
             can_stage_hunk: false,
         };
-        let body = build_body(&file, None, false, true);
+        let body = build_body(&file, None, false, true, false);
         let pairs = body
             .rows
             .iter()
@@ -3032,7 +3169,7 @@ mod tests {
     #[test]
     fn bodies_number_hunks_and_mark_stageable_lines() {
         let f = file("a.rs", "one\ntwo\nthree\n", "one\nTWO\nthree\n");
-        let body = build_body(&f, f.message(), true, false);
+        let body = build_body(&f, f.message(), true, false, false);
         assert!(
             matches!(&body.rows[0].kind, RowKind::Hunk(text) if text.as_ref() == "@@ -1,3 +1,3 @@")
         );
@@ -3050,7 +3187,7 @@ mod tests {
             ..f.clone()
         };
         assert!(
-            matches!(&build_body(&binary, binary.message(), true, false).rows[0].kind,
+            matches!(&build_body(&binary, binary.message(), true, false, false).rows[0].kind,
             RowKind::Notice(t) if t.as_ref() == "Binary file changed")
         );
         assert_eq!(expand_tabs("\tab\tc"), "    ab  c");
