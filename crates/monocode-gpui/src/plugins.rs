@@ -61,6 +61,9 @@ pub(crate) struct EditorChoice {
     pub entry: String,
     /// The editor takes the file as bytes (`contentKind: bytes`).
     pub bytes: bool,
+    /// The file opens in this editor (`priority: default`); otherwise it
+    /// opens as Source and the editor waits in the view switch.
+    pub default: bool,
 }
 
 /// What starting each active plugin's worker needs: plugins whose
@@ -393,6 +396,18 @@ impl Plugins {
     /// `customEditors` entry whose extension matches the longest, or whose
     /// file name matches exactly.
     pub(crate) fn editor_for(&self, path: &str) -> Option<EditorChoice> {
+        self.best_editor(path, true)
+    }
+
+    /// The plugin editor a file pane offers for `path`: the default one, or
+    /// else a text editor with `priority: option`, shown only once the user
+    /// switches to it.
+    pub(crate) fn editor_offered_for(&self, path: &str) -> Option<EditorChoice> {
+        self.editor_for(path)
+            .or_else(|| self.best_editor(path, false).filter(|c| !c.bytes))
+    }
+
+    fn best_editor(&self, path: &str, default: bool) -> Option<EditorChoice> {
         use monocode_core::plugins::socode_plugins::contributions::{ContentKind, EditorPriority};
         let name = std::path::Path::new(path)
             .file_name()?
@@ -401,7 +416,7 @@ impl Plugins {
         let mut best: Option<(usize, EditorChoice)> = None;
         for (key, manifest) in self.active() {
             for editor in &manifest.contributes.custom_editors {
-                if editor.priority != EditorPriority::Default {
+                if (editor.priority == EditorPriority::Default) != default {
                     continue;
                 }
                 let score = if editor.filenames.iter().any(|f| f.to_lowercase() == name) {
@@ -423,6 +438,7 @@ impl Plugins {
                             title: editor.title.clone(),
                             entry: editor.entry.clone(),
                             bytes: editor.content_kind == ContentKind::Bytes,
+                            default,
                         },
                     ));
                 }

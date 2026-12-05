@@ -51,8 +51,9 @@ impl Drop for PluginEditor {
 }
 
 impl FileEditor {
-    /// Gives the file the plugin editor that opens its kind, if any active
-    /// plugin has one. Called once the text is loaded.
+    /// Gives the file the plugin editor for its kind, if any active plugin
+    /// has one: shown at once when it is the default, else offered in the
+    /// view switch beside Source. Called once the text is loaded.
     pub(super) fn attach_plugin_editor(&mut self, cx: &mut Context<Self>) {
         self.attach_plugin_editor_with(None, cx);
     }
@@ -64,7 +65,7 @@ impl FileEditor {
         }
         let Some(choice) = cx
             .try_global::<crate::plugins::Plugins>()
-            .and_then(|p| p.editor_for(&self.path))
+            .and_then(|p| p.editor_offered_for(&self.path))
             .filter(|c| c.bytes == bytes.is_some())
         else {
             return;
@@ -88,10 +89,11 @@ impl FileEditor {
         // and from each other's.
         let profile = monocode_cef::Profile::Isolated(format!("plugin-{}", choice.key));
         // The page needs Chromium, which starts the first time anything
-        // asks for it; the editor draws again once it runs.
+        // asks for it; the editor draws again once it runs. An editor that
+        // waits in the view switch asks only when it is chosen.
         let engine = crate::browser::Engine::global(cx);
-        if let Some(profiles) = crate::plugins::browser_profiles(cx) {
-            engine.update(cx, |engine, cx| engine.ensure(profiles, cx));
+        if choice.default {
+            ensure_engine(&engine, cx);
         }
         let engine_watch = cx.observe(&engine, |_, _, cx| cx.notify());
         self.plugin_editor = Some(PluginEditor {
@@ -113,7 +115,7 @@ impl FileEditor {
             next_flush: 0,
             _calls: task,
         });
-        self.plugin_view = true;
+        self.plugin_view = choice.default;
         cx.notify();
     }
 
@@ -300,7 +302,7 @@ impl FileEditor {
     pub(super) fn plugins_changed(&mut self, cx: &mut Context<Self>) {
         let choice = cx
             .try_global::<crate::plugins::Plugins>()
-            .and_then(|p| p.editor_for(&self.path));
+            .and_then(|p| p.editor_offered_for(&self.path));
         let current = self.plugin_editor.as_ref().map(|e| e.key.clone());
         if choice.as_ref().map(|c| &c.key) == current.as_ref() {
             return;
@@ -577,10 +579,20 @@ impl FileEditor {
         }
         self.plugin_view = show;
         if show {
+            if let Some(editor) = &self.plugin_editor {
+                ensure_engine(&editor.engine, cx);
+            }
             // Edits made in Source reach the page.
             self.sync_plugin_document(cx);
         }
         cx.notify();
+    }
+}
+
+/// Starts Chromium for a plugin page, if it is not running yet.
+fn ensure_engine(engine: &gpui::Entity<crate::browser::Engine>, cx: &mut gpui::App) {
+    if let Some(profiles) = crate::plugins::browser_profiles(cx) {
+        engine.update(cx, |engine, cx| engine.ensure(profiles, cx));
     }
 }
 
@@ -604,14 +616,24 @@ mod tests {
     /// A `web` plugin that edits `.sketch` files, as a development folder,
     /// approved.
     fn plugin(cx: &mut TestAppContext) -> (tempfile::TempDir, tempfile::TempDir) {
+        plugin_with_priority(cx, "default")
+    }
+
+    fn plugin_with_priority(
+        cx: &mut TestAppContext,
+        priority: &str,
+    ) -> (tempfile::TempDir, tempfile::TempDir) {
         let data = tempfile::tempdir().unwrap();
         let plugin = tempfile::tempdir().unwrap();
         std::fs::write(
             plugin.path().join("socode-plugin.json"),
-            r#"{"manifestVersion":1,"id":"sketch","name":"Sketch","version":"1.0.0",
-                "engines":{"socode":">=0.16.0"},"execution":"web",
-                "contributes":{"customEditors":[{"id":"sketch","title":"Sketch",
-                  "extensions":[".sketch"],"entry":"editor/index.html"}]}}"#,
+            format!(
+                r#"{{"manifestVersion":1,"id":"sketch","name":"Sketch","version":"1.0.0",
+                "engines":{{"socode":">=0.16.0"}},"execution":"web",
+                "contributes":{{"customEditors":[{{"id":"sketch","title":"Sketch",
+                  "extensions":[".sketch"],"entry":"editor/index.html",
+                  "priority":"{priority}"}}]}}}}"#
+            ),
         )
         .unwrap();
         std::fs::create_dir(plugin.path().join("editor")).unwrap();
@@ -697,6 +719,36 @@ mod tests {
 
         let unknown = reply(json!({"op": "launch"}), cx);
         assert_eq!(unknown["error"]["code"], "unknown_method");
+    }
+
+    #[gpui::test]
+    fn an_optional_editor_waits_in_the_view_switch(cx: &mut TestAppContext) {
+        let (_data, _plugin) = plugin_with_priority(cx, "option");
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::fs::canonicalize(dir.path()).unwrap().join("a.sketch");
+        std::fs::write(&path, "{\"v\":1}").unwrap();
+        cx.update(|cx| cx.set_global(crate::settings::Preferences::default()));
+        let (editor, cx) = cx.add_window_view(|_, cx| {
+            let git = cx.new(|cx| ProjectGit::new(dir.path().to_string_lossy().into_owned(), cx));
+            FileEditor::new(path.to_string_lossy().into_owned(), git, cx)
+        });
+        cx.run_until_parked();
+
+        // The file opens as Source, with the editor offered beside it.
+        assert!(editor.read_with(cx, |e, _| e.has_plugin_editor() && !e.shows_plugin_editor()));
+        assert!(cx.update(|_, cx| {
+            let plugins = cx.global::<crate::plugins::Plugins>();
+            plugins.editor_for(&path.to_string_lossy()).is_none()
+                && plugins
+                    .editor_offered_for(&path.to_string_lossy())
+                    .is_some_and(|c| !c.default)
+        }));
+
+        // Choosing it shows the page with the current text.
+        editor.update(cx, |e, cx| e.show_plugin_editor(true, cx));
+        assert!(editor.read_with(cx, |e, _| e.shows_plugin_editor()));
+        let first = editor.update(cx, |e, cx| e.plugin_reply(&json!({"op": "subscribe"}), cx));
+        assert_eq!(first["value"]["content"]["text"], "{\"v\":1}");
     }
 
     #[gpui::test]

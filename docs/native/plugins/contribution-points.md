@@ -308,7 +308,7 @@ characters).
 |---|---|
 | `extensions` / `filenames` | at least one entry between them; longest extension match wins (`.excalidraw.svg` beats `.svg`) |
 | `entry` | an HTML file in the plugin, loaded at `socode-plugin://<key>/<entry>` |
-| `priority` | `default`: opens with this editor; `option`: Source opens, the editor is in the view toggle |
+| `priority` | `default`: opens with this editor; `option`: Source opens, the editor is in the view toggle (text editors only; a `default` editor of another plugin wins, and Chromium starts only when the editor is chosen) |
 | `contentKind` | `text` (UTF-8) or `bytes` (an `ArrayBuffer`), at most 64 MiB |
 
 The editor is a view of the file pane (`file_editor`), with a toggle beside
